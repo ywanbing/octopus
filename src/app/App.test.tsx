@@ -63,6 +63,29 @@ it('creates the default group when the group list is empty', async () => {
   await waitFor(() => expect(createGroup).toHaveBeenCalledWith('默认'));
 });
 
+it('normalizes ungrouped projects before rendering the sidebar', async () => {
+  (commands.listGroups as Mock).mockResolvedValueOnce([
+    {
+      id: 'default', name: '默认', sortOrder: 0, projects: [
+        { id: 'one', groupId: 'default', source: 'github', owner: 'octopus', repo: 'one', displayName: 'octopus/one', repoUrl: 'https://github.com/octopus/one', syncStatus: 'ready', syncMessage: null, latestReleaseId: null },
+      ],
+    },
+    {
+      id: 'ungrouped', name: '未分组', sortOrder: 1, projects: [
+        { id: 'two', groupId: 'ungrouped', source: 'github', owner: 'octopus', repo: 'two', displayName: 'octopus/two', repoUrl: 'https://github.com/octopus/two', syncStatus: 'ready', syncMessage: null, latestReleaseId: null },
+      ],
+    },
+  ]);
+
+  render(<App />);
+
+  const projectNavigation = await screen.findByRole('navigation', { name: /projects/i });
+  expect(projectNavigation).toHaveTextContent('octopus/one');
+  expect(projectNavigation).toHaveTextContent('octopus/two');
+  expect(screen.getAllByRole('heading', { name: '默认' })).toHaveLength(1);
+  expect(screen.queryByRole('heading', { name: '未分组' })).not.toBeInTheDocument();
+});
+
 it('switches detail from GitHub release to Gitee release when clicking Gitee project', async () => {
   render(<App />);
 

@@ -3,6 +3,7 @@ import { Alert, Button, ConfigProvider, Spin } from 'antd';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { create } from 'zustand';
 import { CreateGroupDialog } from '../features/groups/CreateGroupDialog';
+import { normalizeGroups } from '../features/groups/normalizeGroups';
 import { AddProjectDialog } from '../features/projects/AddProjectDialog';
 import { ContentPage } from '../features/releases/ContentPage';
 import { Sidebar } from '../features/sidebar/Sidebar';
@@ -27,7 +28,7 @@ function AppShell() {
   const defaultGroupAttempted = useRef(false);
   useEffect(() => () => ui.reset(), []);
   const groupsQuery = useQuery({ queryKey: ['groups'], queryFn: commands.listGroups });
-  const groups = groupsQuery.data ?? [];
+  const groups = useMemo(() => normalizeGroups(groupsQuery.data ?? []), [groupsQuery.data]);
   const projects = useMemo(() => groups.flatMap((group) => group.projects), [groups]);
   const selectedProject = projects.find((project) => project.id === ui.selectedProjectId) ?? projects[0] ?? null;
   useEffect(() => { if (!ui.selectedProjectId && selectedProject) ui.setProject(selectedProject.id); }, [selectedProject?.id]);
