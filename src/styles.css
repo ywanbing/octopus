@@ -14,7 +14,7 @@
   --reader: #fcfcfd;
   --text: #20242a;
   --text-soft: #4d5662;
-  --muted: #626c78;
+  --muted: #5c6672;
   --line: #dfe3e8;
   --line-strong: #c9ced5;
   --accent: #316aa6;
@@ -29,7 +29,7 @@
   --danger-soft: #f3e0e0;
   --purple: #68508e;
   --purple-soft: #e9e2f2;
-  --focus: #5592cf;
+  --focus: #111827;
   --disabled: #929aa5;
   --radius-sm: 3px;
   --radius-md: 5px;
@@ -494,6 +494,10 @@ select:focus-visible,
   color: var(--surface-raised);
   font-size: 11px;
   font-weight: 600;
+}
+
+.project-toolbar > button:focus-visible {
+  outline-color: var(--surface-raised);
 }
 
 .project-toolbar > button:hover {
