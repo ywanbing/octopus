@@ -1,7 +1,8 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { expect, it, vi } from 'vitest';
-import { CreateGroupDialog } from './CreateGroupDialog';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../i18n/I18nProvider';
+import { CreateGroupDialog, type CreateGroupDialogProps } from './CreateGroupDialog';
 type Deferred<T> = {
   promise: Promise<T>;
   resolve(value: T | PromiseLike<T>): void;
@@ -12,10 +13,25 @@ interface PromiseWithResolversConstructor extends PromiseConstructor {
   withResolvers<T>(): Deferred<T>;
 }
 
+function renderDialog(overrides: Partial<CreateGroupDialogProps> = {}) {
+  const props: CreateGroupDialogProps = {
+    open: true,
+    onClose: vi.fn(),
+    onSubmit: vi.fn().mockResolvedValue(undefined),
+    existingNames: [],
+    ...overrides,
+  };
+  return { ...render(<I18nProvider><CreateGroupDialog {...props} /></I18nProvider>), props };
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('zh-CN');
+});
+
 
 it('rejects blank group names after trimming', async () => {
-  const onSubmit = vi.fn().mockResolvedValue(undefined);
-  render(<CreateGroupDialog open onClose={() => {}} onSubmit={onSubmit} existingNames={[]} />);
+  const { props: { onSubmit } } = renderDialog();
 
   await userEvent.type(screen.getByRole('textbox', { name: /分组名称/ }), '   ');
   await userEvent.click(screen.getByRole('button', { name: '确定' }));
@@ -26,7 +42,7 @@ it('rejects blank group names after trimming', async () => {
 
 it('rejects exact duplicate group names after trimming', async () => {
   const onSubmit = vi.fn().mockResolvedValue(undefined);
-  render(<CreateGroupDialog open onClose={() => {}} onSubmit={onSubmit} existingNames={['Backend Libraries']} />);
+  renderDialog({ onSubmit, existingNames: ['Backend Libraries'] });
 
   await userEvent.type(screen.getByRole('textbox', { name: /分组名称/ }), '  Backend Libraries  ');
   await userEvent.click(screen.getByRole('button', { name: '确定' }));
@@ -37,7 +53,7 @@ it('rejects exact duplicate group names after trimming', async () => {
 
 it('submits trimmed valid group names', async () => {
   const onSubmit = vi.fn().mockResolvedValue(undefined);
-  render(<CreateGroupDialog open onClose={() => {}} onSubmit={onSubmit} existingNames={['Mobile Apps']} />);
+  renderDialog({ onSubmit, existingNames: ['Mobile Apps'] });
 
   await userEvent.type(screen.getByRole('textbox', { name: /分组名称/ }), '  Backend Libraries  ');
   await userEvent.click(screen.getByRole('button', { name: '确定' }));
@@ -49,7 +65,7 @@ it('disables the submit button while creating a group and ignores duplicate subm
   const user = userEvent.setup();
   const submit = (Promise as PromiseWithResolversConstructor).withResolvers<void>();
   const onSubmit = vi.fn().mockReturnValue(submit.promise);
-  render(<CreateGroupDialog open onClose={() => {}} onSubmit={onSubmit} existingNames={[]} />);
+  renderDialog({ onSubmit });
 
   await user.type(screen.getByRole('textbox', { name: /分组名称/ }), 'Backend Libraries');
   const submitButton = screen.getByRole('button', { name: '确定' });
@@ -69,7 +85,7 @@ it('keeps the dialog open with the typed name and shows an inline error when cre
   const submit = (Promise as PromiseWithResolversConstructor).withResolvers<void>();
   const onSubmit = vi.fn().mockReturnValue(submit.promise);
   const onClose = vi.fn();
-  render(<CreateGroupDialog open onClose={onClose} onSubmit={onSubmit} existingNames={[]} />);
+  renderDialog({ onClose, onSubmit });
 
   await user.type(screen.getByRole('textbox', { name: /分组名称/ }), 'Backend Libraries');
   await user.click(screen.getByRole('button', { name: '确定' }));
@@ -79,4 +95,43 @@ it('keeps the dialog open with the typed name and shows an inline error when cre
   expect(screen.getByRole('textbox', { name: /分组名称/ })).toHaveValue('Backend Libraries');
   expect(onClose).not.toHaveBeenCalled();
   await waitFor(() => expect(screen.getByText('创建分组失败')).toBeInTheDocument());
+});
+
+it('renders localized Chinese dialog chrome and cancels without submitting', async () => {
+  const onClose = vi.fn();
+  const onSubmit = vi.fn().mockResolvedValue(undefined);
+  renderDialog({ onClose, onSubmit });
+
+  expect(screen.getByRole('dialog', { name: '新建分组' })).toBeInTheDocument();
+  expect(screen.getByRole('textbox', { name: '分组名称' })).toHaveAttribute('placeholder', 'Backend Libraries');
+  expect(screen.getByRole('button', { name: '确定' })).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole('button', { name: '取消' }));
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(onSubmit).not.toHaveBeenCalled();
+});
+
+it('renders English chrome and validation while preserving backend error messages', async () => {
+  localStorage.setItem('octopus.locale', 'en');
+  const onSubmit = vi.fn().mockRejectedValue(new Error('backend group conflict'));
+  renderDialog({ onSubmit, existingNames: ['Existing Group'] });
+
+  expect(screen.getByRole('dialog', { name: 'New group' })).toBeInTheDocument();
+  const nameInput = screen.getByRole('textbox', { name: 'Group name' });
+  expect(nameInput).toHaveAttribute('placeholder', 'Backend Libraries');
+  expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
+
+  await userEvent.type(nameInput, '   ');
+  await userEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+  expect(await screen.findByText('Group name is required')).toBeInTheDocument();
+
+  await userEvent.clear(nameInput);
+  await userEvent.type(nameInput, ' Existing Group ');
+  await userEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+  expect(await screen.findByText('Group already exists')).toBeInTheDocument();
+
+  await userEvent.clear(nameInput);
+  await userEvent.type(nameInput, 'New Group');
+  await userEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+  expect(await screen.findByText('backend group conflict')).toBeInTheDocument();
 });

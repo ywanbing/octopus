@@ -1,4 +1,5 @@
 import { Fragment } from 'react';
+import { useI18n } from '../../i18n/I18nProvider';
 
 type MarkdownLine =
   | { kind: 'heading'; level: 3 | 4; text: string }
@@ -10,6 +11,7 @@ type ReleaseNotesProps = {
 };
 
 export function ReleaseNotes({ body }: ReleaseNotesProps) {
+  const { t } = useI18n();
   const lines = body.trim().split(/\r?\n/);
   const blocks: MarkdownLine[] = [];
 
@@ -40,7 +42,7 @@ export function ReleaseNotes({ body }: ReleaseNotesProps) {
     blocks.push({ kind: 'paragraph', text: line });
   }
 
-  if (blocks.length === 0) return <p>该版本没有发布说明</p>;
+  if (blocks.length === 0) return <p>{t.emptyReleaseNotes}</p>;
 
   return <div className="release-notes">
     {blocks.map((block, index) => <Fragment key={`${block.kind}-${index}`}>
