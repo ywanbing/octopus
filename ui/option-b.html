@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Octopus · IDE 工作区</title>
+  <link rel="stylesheet" href="option-b.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="command-bar">
+      <div class="window-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M7 4.5h10l3 5.5-3 9.5H7L4 10l3-5.5Z"/><path d="M8.5 9.5h7M9.5 14.5h5"/></svg>
+      </div>
+      <strong>OCTOPUS</strong>
+      <button class="command-field" type="button" aria-label="打开命令面板">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+        <span>搜索项目、版本或运行命令</span><kbd>Ctrl K</kbd>
+      </button>
+      <span class="branch"><svg viewBox="0 0 24 24"><circle cx="6" cy="5" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="6" cy="19" r="2"/><path d="M6 7v10M8 10c5 0 8-1 8-2"/></svg>main</span>
+      <div class="window-actions" aria-hidden="true"><span>—</span><span>□</span><span>×</span></div>
+    </header>
+
+    <div class="workbench">
+      <nav class="activity-rail" aria-label="应用菜单">
+        <button class="activity-button active" type="button" data-view="projects" aria-label="项目" aria-pressed="true">
+          <svg viewBox="0 0 24 24"><path d="M3.5 6.5h6l2 2h9v10.5h-17V6.5Z"/><path d="M3.5 10h17"/></svg><span>项目</span>
+        </button>
+        <button class="activity-button" type="button" data-view="settings" aria-label="设置" aria-pressed="false">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19 13.5v-3l-2.1-.7-.7-1.7 1-2-2.1-2.1-2 1-1.7-.7L10.5 2h-3l-.7 2.3-1.7.7-2-1L1 6.1l1 2-.7 1.7-2.3.7v3l2.3.7.7 1.7-1 2L3.1 20l2-1 1.7.7.7 2.3h3l.7-2.3 1.7-.7 2 1 2.1-2.1-1-2 .7-1.7 2.3-.7Z" transform="translate(2) scale(.83)"/></svg><span>设置</span>
+        </button>
+        <div class="rail-spacer"></div>
+        <button class="rail-icon" type="button" aria-label="账户">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 21c.8-4.2 3.3-6 7.5-6s6.7 1.8 7.5 6"/></svg>
+        </button>
+      </nav>
+
+      <aside class="explorer" data-project-only>
+        <div class="pane-title"><span>资源管理器</span><button type="button" aria-label="更多项目操作">•••</button></div>
+        <div class="explorer-actions">
+          <button class="primary-action" type="button"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>添加项目</button>
+          <button class="icon-action" type="button" aria-label="新建分组"><svg viewBox="0 0 24 24"><path d="M3.5 6.5h6l2 2h9v10.5h-17V6.5Z"/><path d="M15.5 12v5M13 14.5h5"/></svg></button>
+        </div>
+        <label class="filter-box">
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+          <input type="search" placeholder="筛选项目">
+        </label>
+        <div class="project-tree">
+          <section class="tree-group">
+            <button class="tree-heading" type="button"><svg viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg><strong>默认分组</strong><span>3</span></button>
+            <button class="project-row selected" type="button">
+              <span class="repo-icon">GH</span><span class="repo-copy"><strong>tauri-apps / tauri</strong><small>GitHub · 2 分钟前</small></span><i class="state-dot synced" title="已同步"></i>
+            </button>
+            <button class="project-row" type="button">
+              <span class="repo-icon">GH</span><span class="repo-copy"><strong>ant-design / ant-design</strong><small>GitHub · 18 分钟前</small></span><i class="state-dot warning" title="等待重试"></i>
+            </button>
+            <button class="project-row" type="button">
+              <span class="repo-icon gitee">GE</span><span class="repo-copy"><strong>openharmony / docs</strong><small>Gitee · 1 小时前</small></span><i class="state-dot synced" title="已同步"></i>
+            </button>
+          </section>
+          <section class="tree-group">
+            <button class="tree-heading" type="button"><svg viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg><strong>前端基础设施</strong><span>3</span></button>
+            <button class="project-row" type="button"><span class="repo-icon">GH</span><span class="repo-copy"><strong>vitejs / vite</strong><small>已同步</small></span><i class="state-dot synced"></i></button>
+            <button class="project-row" type="button"><span class="repo-icon">GH</span><span class="repo-copy"><strong>facebook / react</strong><small>已同步</small></span><i class="state-dot synced"></i></button>
+            <button class="project-row" type="button"><span class="repo-icon">GH</span><span class="repo-copy"><strong>microsoft / vscode</strong><small>同步中</small></span><i class="state-dot syncing"></i></button>
+          </section>
+        </div>
+        <footer class="explorer-footer"><span><i class="state-dot synced"></i>5 已同步</span><span><i class="state-dot warning"></i>1 待处理</span></footer>
+      </aside>
+
+      <main class="editor-area">
+        <section class="project-view active-view" data-view-panel="projects" aria-label="项目 Release 工作区">
+          <div class="editor-tabs">
+            <button class="editor-tab active" type="button"><svg viewBox="0 0 24 24"><path d="M5 3.5h10l4 4V21H5V3.5Z"/><path d="M15 3.5V8h4M8 12h8M8 16h6"/></svg>tauri · Releases <span>×</span></button>
+          </div>
+          <header class="workspace-header">
+            <div class="breadcrumb"><span>项目</span><b>›</b><span>tauri-apps / tauri</span><b>›</b><strong>Releases</strong></div>
+            <div class="project-summary">
+              <div><h1>tauri-apps / tauri</h1><p>构建更小、更快、更安全的跨平台桌面应用</p></div>
+              <span class="sync-state"><i class="state-dot synced"></i>已同步 · 2 分钟前</span>
+              <button class="sync-button" type="button"><svg viewBox="0 0 24 24"><path d="M20 6v5h-5M4 18v-5h5"/><path d="M18.5 10A7 7 0 0 0 6.3 6.5L4 9m2 5a7 7 0 0 0 11.7 3.5L20 15"/></svg>立即同步</button>
+            </div>
+          </header>
+
+          <div class="release-workspace">
+            <aside class="release-timeline" aria-label="Release 时间线">
+              <div class="timeline-toolbar"><strong>版本时间线</strong><span>12 个版本</span></div>
+              <div class="timeline-scroll" tabindex="0">
+                <button class="release-entry selected" type="button"><span class="timeline-dot"></span><strong>v2.7.0</strong><time>7 月 8 日</time><p>窗口能力与权限模型更新</p><span class="release-label latest">最新</span><span class="release-label breaking">破坏性变更</span></button>
+                <button class="release-entry" type="button"><span class="timeline-dot"></span><strong>v2.6.3</strong><time>6 月 22 日</time><p>Windows 菜单与托盘修复</p><span class="release-label patch">修复</span></button>
+                <button class="release-entry" type="button"><span class="timeline-dot"></span><strong>v2.6.0</strong><time>6 月 3 日</time><p>安全策略配置与插件初始化</p><span class="release-label feature">功能</span></button>
+                <button class="release-entry" type="button"><span class="timeline-dot"></span><strong>v2.5.1</strong><time>5 月 19 日</time><p>修复多窗口焦点状态</p><span class="release-label patch">修复</span></button>
+                <button class="release-entry" type="button"><span class="timeline-dot"></span><strong>v2.5.0</strong><time>5 月 6 日</time><p>新增移动端深链支持</p><span class="release-label feature">功能</span></button>
+                <button class="release-entry" type="button"><span class="timeline-dot"></span><strong>v2.4.2</strong><time>4 月 17 日</time><p>WebView 初始化稳定性改进</p><span class="release-label patch">修复</span></button>
+                <button class="release-entry" type="button"><span class="timeline-dot"></span><strong>v2.4.0</strong><time>3 月 29 日</time><p>应用菜单 API 调整</p><span class="release-label feature">功能</span></button>
+                <button class="release-entry" type="button"><span class="timeline-dot"></span><strong>v2.3.1</strong><time>3 月 10 日</time><p>打包流程与签名修复</p><span class="release-label patch">修复</span></button>
+              </div>
+            </aside>
+
+            <article class="release-reader" aria-label="Release 阅读器" tabindex="0">
+              <div class="reader-gutter" aria-hidden="true"><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span><span>8</span><span>9</span><span>10</span><span>11</span><span>12</span></div>
+              <div class="reader-document">
+                <div class="document-meta"><span>RELEASE NOTES</span><time>发布于 2026 年 7 月 8 日</time></div>
+                <h2>Release v2.7.0</h2>
+                <p class="lead">此版本聚焦桌面端可靠性与权限模型的可解释性，并为窗口、托盘和插件系统带来一组重要更新。</p>
+                <div class="callout"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg><p><strong>升级提示</strong> 使用自定义窗口能力的项目需要检查 <code>capabilities.json</code> 中的权限声明。</p></div>
+                <section><h3>重点更新</h3><div class="change-line"><b class="change-type added">新增</b><p>窗口级权限摘要现在会直接展示配置变更的影响范围，减少权限排查成本。</p></div><div class="change-line"><b class="change-type added">新增</b><p>托盘菜单支持按显示器单独配置缩放策略，并改善高 DPI 屏幕下的定位。</p></div><div class="change-line"><b class="change-type fixed">修复</b><p>修复 Windows 下托盘菜单偶发丢失焦点，以及二级菜单关闭延迟的问题。</p></div></section>
+                <section><h3>破坏性变更</h3><p>旧版窗口能力声明将在启动时显示警告。请将通配符权限迁移为明确的能力列表：</p><pre><code>{
+  "identifier": "main-window",
+  "windows": ["main"],
+  "permissions": ["core:window:allow-close"]
+}</code></pre></section>
+                <section><h3>插件与运行时</h3><ul><li>优化插件初始化顺序，避免冷启动期间的重复注册。</li><li>更新进程插件的标准输出读取逻辑。</li><li>补充 Linux Wayland 环境下的窗口状态事件。</li></ul></section>
+                <section><h3>贡献者</h3><p>感谢本次版本的 28 位贡献者，以及参与回归测试和文档修订的社区成员。</p></section>
+                <footer class="document-footer">完整变更记录 · v2.6.3…v2.7.0</footer>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <section class="settings-view" data-view-panel="settings" aria-label="设置">
+          <div class="editor-tabs"><button class="editor-tab active" type="button"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19 13.5v-3l-2-.7-.8-1.8 1-2-2.2-2-2 1-1.8-.8-.7-2.2h-3l-.7 2.2L5 5l-2-1-2 2 1 2-.8 1.8-2.2.7v3l2.2.7L2 16l-1 2 2 2 2-1 1.8.8.7 2.2h3l.7-2.2L13 19l2 1 2.2-2-1-2 .8-1.8 2-.7Z" transform="translate(2) scale(.83)"/></svg>设置 <span>×</span></button></div>
+          <div class="settings-empty">
+            <svg viewBox="0 0 64 64"><path d="M12 16h40v34H12z"/><path d="M12 24h40M22 16v34"/><circle cx="37" cy="36" r="6"/><path d="M37 27v3M37 42v3M28 36h3M43 36h3M30.6 29.6l2.1 2.1M41.3 40.3l2.1 2.1M43.4 29.6l-2.1 2.1M32.7 40.3l-2.1 2.1"/></svg>
+            <h1>设置</h1><p>这里将用于配置同步频率、通知和仓库凭据。</p><span>当前原型暂不包含可配置项</span>
+          </div>
+        </section>
+      </main>
+    </div>
+    <footer class="status-bar"><span><svg viewBox="0 0 24 24"><path d="M8 17 3 12l5-5M16 7l5 5-5 5"/></svg>main</span><span><i class="status-check">✓</i>同步服务正常</span><span class="status-spacer"></span><span>UTF-8</span><span>Octopus 0.1.0</span></footer>
+  </div>
+
+  <script>
+    const menuButtons = document.querySelectorAll('[data-view]');
+    const panels = document.querySelectorAll('[data-view-panel]');
+    const explorer = document.querySelector('[data-project-only]');
+    menuButtons.forEach((button) => button.addEventListener('click', () => {
+      const view = button.dataset.view;
+      menuButtons.forEach((item) => {
+        const active = item === button;
+        item.classList.toggle('active', active);
+        item.setAttribute('aria-pressed', String(active));
+      });
+      panels.forEach((panel) => panel.classList.toggle('active-view', panel.dataset.viewPanel === view));
+      explorer.hidden = view !== 'projects';
+    }));
+  </script>
+</body>
+</html>
