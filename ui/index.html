@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Octopus UI Prototype</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main class="stage" aria-label="Octopus reading-first workbench">
+    <nav class="sidebar panel" aria-label="Projects">
+      <div class="brand-row">
+        <div class="brand">
+          <h1>Octopus</h1>
+          <p>Release 聚合工作台</p>
+        </div>
+        <span class="count-pill" aria-label="8 projects">8</span>
+      </div>
+
+      <div class="action-row">
+        <button class="btn primary">添加项目</button>
+        <button class="btn ghost">新建分组</button>
+      </div>
+
+      <div class="search-box">搜索项目、版本或仓库</div>
+
+      <section class="group" aria-labelledby="default-group">
+        <div class="group-head"><h2 id="default-group">默认</h2><span>3 项</span></div>
+        <button class="repo active" aria-current="page">
+          <span class="source">GitHub</span>
+          <span class="repo-name">tauri-apps / tauri</span>
+          <span class="status">已同步</span>
+        </button>
+        <button class="repo">
+          <span class="source">GitHub</span>
+          <span class="repo-name">ant-design / ant-design</span>
+          <span class="status warn">等待重试</span>
+        </button>
+        <button class="repo">
+          <span class="source green">Gitee</span>
+          <span class="repo-name">openharmony / docs</span>
+          <span class="status">已同步</span>
+        </button>
+      </section>
+
+      <section class="group" aria-labelledby="infra-group">
+        <div class="group-head"><h2 id="infra-group">前端基础设施</h2><span>5 项</span></div>
+        <button class="repo"><span class="source">GitHub</span><span class="repo-name">vitejs / vite</span><span class="status">已同步</span></button>
+        <button class="repo"><span class="source">GitHub</span><span class="repo-name">facebook / react</span><span class="status">已同步</span></button>
+      </section>
+    </nav>
+
+    <section class="timeline panel" aria-label="Release timeline">
+      <header class="panel-header">
+        <p class="eyebrow">Release timeline</p>
+        <h2>版本时间线</h2>
+        <p>当前仓库 12 个版本。列表只保留切换、摘要和状态标签。</p>
+      </header>
+      <ul class="release-list" aria-label="Release timeline list">
+        <li><button class="release-item active" aria-current="page"><span class="version">v2.7.0</span><time>2026-07-08</time><span>窗口能力、插件权限与桌面集成更新。</span><span class="tags"><b>Latest</b><b>Breaking</b></span></button></li>
+        <li><button class="release-item"><span class="version">v2.6.3</span><time>2026-06-22</time><span>修复 Windows 菜单渲染与托盘状态问题。</span><span class="tags"><b>Patch</b></span></button></li>
+        <li><button class="release-item"><span class="version">v2.6.0</span><time>2026-06-03</time><span>新增安全策略配置，优化插件初始化链路。</span><span class="tags"><b>Feature</b></span></button></li>
+      </ul>
+    </section>
+
+    <section class="reader-shell panel" aria-label="Selected release workspace">
+      <header class="reader-header">
+        <div>
+          <p class="eyebrow">Selected project</p>
+          <h2>tauri-apps / tauri <span>GitHub</span></h2>
+          <p>https://github.com/tauri-apps/tauri · 最近同步 2 分钟前</p>
+        </div>
+        <div class="sync-card">
+          <p>Sync status</p>
+          <strong>已同步</strong>
+          <button class="btn primary">Sync project</button>
+        </div>
+      </header>
+
+      <article class="article" aria-label="Release reader">
+        <p class="eyebrow">Release notes</p>
+        <h2>Release v2.7.0</h2>
+        <p class="lead">此版本聚焦桌面端可靠性和权限模型的可解释性。阅读区保留文档式行宽、清晰段落节奏和变更分类。</p>
+        <section>
+          <h3>Highlights</h3>
+          <div class="change"><span class="change-kind new">NEW</span><p>新增窗口级权限摘要，开发者可以在配置变更后直接看到影响范围。</p></div>
+          <div class="change"><span class="change-kind fix">FIX</span><p>修复 Windows 下托盘菜单偶发丢失焦点的问题。</p></div>
+        </section>
+        <section>
+          <h3>Migration Notes</h3>
+          <div class="change"><span class="change-kind break">BREAK</span><p>如果使用自定义窗口能力，请检查 capabilities.json 中的权限声明。</p></div>
+        </section>
+      </article>
+    </section>
+  </main>
+</body>
+</html>

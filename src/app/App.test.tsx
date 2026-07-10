@@ -1,0 +1,156 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { App } from './App';
+import type { GroupView } from '../models/release';
+import * as commands from '../lib/commands';
+
+type Deferred<T> = {
+  promise: Promise<T>;
+  resolve(value: T | PromiseLike<T>): void;
+  reject(reason?: unknown): void;
+};
+
+interface PromiseWithResolversConstructor extends PromiseConstructor {
+  withResolvers<T>(): Deferred<T>;
+}
+
+
+const githubRelease = {
+  id: 'gh-rel', projectId: 'github', tagName: 'v2.4.1', title: 'Octopus 2.4.1', originalBody: 'GitHub release body',
+  publishedAt: '2026-06-30T08:15:00Z', sourceUrl: 'https://github.com/cli/cli/releases/tag/v2.4.1', authorName: 'cli', isPrerelease: false, assets: [],
+  translation: { language: 'zh-CN' as const, providerId: 'unconfigured', status: 'blocked' as const, blockedReason: 'provider_unconfigured', translatedBody: null },
+};
+const giteeRelease = { ...githubRelease, id: 'gt-rel', projectId: 'gitee', title: '八爪鱼 v1.8.0', tagName: 'v1.8.0', originalBody: 'Gitee release body', sourceUrl: 'https://gitee.com/mindspore/mindspore/releases/tag/v1.8.0' };
+
+beforeEach(() => {
+  vi.spyOn(commands, 'listGroups').mockResolvedValue([{
+    id: 'desktop', name: 'Desktop Tools', sortOrder: 0, projects: [
+      { id: 'github', groupId: 'desktop', source: 'github', owner: 'cli', repo: 'cli', displayName: 'cli/cli', repoUrl: 'https://github.com/cli/cli', syncStatus: 'ready', syncMessage: null, latestReleaseId: 'gh-rel' },
+      { id: 'gitee', groupId: 'desktop', source: 'gitee', owner: 'mindspore', repo: 'mindspore', displayName: 'mindspore/mindspore', repoUrl: 'https://gitee.com/mindspore/mindspore', syncStatus: 'ready', syncMessage: null, latestReleaseId: 'gt-rel' },
+    ],
+  }]);
+  vi.spyOn(commands, 'listReleases').mockImplementation(async (projectId) => projectId === 'gitee' ? [giteeRelease] : [githubRelease]);
+  vi.spyOn(commands, 'getRelease').mockImplementation(async (releaseId) => releaseId === 'gt-rel' ? giteeRelease : githubRelease);
+});
+it('shows project loading feedback while groups are still loading', () => {
+  const groupsLoad = (Promise as PromiseWithResolversConstructor).withResolvers<GroupView[]>();
+  (commands.listGroups as Mock).mockReturnValueOnce(groupsLoad.promise);
+
+  render(<App />);
+
+  expect(screen.getByText('正在加载项目')).toBeInTheDocument();
+  expect(screen.queryByText('选择一个项目')).not.toBeInTheDocument();
+  groupsLoad.resolve([]);
+});
+
+it('shows a retryable error state when groups fail to load', async () => {
+  (commands.listGroups as Mock).mockRejectedValueOnce(new Error('list failed'));
+
+  render(<App />);
+
+  expect(await screen.findByText('项目加载失败')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
+});
+
+
+it('creates the default group when the group list is empty', async () => {
+  (commands.listGroups as Mock).mockResolvedValueOnce([]);
+  const createGroup = vi.spyOn(commands, 'createGroup').mockResolvedValue({ id: 'default', name: '默认', sortOrder: 0, projects: [] });
+
+  render(<App />);
+
+  await waitFor(() => expect(createGroup).toHaveBeenCalledWith('默认'));
+});
+
+it('switches detail from GitHub release to Gitee release when clicking Gitee project', async () => {
+  render(<App />);
+
+  expect(await screen.findByText('GitHub release body')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: /mindspore\/mindspore/ }));
+
+  await waitFor(() => expect(screen.getByText('Gitee release body')).toBeInTheDocument());
+  expect(screen.queryByText('GitHub release body')).not.toBeInTheDocument();
+});
+
+it('renders one unified right content page instead of separate release list and detail columns', async () => {
+  render(<App />);
+
+  expect(await screen.findByTestId('content-page')).toBeInTheDocument();
+  expect(screen.queryByTestId('split-release-list')).not.toBeInTheDocument();
+  expect(screen.queryByTestId('split-release-detail')).not.toBeInTheDocument();
+});
+
+describe('reading-first workbench redesign', () => {
+  it('exposes the release timeline and reader as named regions with visible project sync controls', async () => {
+    render(<App />);
+
+    const projectNavigation = await screen.findByRole('navigation', { name: /projects/i });
+    expect(projectNavigation).toHaveTextContent('Desktop Tools');
+    expect(projectNavigation).toHaveTextContent('cli/cli');
+
+    const timeline = await screen.findByRole('region', { name: /release timeline/i });
+    expect(timeline).toHaveRole('list');
+    expect(timeline).toHaveTextContent('v2.4.1');
+
+    const reader = screen.getByRole('article', { name: /release reader/i });
+    expect(reader).toHaveTextContent('Octopus 2.4.1');
+    expect(reader).toHaveTextContent('GitHub release body');
+
+    expect(screen.getByText(/sync status/i)).toHaveTextContent(/ready|已同步/i);
+    expect(screen.getByRole('button', { name: /sync project/i })).toBeInTheDocument();
+  });
+  it('keeps populated project navigation discoverable when release loading fails', async () => {
+    vi.spyOn(commands, 'listReleases').mockRejectedValueOnce(new Error('release load failed'));
+
+    render(<App />);
+
+    const projectNavigation = await screen.findByRole('navigation', { name: /projects/i });
+    expect(projectNavigation).toHaveTextContent('Desktop Tools');
+    expect(projectNavigation).toHaveTextContent('cli/cli');
+  });
+
+  it('shows a retryable release-load error instead of an empty release state when releases fail to load', async () => {
+    vi.spyOn(commands, 'listReleases').mockRejectedValueOnce(new Error('release load failed'));
+
+    render(<App />);
+
+    expect(await screen.findByText('版本加载失败')).toBeInTheDocument();
+    expect(screen.getByText('无法读取项目版本，请重试。')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
+    expect(screen.queryByText('没有找到 Release 或 Tag')).not.toBeInTheDocument();
+  });
+
+  it('attempts default group bootstrap once and shows feedback when creation fails', async () => {
+    (commands.listGroups as Mock).mockResolvedValue([]);
+    const createGroup = vi.spyOn(commands, 'createGroup').mockRejectedValue(new Error('create failed'));
+
+    render(<App />);
+
+    expect(await screen.findByText('默认分组创建失败')).toBeInTheDocument();
+    expect(screen.getByText('无法创建默认分组，请重试。')).toBeInTheDocument();
+    await waitFor(() => expect(createGroup).toHaveBeenCalledTimes(1));
+  });
+
+  it('renders ready translated release notes instead of the original untranslated body', async () => {
+    const translatedRelease = {
+      ...githubRelease,
+      originalBody: 'Original release notes only in English',
+      translation: {
+        language: 'zh-CN' as const,
+        providerId: 'manual-translator',
+        status: 'ready' as const,
+        blockedReason: null,
+        translatedBody: '已翻译的中文发布说明',
+      },
+    };
+    vi.spyOn(commands, 'listReleases').mockResolvedValueOnce([translatedRelease]);
+
+    render(<App />);
+
+    const reader = await screen.findByRole('article', { name: /release reader/i });
+    expect(reader).toHaveTextContent('已翻译的中文发布说明');
+    expect(reader).not.toHaveTextContent('Original release notes only in English');
+    expect(screen.queryByText('中文翻译未配置，当前显示原文更新内容。')).not.toBeInTheDocument();
+  });
+});
