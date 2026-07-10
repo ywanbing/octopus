@@ -14,7 +14,7 @@
   --reader: #fcfcfd;
   --text: #20242a;
   --text-soft: #4d5662;
-  --muted: #6f7986;
+  --muted: #626c78;
   --line: #dfe3e8;
   --line-strong: #c9ced5;
   --accent: #316aa6;
@@ -185,7 +185,7 @@ select:focus-visible,
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   background: var(--surface-subtle);
-  border-right: 1px solid #c9ced5;
+  border-right: 1px solid var(--line-strong);
   overflow: hidden;
 }
 
@@ -291,7 +291,7 @@ select:focus-visible,
 
 .project-group__heading span {
   min-width: 18px;
-  color: var(--disabled);
+  color: var(--muted);
   font-size: 10px;
   text-align: right;
 }
@@ -539,7 +539,7 @@ select:focus-visible,
   display: grid;
   grid-template-rows: 64px minmax(0, 1fr);
   background: var(--surface);
-  border-right: 1px solid #c9ced5;
+  border-right: 1px solid var(--line-strong);
   overflow: hidden;
 }
 
@@ -659,10 +659,6 @@ select:focus-visible,
   line-height: 1.3;
 }
 
-.release-entry__badges span:first-child:not(:last-child) {
-  color: var(--warning);
-  background: var(--warning-soft);
-}
 
 .release-reader {
   min-width: 0;
