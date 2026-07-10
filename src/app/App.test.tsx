@@ -104,14 +104,18 @@ it('switches detail from GitHub release to Gitee release when clicking Gitee pro
   expect(screen.queryByText('GitHub release body')).not.toBeInTheDocument();
 });
 
-it('exposes exactly one non-nested main landmark in Settings', async () => {
+it('exposes exactly one non-nested main landmark in each top-level view', async () => {
   renderApp();
+
+  const projectsMainLandmarks = screen.getAllByRole('main');
+  expect(projectsMainLandmarks).toHaveLength(1);
+  expect(projectsMainLandmarks[0].querySelector('main')).toBeNull();
 
   await userEvent.click(screen.getByRole('button', { name: '设置' }));
 
-  const mainLandmarks = screen.getAllByRole('main');
-  expect(mainLandmarks).toHaveLength(1);
-  expect(mainLandmarks[0].querySelector('main')).toBeNull();
+  const settingsMainLandmarks = screen.getAllByRole('main');
+  expect(settingsMainLandmarks).toHaveLength(1);
+  expect(settingsMainLandmarks[0].querySelector('main')).toBeNull();
 });
 
 it('preserves the selected Gitee project and release across settings navigation and locale changes', async () => {

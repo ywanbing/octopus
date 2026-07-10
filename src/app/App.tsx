@@ -64,10 +64,10 @@ function AppShell() {
 
   return <div className="app-shell">
     <AppNavigation currentView={currentView} onChange={setCurrentView} />
-    {currentView === 'projects' ? <div className="projects-view">
+    {currentView === 'projects' ? <main className="projects-view">
       <Sidebar groups={groups} selectedProjectId={selectedProject?.id ?? null} onSelectProject={(project: ProjectView) => ui.setProject(project.id)} onAddProject={() => setAdding(true)} onCreateGroup={() => setCreatingGroup(true)} />
       {content}
-    </div> : <SettingsPage />}
+    </main> : <SettingsPage />}
     <CreateGroupDialog open={creatingGroup} onClose={() => setCreatingGroup(false)} existingNames={groups.map((group) => group.name)} onSubmit={(name) => createGroupMutation.mutateAsync(name).then(() => undefined)} />
     {adding && <AddProjectDialog groups={groups} onClose={() => setAdding(false)} onSubmit={(groupId, source, owner, repo) => addMutation.mutateAsync({ groupId, source, owner, repo })} />}
   </div>;
