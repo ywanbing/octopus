@@ -1,3 +1,5 @@
+// @ts-expect-error -- Vitest runs in Node, while the production TypeScript project intentionally omits Node declarations.
+import { readFileSync } from 'node:fs';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -79,6 +81,8 @@ const releases: ReleaseView[] = [
 
 type ContentPageProps = React.ComponentProps<typeof ContentPage>;
 
+const stylesCss = readFileSync('src/styles.css', 'utf8') as string;
+
 function renderContentPage(overrides: Partial<ContentPageProps> = {}) {
   const props: ContentPageProps = {
     project,
@@ -97,12 +101,38 @@ function useEnglishLocale() {
   localStorage.setItem('octopus.locale', 'en');
 }
 
+function declarationFor(selector: string, property: string) {
+  const ruleStart = stylesCss.indexOf(`\n${selector} {`);
+  const declarationStart = stylesCss.indexOf('{', ruleStart) + 1;
+  const declarationEnd = stylesCss.indexOf('}', declarationStart);
+  if (ruleStart < 0 || declarationStart === 0 || declarationEnd < 0) throw new Error(`Missing CSS rule for ${selector}`);
+
+  const declaration = stylesCss.slice(declarationStart, declarationEnd)
+    .split(';')
+    .map((part: string) => part.trim())
+    .find((part: string) => part.startsWith(`${property}:`));
+  return declaration?.slice(property.length + 1).trim() ?? '';
+}
+
 beforeEach(() => {
   localStorage.clear();
   Object.defineProperty(navigator, 'language', { configurable: true, value: 'zh-CN' });
 });
 
 describe('ContentPage release workspace', () => {
+  it('reserves grid flow for a failed-sync alert without shrinking the normal workspace', () => {
+    expect(declarationFor('.content-page', 'grid-template-rows')).toBe('64px auto minmax(0, 1fr)');
+    expect(declarationFor('.release-workspace', 'grid-row')).toBe('2 / 4');
+    expect(declarationFor('.project-sync-error', 'grid-row')).toBe('2');
+    expect(declarationFor('.project-sync-error', 'position')).toBe('');
+    expect(declarationFor('.project-sync-error + .release-workspace', 'grid-row')).toBe('3');
+    expect(declarationFor('.content-page--empty', 'grid-template-rows')).toBe('minmax(0, 1fr)');
+  });
+
+  it('wraps unbroken external release content within the reader measure', () => {
+    expect(declarationFor('.release-document', 'overflow-wrap')).toBe('anywhere');
+  });
+
   it('exposes a named flat timeline region and a named release reader article', () => {
     useEnglishLocale();
     const { container } = renderContentPage();
@@ -183,6 +213,7 @@ describe('ContentPage release workspace', () => {
       selectedReleaseId: null,
     });
 
+
     const timeline = screen.getByRole('region', { name: 'Release timeline' });
     const reader = screen.getByRole('article', { name: 'Release reader' });
     expect(within(timeline).getByText(timelineMessage)).toBeInTheDocument();
@@ -209,6 +240,8 @@ describe('ContentPage release workspace', () => {
     const alert = screen.getByText(expected).closest('[role="alert"]');
     expect(alert).not.toBeNull();
     expect(within(alert as HTMLElement).getByText('Sync failed')).toBeInTheDocument();
+    const workspace = screen.getByRole('region', { name: 'Release timeline' }).parentElement;
+    expect(alert?.nextElementSibling).toBe(workspace);
   });
 
   it.each<[SyncStatus, string]>([

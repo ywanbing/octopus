@@ -395,11 +395,10 @@ select:focus-visible,
 }
 
 .content-page {
-  position: relative;
   min-width: 0;
   min-height: 0;
   display: grid;
-  grid-template-rows: 64px minmax(0, 1fr);
+  grid-template-rows: 64px auto minmax(0, 1fr);
   overflow: hidden;
   background: var(--surface);
 }
@@ -509,11 +508,7 @@ select:focus-visible,
 }
 
 .project-sync-error {
-  position: absolute;
-  z-index: 2;
-  top: 64px;
-  right: 0;
-  left: 0;
+  grid-row: 2;
   min-height: 44px;
   display: flex;
   align-items: center;
@@ -533,8 +528,13 @@ select:focus-visible,
   min-width: 0;
   min-height: 0;
   display: grid;
+  grid-row: 2 / 4;
   grid-template-columns: 272px minmax(0, 1fr);
   overflow: hidden;
+}
+
+.project-sync-error + .release-workspace {
+  grid-row: 3;
 }
 
 .release-timeline {
@@ -683,6 +683,10 @@ select:focus-visible,
   padding: 34px 42px;
   color: var(--muted);
   line-height: 1.6;
+}
+
+.release-document {
+  overflow-wrap: anywhere;
 }
 
 .release-document__header > span:first-child {
