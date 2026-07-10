@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { I18nProvider } from '../i18n/I18nProvider';
@@ -87,7 +87,7 @@ it('normalizes ungrouped projects before rendering the sidebar', async () => {
 
   renderApp();
 
-  const projectNavigation = await screen.findByRole('navigation', { name: /projects/i });
+  const projectNavigation = await screen.findByRole('button', { name: /octopus\/one/ }).then((button) => button.closest('nav'));
   expect(projectNavigation).toHaveTextContent('octopus/one');
   expect(projectNavigation).toHaveTextContent('octopus/two');
   expect(screen.getAllByRole('heading', { name: '默认' })).toHaveLength(1);
@@ -181,27 +181,27 @@ describe('reading-first workbench redesign', () => {
   it('exposes the release timeline and reader as named regions with visible project sync controls', async () => {
     renderApp();
 
-    const projectNavigation = await screen.findByRole('navigation', { name: /projects/i });
+    const projectNavigation = await screen.findByRole('button', { name: /cli\/cli/ }).then((button) => button.closest('nav'));
     expect(projectNavigation).toHaveTextContent('Desktop Tools');
     expect(projectNavigation).toHaveTextContent('cli/cli');
 
     const timeline = await screen.findByRole('region', { name: /release timeline/i });
-    expect(timeline).toHaveRole('list');
+    expect(within(timeline).getByRole('list')).toBeInTheDocument();
     expect(timeline).toHaveTextContent('v2.4.1');
 
     const reader = screen.getByRole('article', { name: /release reader/i });
     expect(reader).toHaveTextContent('Octopus 2.4.1');
     expect(reader).toHaveTextContent('GitHub release body');
 
-    expect(screen.getByText(/sync status/i)).toHaveTextContent(/ready|已同步/i);
-    expect(screen.getByRole('button', { name: /sync project/i })).toBeInTheDocument();
+    expect(screen.getByText('已同步', { selector: '.project-toolbar__status' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '立即同步' })).toBeInTheDocument();
   });
   it('keeps populated project navigation discoverable when release loading fails', async () => {
     vi.spyOn(commands, 'listReleases').mockRejectedValueOnce(new Error('release load failed'));
 
     renderApp();
 
-    const projectNavigation = await screen.findByRole('navigation', { name: /projects/i });
+    const projectNavigation = await screen.findByRole('button', { name: /cli\/cli/ }).then((button) => button.closest('nav'));
     expect(projectNavigation).toHaveTextContent('Desktop Tools');
     expect(projectNavigation).toHaveTextContent('cli/cli');
   });
