@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Octopus · 原生扁平分栏</title>
+  <title>Octopus · Native Flat Workspace</title>
   <link rel="stylesheet" href="option-a.css">
 </head>
 <body>
@@ -13,145 +13,145 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.2 10.1V7.7a3.8 3.8 0 0 1 7.6 0v2.4M8.2 9.2c-2.4.4-4.1 2.2-4.1 4.5 0 2.5 2 4.5 4.5 4.5h6.8c2.5 0 4.5-2 4.5-4.5 0-2.3-1.7-4.1-4.1-4.5M8.5 18.2v2.1m3.5-2.1v2.1m3.5-2.1v2.1M9.2 12.8h.01m5.6 0h.01"/></svg>
         <span>Octopus</span>
       </div>
-      <div class="titlebar__context"><span>Release 工作台</span><i></i><span>tauri-apps / tauri</span></div>
-      <div class="window-controls" aria-label="窗口控件">
-        <button type="button" aria-label="最小化"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg></button>
-        <button type="button" aria-label="最大化"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9"/></svg></button>
-        <button class="window-controls__close" type="button" aria-label="关闭"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg></button>
+      <div class="titlebar__context"><span data-i18n="titlebarContext">Release 工作台</span><i></i><span>tauri-apps / tauri</span></div>
+      <div class="window-controls" aria-label="窗口控件" data-i18n-aria="windowControls">
+        <button type="button" aria-label="最小化" data-i18n-aria="minimize"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg></button>
+        <button type="button" aria-label="最大化" data-i18n-aria="maximize"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9"/></svg></button>
+        <button class="window-controls__close" type="button" aria-label="关闭" data-i18n-aria="close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg></button>
       </div>
     </header>
 
     <div class="app-body">
-      <nav class="activity-rail" aria-label="应用菜单">
+      <nav class="activity-rail" aria-label="应用菜单" data-i18n-aria="appMenu">
         <div class="activity-rail__mark" aria-hidden="true">O</div>
         <div class="activity-rail__menu">
           <button class="rail-action is-active" type="button" data-view="projects" aria-selected="true" aria-controls="project-view">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5h6l1.5 2H20v11H4z"/><path d="M4 9h16"/></svg>
-            <span>项目</span>
+            <span data-i18n="projects">项目</span>
           </button>
           <button class="rail-action" type="button" data-view="settings" aria-selected="false" aria-controls="settings-view">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.6-2-3.4-2.5 1A8 8 0 0 0 14.3 5L14 2.5h-4L9.7 5a8 8 0 0 0-2.1 1.8l-2.5-1-2 3.4 2 1.6A7 7 0 0 0 5 12c0 .4 0 .8.1 1.2l-2 1.6 2 3.4 2.5-1A8 8 0 0 0 9.7 19l.3 2.5h4l.3-2.5a8 8 0 0 0 2.1-1.8l2.5 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2Z"/></svg>
-            <span>设置</span>
+            <span data-i18n="settings">设置</span>
           </button>
         </div>
-        <button class="rail-help" type="button" aria-label="帮助">
+        <button class="rail-help" type="button" aria-label="帮助" data-i18n-aria="help">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M9.9 9a2.2 2.2 0 1 1 3.4 1.8c-.9.6-1.3 1-1.3 2.2m0 3h.01"/></svg>
         </button>
       </nav>
 
       <main class="workspace" id="project-view">
-        <aside class="project-pane" aria-label="项目与分组">
+        <aside class="project-pane" aria-label="项目与分组" data-i18n-aria="projectsAndGroups">
           <header class="pane-heading pane-heading--projects">
-            <div><p class="kicker">工作区</p><h1>项目</h1></div>
-            <button class="icon-button" type="button" aria-label="添加项目" title="添加项目">
+            <div><p class="kicker" data-i18n="workspace">工作区</p><h1 data-i18n="projects">项目</h1></div>
+            <button class="icon-button" type="button" aria-label="添加项目" title="添加项目" data-i18n-aria="addProject" data-i18n-title="addProject">
               <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>
             </button>
           </header>
-          <div class="search-field" role="search">
+          <div class="search-field" role="search" aria-label="搜索项目" data-i18n-aria="searchProjects">
             <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="4.5"/><path d="m12 12 4 4"/></svg>
-            <span>搜索项目</span><kbd>⌘ K</kbd>
+            <span data-i18n="searchProjects">搜索项目</span><kbd>⌘ K</kbd>
           </div>
           <div class="project-scroll">
             <section class="project-group" aria-labelledby="default-group">
-              <div class="group-heading"><h2 id="default-group">默认分组</h2><span>3</span></div>
+              <div class="group-heading"><h2 id="default-group" data-i18n="defaultGroup">默认分组</h2><span>3</span></div>
               <button class="project-row is-selected" type="button">
                 <span class="repo-icon repo-icon--github" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M10 2.8a7.2 7.2 0 0 0-2.3 14c.4.1.5-.2.5-.4v-1.5c-2.2.5-2.7-.9-2.7-.9-.4-.9-.9-1.2-.9-1.2-.7-.5 0-.5 0-.5.8.1 1.3.9 1.3.9.7 1.2 1.9.9 2.3.7.1-.5.3-.9.5-1.1-1.8-.2-3.7-.9-3.7-4A3 3 0 0 1 5.8 7c-.1-.2-.3-1 .1-2.1 0 0 .7-.2 2.3.8a8 8 0 0 1 4.2 0c1.6-1 2.3-.8 2.3-.8.4 1.1.2 1.9.1 2.1a3 3 0 0 1 .8 2.1c0 3.1-1.9 3.8-3.7 4 .3.3.5.7.5 1.4v2c0 .3.1.5.5.4A7.2 7.2 0 0 0 10 2.8Z"/></svg></span>
                 <span class="project-row__copy"><strong>tauri-apps / tauri</strong><small>桌面应用框架</small></span>
-                <span class="status-dot" title="已同步"></span>
+                <span class="status-dot" title="已同步" data-i18n-title="synced"></span>
               </button>
               <button class="project-row" type="button">
                 <span class="repo-icon repo-icon--github" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M10 2.8a7.2 7.2 0 0 0-2.3 14c.4.1.5-.2.5-.4v-1.5c-2.2.5-2.7-.9-2.7-.9-.4-.9-.9-1.2-.9-1.2-.7-.5 0-.5 0-.5.8.1 1.3.9 1.3.9.7 1.2 1.9.9 2.3.7.1-.5.3-.9.5-1.1-1.8-.2-3.7-.9-3.7-4A3 3 0 0 1 5.8 7c-.1-.2-.3-1 .1-2.1 0 0 .7-.2 2.3.8a8 8 0 0 1 4.2 0c1.6-1 2.3-.8 2.3-.8.4 1.1.2 1.9.1 2.1a3 3 0 0 1 .8 2.1c0 3.1-1.9 3.8-3.7 4 .3.3.5.7.5 1.4v2c0 .3.1.5.5.4A7.2 7.2 0 0 0 10 2.8Z"/></svg></span>
                 <span class="project-row__copy"><strong>ant-design / ant-design</strong><small>企业级 UI 组件库</small></span>
-                <span class="status-dot status-dot--warning" title="等待同步"></span>
+                <span class="status-dot status-dot--warning" title="等待同步" data-i18n-title="waitingSync"></span>
               </button>
               <button class="project-row" type="button">
                 <span class="repo-icon repo-icon--gitee" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M16.8 8.8h-6c-.5 0-.8.3-.8.8v1.2c0 .4.3.8.8.8h3.6a4.5 4.5 0 1 1-4.3-5.9h6c.5 0 .8-.3.8-.8V3.7c0-.4-.3-.8-.8-.8h-6a7.2 7.2 0 1 0 7.2 7.2V9.6c0-.5-.2-.8-.5-.8Z"/></svg></span>
                 <span class="project-row__copy"><strong>openharmony / docs</strong><small>开放原子系统文档</small></span>
-                <span class="status-dot" title="已同步"></span>
+                <span class="status-dot" title="已同步" data-i18n-title="synced"></span>
               </button>
             </section>
 
             <section class="project-group" aria-labelledby="frontend-group">
-              <div class="group-heading"><h2 id="frontend-group">前端基础设施</h2><span>3</span></div>
+              <div class="group-heading"><h2 id="frontend-group" data-i18n="frontendInfrastructure">前端基础设施</h2><span>3</span></div>
               <button class="project-row" type="button"><span class="repo-icon repo-icon--vite" aria-hidden="true">V</span><span class="project-row__copy"><strong>vitejs / vite</strong><small>下一代前端工具链</small></span><span class="status-dot"></span></button>
               <button class="project-row" type="button"><span class="repo-icon repo-icon--react" aria-hidden="true">R</span><span class="project-row__copy"><strong>facebook / react</strong><small>Web 用户界面库</small></span><span class="status-dot"></span></button>
               <button class="project-row" type="button"><span class="repo-icon repo-icon--vue" aria-hidden="true">N</span><span class="project-row__copy"><strong>nuxt / nuxt</strong><small>全栈 Vue 框架</small></span><span class="status-dot"></span></button>
             </section>
 
             <section class="project-group" aria-labelledby="tool-group">
-              <div class="group-heading"><h2 id="tool-group">团队工具</h2><span>2</span></div>
+              <div class="group-heading"><h2 id="tool-group" data-i18n="teamTools">团队工具</h2><span>2</span></div>
               <button class="project-row" type="button"><span class="repo-icon repo-icon--github" aria-hidden="true">S</span><span class="project-row__copy"><strong>starship / starship</strong><small>跨平台终端提示符</small></span><span class="status-dot"></span></button>
               <button class="project-row" type="button"><span class="repo-icon repo-icon--github" aria-hidden="true">Z</span><span class="project-row__copy"><strong>zed-industries / zed</strong><small>多人代码编辑器</small></span><span class="status-dot"></span></button>
             </section>
           </div>
-          <footer class="project-footer"><span><b>8</b> 个项目</span><button type="button">管理分组</button></footer>
+          <footer class="project-footer"><span><b>8</b> <span data-i18n="projectCount">个项目</span></span><button type="button" data-i18n="manageGroups">管理分组</button></footer>
         </aside>
 
-        <section class="timeline-pane" aria-label="Release 时间线">
+        <section class="timeline-pane" aria-label="Release 时间线" data-i18n-aria="releaseTimeline">
           <header class="pane-heading timeline-heading">
-            <div><p class="kicker">tauri-apps / tauri</p><h2>Release</h2></div>
-            <button class="filter-button" type="button" aria-label="筛选版本"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M6 10h8M8.5 15h3"/></svg></button>
+            <div><p class="kicker">tauri-apps / tauri</p><h2 data-i18n="releases">Release</h2></div>
+            <button class="filter-button" type="button" aria-label="筛选版本" data-i18n-aria="filterReleases"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M6 10h8M8.5 15h3"/></svg></button>
           </header>
-          <div class="timeline-summary"><span>共 12 个版本</span><span class="live-label"><i></i>自动同步</span></div>
-          <div class="release-scroll" tabindex="0" aria-label="可独立滚动的版本列表">
+          <div class="timeline-summary"><span data-i18n="releaseCount">共 12 个版本</span><span class="live-label"><i></i><span data-i18n="autoSync">自动同步</span></span></div>
+          <div class="release-scroll" tabindex="0" aria-label="可独立滚动的版本列表" data-i18n-aria="scrollableReleaseList">
             <button class="release-entry is-selected" type="button">
               <span class="release-entry__line"><strong>v2.7.0</strong><time datetime="2026-07-08">7月8日</time></span>
               <span class="release-entry__title">窗口能力与权限模型更新</span>
-              <span class="badge-row"><b class="badge badge--latest">最新</b><b class="badge badge--breaking">含破坏性变更</b></span>
+              <span class="badge-row"><b class="badge badge--latest" data-i18n="latest">最新</b><b class="badge badge--breaking" data-i18n="breaking">含破坏性变更</b></span>
             </button>
-            <button class="release-entry" type="button"><span class="release-entry__line"><strong>v2.6.3</strong><time datetime="2026-06-22">6月22日</time></span><span class="release-entry__title">修复 Windows 菜单与托盘状态</span><span class="badge-row"><b class="badge">补丁</b></span></button>
-            <button class="release-entry" type="button"><span class="release-entry__line"><strong>v2.6.2</strong><time datetime="2026-06-14">6月14日</time></span><span class="release-entry__title">macOS 窗口焦点可靠性改进</span><span class="badge-row"><b class="badge">补丁</b></span></button>
-            <button class="release-entry" type="button"><span class="release-entry__line"><strong>v2.6.0</strong><time datetime="2026-06-03">6月3日</time></span><span class="release-entry__title">新增插件安全策略配置</span><span class="badge-row"><b class="badge badge--feature">功能</b></span></button>
-            <button class="release-entry" type="button"><span class="release-entry__line"><strong>v2.5.1</strong><time datetime="2026-05-19">5月19日</time></span><span class="release-entry__title">优化 updater 下载重试逻辑</span><span class="badge-row"><b class="badge">补丁</b></span></button>
-            <button class="release-entry" type="button"><span class="release-entry__line"><strong>v2.5.0</strong><time datetime="2026-05-02">5月2日</time></span><span class="release-entry__title">移动端插件事件 API 稳定</span><span class="badge-row"><b class="badge badge--feature">功能</b></span></button>
-            <button class="release-entry" type="button"><span class="release-entry__line"><strong>v2.4.4</strong><time datetime="2026-04-18">4月18日</time></span><span class="release-entry__title">修复 Linux WebView 初始尺寸</span><span class="badge-row"><b class="badge">补丁</b></span></button>
-            <button class="release-entry" type="button"><span class="release-entry__line"><strong>v2.4.3</strong><time datetime="2026-04-04">4月4日</time></span><span class="release-entry__title">更新签名校验依赖</span><span class="badge-row"><b class="badge badge--security">安全</b></span></button>
-            <button class="release-entry" type="button"><span class="release-entry__line"><strong>v2.4.2</strong><time datetime="2026-03-21">3月21日</time></span><span class="release-entry__title">改进 IPC 错误诊断信息</span><span class="badge-row"><b class="badge">补丁</b></span></button>
+            <button class="release-entry" type="button"><span class="release-entry__line"><strong>v2.6.3</strong><time datetime="2026-06-22">6月22日</time></span><span class="release-entry__title">修复 Windows 菜单与托盘状态</span><span class="badge-row"><b class="badge" data-i18n="patch">补丁</b></span></button>
+            <button class="release-entry" type="button"><span class="release-entry__line"><strong>v2.6.2</strong><time datetime="2026-06-14">6月14日</time></span><span class="release-entry__title">macOS 窗口焦点可靠性改进</span><span class="badge-row"><b class="badge" data-i18n="patch">补丁</b></span></button>
+            <button class="release-entry" type="button"><span class="release-entry__line"><strong>v2.6.0</strong><time datetime="2026-06-03">6月3日</time></span><span class="release-entry__title">新增插件安全策略配置</span><span class="badge-row"><b class="badge badge--feature" data-i18n="feature">功能</b></span></button>
+            <button class="release-entry" type="button"><span class="release-entry__line"><strong>v2.5.1</strong><time datetime="2026-05-19">5月19日</time></span><span class="release-entry__title">优化 updater 下载重试逻辑</span><span class="badge-row"><b class="badge" data-i18n="patch">补丁</b></span></button>
+            <button class="release-entry" type="button"><span class="release-entry__line"><strong>v2.5.0</strong><time datetime="2026-05-02">5月2日</time></span><span class="release-entry__title">移动端插件事件 API 稳定</span><span class="badge-row"><b class="badge badge--feature" data-i18n="feature">功能</b></span></button>
+            <button class="release-entry" type="button"><span class="release-entry__line"><strong>v2.4.4</strong><time datetime="2026-04-18">4月18日</time></span><span class="release-entry__title">修复 Linux WebView 初始尺寸</span><span class="badge-row"><b class="badge" data-i18n="patch">补丁</b></span></button>
+            <button class="release-entry" type="button"><span class="release-entry__line"><strong>v2.4.3</strong><time datetime="2026-04-04">4月4日</time></span><span class="release-entry__title">更新签名校验依赖</span><span class="badge-row"><b class="badge badge--security" data-i18n="security">安全</b></span></button>
+            <button class="release-entry" type="button"><span class="release-entry__line"><strong>v2.4.2</strong><time datetime="2026-03-21">3月21日</time></span><span class="release-entry__title">改进 IPC 错误诊断信息</span><span class="badge-row"><b class="badge" data-i18n="patch">补丁</b></span></button>
           </div>
         </section>
 
-        <section class="reader-pane" aria-label="Release 阅读器">
+        <section class="reader-pane" aria-label="Release 阅读器" data-i18n-aria="releaseReader">
           <header class="reader-toolbar">
             <div class="repo-title">
               <span class="repo-title__icon"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.8a7.2 7.2 0 0 0-2.3 14c.4.1.5-.2.5-.4v-1.5c-2.2.5-2.7-.9-2.7-.9-.4-.9-.9-1.2-.9-1.2-.7-.5 0-.5 0-.5.8.1 1.3.9 1.3.9.7 1.2 1.9.9 2.3.7.1-.5.3-.9.5-1.1-1.8-.2-3.7-.9-3.7-4A3 3 0 0 1 5.8 7c-.1-.2-.3-1 .1-2.1 0 0 .7-.2 2.3.8a8 8 0 0 1 4.2 0c1.6-1 2.3-.8 2.3-.8.4 1.1.2 1.9.1 2.1a3 3 0 0 1 .8 2.1c0 3.1-1.9 3.8-3.7 4 .3.3.5.7.5 1.4v2c0 .3.1.5.5.4A7.2 7.2 0 0 0 10 2.8Z"/></svg></span>
               <div><strong>tauri-apps / tauri</strong><small>github.com/tauri-apps/tauri</small></div>
             </div>
             <div class="reader-actions">
-              <span class="sync-status"><i></i><span>2 分钟前已同步</span></span>
+              <span class="sync-status"><i></i><span data-i18n="syncedAgo">2 分钟前已同步</span></span>
               <button class="sync-button" type="button">
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 7A6 6 0 0 0 5 5.7L3.5 7.5M4.5 13A6 6 0 0 0 15 14.3l1.5-1.8"/><path d="M3.5 4v3.5H7M16.5 16v-3.5H13"/></svg>
-                <span>立即同步</span>
+                <span data-i18n="syncNow">立即同步</span>
               </button>
-              <button class="icon-button" type="button" aria-label="更多操作"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4" cy="10" r="1"/><circle cx="10" cy="10" r="1"/><circle cx="16" cy="10" r="1"/></svg></button>
+              <button class="icon-button" type="button" aria-label="更多操作" data-i18n-aria="moreActions"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4" cy="10" r="1"/><circle cx="10" cy="10" r="1"/><circle cx="16" cy="10" r="1"/></svg></button>
             </div>
           </header>
 
-          <article class="reader-scroll" tabindex="0" aria-label="可独立滚动的 Release 内容">
+          <article class="reader-scroll" tabindex="0" aria-label="可独立滚动的 Release 内容" data-i18n-aria="scrollableReleaseContent">
             <div class="release-document">
-              <div class="document-meta"><span class="version-mark">v2.7.0</span><span>发布于 2026年7月8日</span><span>由 <b>tauri-bot</b> 发布</span></div>
+              <div class="document-meta"><span class="version-mark">v2.7.0</span><span data-i18n="publishedOn">发布于 2026年7月8日</span><span><span data-i18n="publishedBy">由</span> <b>tauri-bot</b> <span data-i18n="publishedSuffix">发布</span></span></div>
               <h1>Tauri 2.7：更清晰的权限，更可靠的窗口</h1>
               <p class="document-lead">此版本继续提升桌面端的可靠性，并让 capability 权限配置的影响范围更容易理解。更新包含 18 项改进、11 项修复，以及一项需要关注的配置迁移。</p>
 
               <section class="document-section">
-                <h2>重点更新</h2>
-                <div class="change-row"><span class="change-type change-type--new">新增</span><div><h3>窗口级权限摘要</h3><p>开发者现在可以在构建输出中直接查看每个窗口与 WebView 获得的 capability。摘要会标记继承权限和显式声明，减少排查配置问题的时间。</p></div></div>
-                <div class="code-block"><div class="code-block__bar"><span>tauri.conf.json</span><button type="button" aria-label="复制代码"><svg viewBox="0 0 18 18" aria-hidden="true"><rect x="6" y="6" width="8" height="8"/><path d="M4 11H3V3h8v1"/></svg></button></div><pre><code><span>"app"</span>: {
+                <h2 data-i18n="highlights">重点更新</h2>
+                <div class="change-row"><span class="change-type change-type--new" data-i18n="new">新增</span><div><h3>窗口级权限摘要</h3><p>开发者现在可以在构建输出中直接查看每个窗口与 WebView 获得的 capability。摘要会标记继承权限和显式声明，减少排查配置问题的时间。</p></div></div>
+                <div class="code-block"><div class="code-block__bar"><span>tauri.conf.json</span><button type="button" aria-label="复制代码" data-i18n-aria="copyCode"><svg viewBox="0 0 18 18" aria-hidden="true"><rect x="6" y="6" width="8" height="8"/><path d="M4 11H3V3h8v1"/></svg></button></div><pre><code><span>"app"</span>: {
   <span>"security"</span>: {
     <span>"capabilities"</span>: [<em>"desktop-main"</em>]
   }
 }</code></pre></div>
-                <div class="change-row"><span class="change-type change-type--improve">改进</span><div><h3>Windows 菜单与托盘</h3><p>重构原生菜单的消息分发路径，修复多窗口场景中托盘菜单偶发失焦，以及窗口恢复后菜单状态未刷新的问题。</p></div></div>
-                <div class="change-row"><span class="change-type change-type--fix">修复</span><div><h3>WebView 生命周期</h3><p>关闭父窗口时会等待子 WebView 完成资源释放，避免极少数情况下的进程残留。</p></div></div>
+                <div class="change-row"><span class="change-type change-type--improve" data-i18n="improved">改进</span><div><h3>Windows 菜单与托盘</h3><p>重构原生菜单的消息分发路径，修复多窗口场景中托盘菜单偶发失焦，以及窗口恢复后菜单状态未刷新的问题。</p></div></div>
+                <div class="change-row"><span class="change-type change-type--fix" data-i18n="fixed">修复</span><div><h3>WebView 生命周期</h3><p>关闭父窗口时会等待子 WebView 完成资源释放，避免极少数情况下的进程残留。</p></div></div>
               </section>
 
               <section class="document-section migration">
-                <h2>迁移提示</h2>
+                <h2 data-i18n="migrationNotice">迁移提示</h2>
                 <p>使用自定义窗口 capability 的项目，需要确认窗口标签已包含在对应配置的 <code>windows</code> 字段中。未显式声明的窗口将不再继承默认集合。</p>
-                <a href="#assets">查看 capability 配置指南 <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M4 9h10m-4-4 4 4-4 4"/></svg></a>
+                <a href="#assets"><span data-i18n="viewCapabilityGuide">查看 capability 配置指南</span> <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M4 9h10m-4-4 4 4-4 4"/></svg></a>
               </section>
 
               <section class="document-section" id="assets">
-                <div class="section-title"><h2>构建产物</h2><span>4 个文件</span></div>
+                <div class="section-title"><h2 data-i18n="buildAssets">构建产物</h2><span data-i18n="fileCount">4 个文件</span></div>
                 <div class="asset-list">
                   <a href="#"><span class="asset-icon"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 2.5h6l3 3v12H6z"/><path d="M12 2.5v3h3M8.5 12h4M10.5 10l2 2-2 2"/></svg></span><span><strong>tauri-cli-x86_64-pc-windows-msvc.zip</strong><small>8.9 MB · SHA256</small></span><svg class="download-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v10m-4-4 4 4 4-4M4 16h12"/></svg></a>
                   <a href="#"><span class="asset-icon"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 2.5h6l3 3v12H6z"/><path d="M12 2.5v3h3M8.5 12h4M10.5 10l2 2-2 2"/></svg></span><span><strong>tauri-cli-aarch64-apple-darwin.tar.gz</strong><small>7.4 MB · SHA256</small></span><svg class="download-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v10m-4-4 4 4 4-4M4 16h12"/></svg></a>
@@ -159,26 +159,72 @@
                 </div>
               </section>
 
-              <footer class="document-footer"><span>完整变更：<a href="#">v2.6.3...v2.7.0</a></span><span>Release #412</span></footer>
+              <footer class="document-footer"><span><span data-i18n="fullChangelog">完整变更：</span><a href="#">v2.6.3...v2.7.0</a></span><span>Release #412</span></footer>
             </div>
           </article>
         </section>
       </main>
 
       <main class="settings-view" id="settings-view" hidden>
-        <header class="settings-header"><div><p class="kicker">Octopus</p><h1>设置</h1></div></header>
-        <div class="settings-empty">
-          <div class="settings-empty__icon"><svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="7"/><path d="M38 24c0-1.5-.2-3-.7-4.4l4-3.2-4-7-5 2a15.8 15.8 0 0 0-6-3.5l-.7-5.4h-8L16.8 8a15.8 15.8 0 0 0-6 3.5l-5-2-4 7 4 3.2A14 14 0 0 0 5.5 24c0 1.5.2 3 .7 4.4l-4 3.2 4 7 5-2a15.8 15.8 0 0 0 6 3.5l.7 5.4h8l.7-5.4a15.8 15.8 0 0 0 6-3.5l5 2 4-7-4-3.2c.5-1.4.7-2.9.7-4.4Z"/></svg></div>
-          <h2>设置即将开放</h2>
-          <p>项目同步规则、通知偏好和数据存储位置将在这里统一管理。</p>
-          <button type="button" data-return-projects><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m11.5 5-5 5 5 5"/></svg>返回项目</button>
+        <header class="settings-header"><div><p class="kicker">Octopus</p><h1 tabindex="-1" data-i18n="settings">设置</h1></div></header>
+        <div class="settings-content">
+          <section class="settings-section" aria-labelledby="language-heading">
+            <div class="settings-section__copy">
+              <h2 id="language-heading" data-i18n="language">语言</h2>
+              <p><span data-i18n="languageDescription">选择 Octopus 界面使用的语言。</span> <span class="current-language"><span data-i18n="currentLanguage">当前：</span><strong data-current-language>中文（简体）</strong></span></p>
+            </div>
+            <fieldset class="language-control">
+              <legend class="sr-only" data-i18n="language">语言</legend>
+              <label><input type="radio" name="locale" value="system"><span data-i18n="systemDefault">系统默认</span></label>
+              <label><input type="radio" name="locale" value="zh-CN"><span>中文</span></label>
+              <label><input type="radio" name="locale" value="en"><span>English</span></label>
+            </fieldset>
+          </section>
         </div>
-        <footer class="settings-status"><span>Octopus 0.8.0</span><span>本地数据运行正常</span></footer>
+        <footer class="settings-status"><span>Octopus 0.8.0</span><span data-i18n="localDataHealthy">本地数据运行正常</span></footer>
       </main>
     </div>
   </div>
 
   <script>
+    const messages = {
+      'zh-CN': {
+        pageTitle: 'Octopus · 原生扁平分栏', titlebarContext: 'Release 工作台', windowControls: '窗口控件', minimize: '最小化', maximize: '最大化', close: '关闭', appMenu: '应用菜单', projects: '项目', settings: '设置', help: '帮助', projectsAndGroups: '项目与分组', workspace: '工作区', addProject: '添加项目', searchProjects: '搜索项目', defaultGroup: '默认分组', synced: '已同步', waitingSync: '等待同步', projectCount: '个项目', manageGroups: '管理分组', releaseTimeline: 'Release 时间线', releases: 'Release', filterReleases: '筛选版本', releaseCount: '共 12 个版本', autoSync: '自动同步', scrollableReleaseList: '可独立滚动的版本列表', latest: '最新', breaking: '含破坏性变更', patch: '补丁', feature: '功能', security: '安全', releaseReader: 'Release 阅读器', syncedAgo: '2 分钟前已同步', syncNow: '立即同步', syncComplete: '同步完成', moreActions: '更多操作', scrollableReleaseContent: '可独立滚动的 Release 内容', publishedOn: '发布于 2026年7月8日', publishedBy: '由', publishedSuffix: '发布', highlights: '重点更新', new: '新增', improved: '改进', fixed: '修复', copyCode: '复制代码', migrationNotice: '迁移提示', viewCapabilityGuide: '查看 capability 配置指南', buildAssets: '构建产物', fileCount: '4 个文件', fullChangelog: '完整变更：', language: '语言', languageDescription: '选择 Octopus 界面使用的语言。', currentLanguage: '当前：', systemDefault: '系统默认', currentZh: '中文（简体）', currentEn: 'English', localDataHealthy: '本地数据运行正常'
+      },
+      en: {
+        pageTitle: 'Octopus · Native Flat Workspace', titlebarContext: 'Release Workspace', windowControls: 'Window controls', minimize: 'Minimize', maximize: 'Maximize', close: 'Close', appMenu: 'Application menu', projects: 'Projects', settings: 'Settings', help: 'Help', projectsAndGroups: 'Projects and groups', workspace: 'Workspace', addProject: 'Add project', searchProjects: 'Search projects', defaultGroup: 'Default group', synced: 'Synced', waitingSync: 'Waiting to sync', projectCount: 'projects', manageGroups: 'Manage groups', releaseTimeline: 'Release timeline', releases: 'Releases', filterReleases: 'Filter releases', releaseCount: '12 releases', autoSync: 'Auto sync', scrollableReleaseList: 'Scrollable release list', latest: 'Latest', breaking: 'Breaking changes', patch: 'Patch', feature: 'Feature', security: 'Security', releaseReader: 'Release reader', syncedAgo: 'Synced 2 minutes ago', syncNow: 'Sync now', syncComplete: 'Synced', moreActions: 'More actions', scrollableReleaseContent: 'Scrollable release content', publishedOn: 'Published July 8, 2026', publishedBy: 'Published by', publishedSuffix: '', highlights: 'Highlights', new: 'New', improved: 'Improved', fixed: 'Fixed', copyCode: 'Copy code', migrationNotice: 'Migration notice', viewCapabilityGuide: 'View the capability configuration guide', buildAssets: 'Build assets', fileCount: '4 files', fullChangelog: 'Full changelog: ', language: 'Language', languageDescription: 'Choose the language used by the Octopus interface.', currentLanguage: 'Current: ', systemDefault: 'System default', currentZh: '简体中文', currentEn: 'English', localDataHealthy: 'Local data is healthy'
+      }
+    };
+    messages['zh-CN'].frontendInfrastructure = '前端基础设施';
+    messages['zh-CN'].teamTools = '团队工具';
+    messages.en.frontendInfrastructure = 'Frontend infrastructure';
+    messages.en.teamTools = 'Team tools';
+
+    const supportedModes = new Set(['system', 'zh-CN', 'en']);
+    const systemLocale = () => navigator.language.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
+    const savedMode = localStorage.getItem('octopus.locale');
+    let localeMode = supportedModes.has(savedMode) ? savedMode : 'system';
+    let activeLocale = localeMode === 'system' ? systemLocale() : localeMode;
+    let syncComplete = false;
+
+    function translatePage() {
+      const dictionary = messages[activeLocale];
+      document.documentElement.lang = activeLocale;
+      document.title = dictionary.pageTitle;
+      document.querySelectorAll('[data-i18n]').forEach((element) => {
+        element.textContent = dictionary[element.dataset.i18n];
+      });
+      document.querySelectorAll('[data-i18n-aria]').forEach((element) => {
+        element.setAttribute('aria-label', dictionary[element.dataset.i18nAria]);
+      });
+      document.querySelectorAll('[data-i18n-title]').forEach((element) => {
+        element.title = dictionary[element.dataset.i18nTitle];
+      });
+      document.querySelector('[data-current-language]').textContent = dictionary[activeLocale === 'zh-CN' ? 'currentZh' : 'currentEn'];
+      document.querySelector(`input[name="locale"][value="${localeMode}"]`).checked = true;
+      document.querySelector('.sync-button span').textContent = dictionary[syncComplete ? 'syncComplete' : 'syncNow'];
+    }
+
     const railActions = document.querySelectorAll('.rail-action');
     const projectView = document.getElementById('project-view');
     const settingsView = document.getElementById('settings-view');
@@ -193,10 +239,17 @@
         action.setAttribute('aria-selected', String(active));
       });
       document.querySelector('.titlebar__context').style.visibility = showProjects ? 'visible' : 'hidden';
+      if (!showProjects) document.querySelector('.settings-header h1').focus({ preventScroll: true });
     }
 
     railActions.forEach((action) => action.addEventListener('click', () => switchView(action.dataset.view)));
-    document.querySelector('[data-return-projects]').addEventListener('click', () => switchView('projects'));
+    document.querySelectorAll('input[name="locale"]').forEach((input) => input.addEventListener('change', (event) => {
+      localeMode = event.target.value;
+      activeLocale = localeMode === 'system' ? systemLocale() : localeMode;
+      if (localeMode === 'system') localStorage.removeItem('octopus.locale');
+      else localStorage.setItem('octopus.locale', localeMode);
+      translatePage();
+    }));
 
     document.querySelectorAll('.project-row').forEach((row) => row.addEventListener('click', () => {
       document.querySelectorAll('.project-row').forEach((item) => item.classList.remove('is-selected'));
@@ -210,13 +263,17 @@
 
     const syncButton = document.querySelector('.sync-button');
     syncButton.addEventListener('click', () => {
+      syncComplete = true;
       syncButton.disabled = true;
-      syncButton.querySelector('span').textContent = '同步完成';
+      syncButton.querySelector('span').textContent = messages[activeLocale].syncComplete;
       window.setTimeout(() => {
+        syncComplete = false;
         syncButton.disabled = false;
-        syncButton.querySelector('span').textContent = '立即同步';
+        syncButton.querySelector('span').textContent = messages[activeLocale].syncNow;
       }, 1200);
     });
+
+    translatePage();
   </script>
 </body>
 </html>

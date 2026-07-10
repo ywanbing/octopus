@@ -354,14 +354,22 @@ svg {
 
 .settings-view { flex: 1; min-width: 0; min-height: 0; display: grid; grid-template-rows: 74px 1fr 34px; background: var(--surface); }
 .settings-header { display: flex; align-items: center; padding: 0 24px; border-bottom: 1px solid var(--line); background: var(--surface-raised); }
-.settings-empty { align-self: center; justify-self: center; width: min(430px, 80%); display: flex; flex-direction: column; align-items: center; text-align: center; transform: translateY(-15px); }
-.settings-empty__icon { width: 72px; height: 72px; display: grid; place-items: center; margin-bottom: 20px; border: 1px solid var(--line-strong); border-radius: 50%; background: #eef1f4; color: #687381; }
-.settings-empty__icon svg { width: 42px; height: 42px; stroke-width: 1.4; }
-.settings-empty h2 { margin: 0 0 8px; font-size: 20px; font-weight: 650; }
-.settings-empty p { max-width: 360px; margin: 0; color: var(--muted); line-height: 1.7; }
-.settings-empty button { min-height: 38px; display: flex; align-items: center; gap: 5px; margin-top: 22px; padding: 0 14px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface-raised); color: var(--text-soft); font-weight: 600; }
-.settings-empty button:hover { border-color: #9babbc; background: #edf0f3; }
-.settings-empty button svg { width: 17px; height: 17px; }
+.settings-content { min-height: 0; overflow-y: auto; padding: 24px; }
+.settings-section { width: min(680px, 100%); display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 32px; padding: 18px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.settings-section__copy { min-width: 0; }
+.settings-section__copy h2 { margin: 0 0 6px; font-size: 14px; font-weight: 650; }
+.settings-section__copy p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
+.current-language { white-space: nowrap; }
+.current-language strong { color: var(--text-soft); font-weight: 600; }
+.language-control { display: flex; min-width: 296px; margin: 0; padding: 0; overflow: hidden; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface-raised); }
+.language-control label { position: relative; flex: 1; min-width: 0; }
+.language-control label + label { border-left: 1px solid var(--line-strong); }
+.language-control input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.language-control span { min-height: 34px; display: grid; place-items: center; padding: 0 12px; color: var(--text-soft); font-size: 11px; white-space: nowrap; transition: background var(--ease), color var(--ease); }
+.language-control label:hover span { background: #edf0f3; }
+.language-control input:checked + span { background: var(--surface-selected); color: var(--accent); font-weight: 650; }
+.language-control input:focus-visible + span { outline: 2px solid #5592cf; outline-offset: -2px; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .settings-status { display: flex; align-items: center; justify-content: space-between; padding: 0 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 10px; background: #f0f2f4; }
 
 ::-webkit-scrollbar { width: 10px; height: 10px; }
