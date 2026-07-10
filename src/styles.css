@@ -398,6 +398,7 @@ select:focus-visible,
   min-width: 0;
   min-height: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 64px auto minmax(0, 1fr);
   overflow: hidden;
   background: var(--surface);
@@ -521,6 +522,8 @@ select:focus-visible,
 }
 
 .project-sync-error span {
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--text-soft);
 }
 

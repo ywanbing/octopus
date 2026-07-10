@@ -122,14 +122,16 @@ beforeEach(() => {
 describe('ContentPage release workspace', () => {
   it('reserves grid flow for a failed-sync alert without shrinking the normal workspace', () => {
     expect(declarationFor('.content-page', 'grid-template-rows')).toBe('64px auto minmax(0, 1fr)');
+    expect(declarationFor('.content-page', 'grid-template-columns')).toBe('minmax(0, 1fr)');
     expect(declarationFor('.release-workspace', 'grid-row')).toBe('2 / 4');
     expect(declarationFor('.project-sync-error', 'grid-row')).toBe('2');
     expect(declarationFor('.project-sync-error', 'position')).toBe('');
     expect(declarationFor('.project-sync-error + .release-workspace', 'grid-row')).toBe('3');
     expect(declarationFor('.content-page--empty', 'grid-template-rows')).toBe('minmax(0, 1fr)');
   });
-
-  it('wraps unbroken external release content within the reader measure', () => {
+  it('wraps unbroken external release and failed-sync content within the available width', () => {
+    expect(declarationFor('.project-sync-error span', 'min-width')).toBe('0');
+    expect(declarationFor('.project-sync-error span', 'overflow-wrap')).toBe('anywhere');
     expect(declarationFor('.release-document', 'overflow-wrap')).toBe('anywhere');
   });
 
