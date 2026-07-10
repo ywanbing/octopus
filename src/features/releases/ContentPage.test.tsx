@@ -127,7 +127,13 @@ describe('ContentPage release workspace', () => {
     expect(declarationFor('.project-sync-error', 'grid-row')).toBe('2');
     expect(declarationFor('.project-sync-error', 'position')).toBe('');
     expect(declarationFor('.project-sync-error + .release-workspace', 'grid-row')).toBe('3');
-    expect(declarationFor('.content-page--empty', 'grid-template-rows')).toBe('minmax(0, 1fr)');
+  });
+  it('centers empty-state children together without implicit grid rows', () => {
+    expect(declarationFor('.content-page--empty', 'display')).toBe('flex');
+    expect(declarationFor('.content-page--empty', 'flex-direction')).toBe('column');
+    expect(declarationFor('.content-page--empty', 'justify-content')).toBe('center');
+    expect(declarationFor('.content-page--empty', 'align-items')).toBe('center');
+    expect(declarationFor('.content-page--empty', 'grid-template-rows')).toBe('');
   });
   it('wraps unbroken external release and failed-sync content within the available width', () => {
     expect(declarationFor('.project-sync-error span', 'min-width')).toBe('0');

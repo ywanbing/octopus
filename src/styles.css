@@ -405,8 +405,10 @@ select:focus-visible,
 }
 
 .content-page--empty {
-  grid-template-rows: minmax(0, 1fr);
-  place-items: center;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
   padding: 24px;
   text-align: center;
 }
