@@ -1,7 +1,5 @@
-import { Badge, Button, Flex, List, Tag, Typography } from 'antd';
-import type { GroupView, ProjectView, SyncStatus } from '../../models/release';
-import { syncStatusText } from '../../models/release';
-
+import { useI18n } from '../../i18n/I18nProvider';
+import type { GroupView, ProjectView } from '../../models/release';
 
 type Props = {
   groups: GroupView[];
@@ -11,49 +9,47 @@ type Props = {
   onCreateGroup(): void;
 };
 
-const statusColors: Record<SyncStatus, string> = {
-  ready: 'success',
-  syncing: 'processing',
-  retrying: 'processing',
-  blocked: 'warning',
-  failed: 'error',
-  idle: 'default',
-};
 
 export function Sidebar({ groups, selectedProjectId, onSelectProject, onAddProject, onCreateGroup }: Props) {
-  return <nav className="sidebar" aria-label={groups.length > 0 ? 'Projects' : 'Project navigation loading'}>
-    <Flex className="sidebar__header" vertical gap={12}>
-      <Flex align="center" justify="space-between" gap={12}>
-        <div>
-          <Typography.Title level={1}>Octopus</Typography.Title>
-          <Typography.Text type="secondary">Release 聚合工作台</Typography.Text>
-        </div>
-        <Badge count={groups.reduce((total, group) => total + group.projects.length, 0)} overflowCount={99} />
-      </Flex>
-      <Flex gap={8} wrap="wrap">
-        <Button type="primary" onClick={onAddProject}>添加项目</Button>
-        <Button onClick={onCreateGroup}>新建分组</Button>
-      </Flex>
-    </Flex>
+  const { t } = useI18n();
 
-    <Flex vertical gap={16}>
-      {groups.map((group) => <section className="sidebar__group" key={group.id}>
-        <Flex align="center" justify="space-between" className="sidebar__group-title">
-          <Typography.Title level={2}>{group.name}</Typography.Title>
-          <Tag>{group.projects.length} 项</Tag>
-        </Flex>
-        <List
-          dataSource={group.projects}
-          locale={{ emptyText: '该分组暂无项目' }}
-          renderItem={(project) => <List.Item className="sidebar__project-item">
-            <button className="project-row" aria-current={selectedProjectId === project.id ? 'page' : undefined} onClick={() => onSelectProject(project)}>
-              <Tag color={project.source === 'github' ? 'blue' : 'green'}>{project.source === 'github' ? 'GitHub' : 'Gitee'}</Tag>
-              <span className="project-row__name">{project.displayName}</span>
-              <Tag className="project-row__status" color={statusColors[project.syncStatus]}>{syncStatusText[project.syncStatus]}</Tag>
-            </button>
-          </List.Item>}
-        />
+  return <nav className="project-navigation" aria-label={t.projectNavigation}>
+    <header className="project-navigation__header">
+      <div className="project-navigation__heading">
+        <span className="project-navigation__eyebrow">{t.workspace}</span>
+        <h1>{t.projects}</h1>
+      </div>
+      <div className="project-navigation__actions">
+        <button type="button" onClick={onAddProject}>{t.addProject}</button>
+        <button type="button" onClick={onCreateGroup}>{t.createGroup}</button>
+      </div>
+    </header>
+
+    <div className="project-navigation__scroll">
+      {groups.map((group) => <section className="project-group" key={group.id}>
+        <div className="project-group__heading">
+          <h2>{group.name === '默认' ? t.defaultGroup : group.name}</h2>
+          <span aria-hidden="true">{group.projects.length}</span>
+        </div>
+        {group.projects.length === 0
+          ? <p className="project-group__empty">{t.emptyGroup}</p>
+          : group.projects.map((project) => <button
+            type="button"
+            className="project-row"
+            aria-current={selectedProjectId === project.id ? 'page' : undefined}
+            key={project.id}
+            onClick={() => onSelectProject(project)}
+          >
+            <span className={`project-row__source project-row__source--${project.source}`} aria-hidden="true">
+              {project.source === 'github' ? 'GH' : 'GE'}
+            </span>
+            <span className="project-row__copy">
+              <strong>{project.displayName}</strong>
+              <small>{t.syncStatus[project.syncStatus]}</small>
+            </span>
+            <span className={`project-row__status project-row__status--${project.syncStatus}`} aria-hidden="true" />
+          </button>)}
       </section>)}
-    </Flex>
+    </div>
   </nav>;
 }
