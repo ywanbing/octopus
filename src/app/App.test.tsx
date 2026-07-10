@@ -1,9 +1,10 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
-import { App } from './App';
-import type { GroupView } from '../models/release';
+import { I18nProvider } from '../i18n/I18nProvider';
 import * as commands from '../lib/commands';
+import type { GroupView } from '../models/release';
+import { App } from './App';
 
 type Deferred<T> = {
   promise: Promise<T>;
@@ -14,6 +15,10 @@ type Deferred<T> = {
 interface PromiseWithResolversConstructor extends PromiseConstructor {
   withResolvers<T>(): Deferred<T>;
 }
+function renderApp() {
+  return render(<I18nProvider><App /></I18nProvider>);
+}
+
 
 
 const githubRelease = {
@@ -22,8 +27,11 @@ const githubRelease = {
   translation: { language: 'zh-CN' as const, providerId: 'unconfigured', status: 'blocked' as const, blockedReason: 'provider_unconfigured', translatedBody: null },
 };
 const giteeRelease = { ...githubRelease, id: 'gt-rel', projectId: 'gitee', title: '八爪鱼 v1.8.0', tagName: 'v1.8.0', originalBody: 'Gitee release body', sourceUrl: 'https://gitee.com/mindspore/mindspore/releases/tag/v1.8.0' };
+const giteePreviousRelease = { ...giteeRelease, id: 'gt-rel-previous', tagName: 'v1.7.0', title: '八爪鱼 v1.7.0', originalBody: 'Gitee previous release body' };
 
 beforeEach(() => {
+  Object.defineProperty(navigator, 'language', { configurable: true, value: 'zh-CN' });
+  localStorage.clear();
   vi.spyOn(commands, 'listGroups').mockResolvedValue([{
     id: 'desktop', name: 'Desktop Tools', sortOrder: 0, projects: [
       { id: 'github', groupId: 'desktop', source: 'github', owner: 'cli', repo: 'cli', displayName: 'cli/cli', repoUrl: 'https://github.com/cli/cli', syncStatus: 'ready', syncMessage: null, latestReleaseId: 'gh-rel' },
@@ -37,7 +45,7 @@ it('shows project loading feedback while groups are still loading', () => {
   const groupsLoad = (Promise as PromiseWithResolversConstructor).withResolvers<GroupView[]>();
   (commands.listGroups as Mock).mockReturnValueOnce(groupsLoad.promise);
 
-  render(<App />);
+  renderApp();
 
   expect(screen.getByText('正在加载项目')).toBeInTheDocument();
   expect(screen.queryByText('选择一个项目')).not.toBeInTheDocument();
@@ -47,7 +55,7 @@ it('shows project loading feedback while groups are still loading', () => {
 it('shows a retryable error state when groups fail to load', async () => {
   (commands.listGroups as Mock).mockRejectedValueOnce(new Error('list failed'));
 
-  render(<App />);
+  renderApp();
 
   expect(await screen.findByText('项目加载失败')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
@@ -58,7 +66,7 @@ it('creates the default group when the group list is empty', async () => {
   (commands.listGroups as Mock).mockResolvedValueOnce([]);
   const createGroup = vi.spyOn(commands, 'createGroup').mockResolvedValue({ id: 'default', name: '默认', sortOrder: 0, projects: [] });
 
-  render(<App />);
+  renderApp();
 
   await waitFor(() => expect(createGroup).toHaveBeenCalledWith('默认'));
 });
@@ -77,7 +85,7 @@ it('normalizes ungrouped projects before rendering the sidebar', async () => {
     },
   ]);
 
-  render(<App />);
+  renderApp();
 
   const projectNavigation = await screen.findByRole('navigation', { name: /projects/i });
   expect(projectNavigation).toHaveTextContent('octopus/one');
@@ -87,7 +95,7 @@ it('normalizes ungrouped projects before rendering the sidebar', async () => {
 });
 
 it('switches detail from GitHub release to Gitee release when clicking Gitee project', async () => {
-  render(<App />);
+  renderApp();
 
   expect(await screen.findByText('GitHub release body')).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: /mindspore\/mindspore/ }));
@@ -96,8 +104,59 @@ it('switches detail from GitHub release to Gitee release when clicking Gitee pro
   expect(screen.queryByText('GitHub release body')).not.toBeInTheDocument();
 });
 
+it('preserves the selected Gitee project and release across settings navigation and locale changes', async () => {
+  vi.spyOn(commands, 'listReleases').mockImplementation(async (projectId) => projectId === 'gitee' ? [giteePreviousRelease, giteeRelease] : [githubRelease]);
+  renderApp();
+
+  await userEvent.click(await screen.findByRole('button', { name: /mindspore\/mindspore/ }));
+  await userEvent.click(await screen.findByRole('button', { name: /v1\.8\.0/ }));
+  expect(await screen.findByText('Gitee release body')).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole('button', { name: '设置' }));
+  await userEvent.click(screen.getByRole('radio', { name: 'English' }));
+  expect(screen.getByRole('heading', { name: 'Settings' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Projects' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Settings' })).toHaveAttribute('aria-current', 'page');
+
+  await userEvent.click(screen.getByRole('button', { name: 'Projects' }));
+  expect(screen.getByRole('button', { name: /mindspore\/mindspore/ })).toHaveAttribute('aria-current', 'page');
+  expect(screen.getByRole('button', { name: /v1\.8\.0/ })).toHaveAttribute('aria-current', 'page');
+  expect(screen.getByText('Gitee release body')).toBeInTheDocument();
+  expect(screen.queryByText('Gitee previous release body')).not.toBeInTheDocument();
+  expect(screen.queryByText('GitHub release body')).not.toBeInTheDocument();
+  expect(commands.listGroups).toHaveBeenCalledTimes(1);
+  expect(commands.listReleases).toHaveBeenCalledTimes(2);
+});
+
+it('switches project loading chrome to English without remounting AppShell', async () => {
+  const groupsLoad = (Promise as PromiseWithResolversConstructor).withResolvers<GroupView[]>();
+  (commands.listGroups as Mock).mockReturnValueOnce(groupsLoad.promise);
+  renderApp();
+
+  expect(screen.getByText('正在加载项目')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: '设置' }));
+  await userEvent.click(screen.getByRole('radio', { name: 'English' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Projects' }));
+  expect(screen.getByText('Loading projects')).toBeInTheDocument();
+
+  groupsLoad.resolve([]);
+});
+
+it('switches project error and retry chrome to English', async () => {
+  (commands.listGroups as Mock).mockRejectedValueOnce(new Error('list failed'));
+  renderApp();
+
+  expect(await screen.findByText('项目加载失败')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: '设置' }));
+  await userEvent.click(screen.getByRole('radio', { name: 'English' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Projects' }));
+  expect(screen.getByText('Could not load projects')).toBeInTheDocument();
+  expect(screen.getByText('Could not read project groups. Please try again.')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+});
+
 it('renders one unified right content page instead of separate release list and detail columns', async () => {
-  render(<App />);
+  renderApp();
 
   expect(await screen.findByTestId('content-page')).toBeInTheDocument();
   expect(screen.queryByTestId('split-release-list')).not.toBeInTheDocument();
@@ -106,7 +165,7 @@ it('renders one unified right content page instead of separate release list and 
 
 describe('reading-first workbench redesign', () => {
   it('exposes the release timeline and reader as named regions with visible project sync controls', async () => {
-    render(<App />);
+    renderApp();
 
     const projectNavigation = await screen.findByRole('navigation', { name: /projects/i });
     expect(projectNavigation).toHaveTextContent('Desktop Tools');
@@ -126,7 +185,7 @@ describe('reading-first workbench redesign', () => {
   it('keeps populated project navigation discoverable when release loading fails', async () => {
     vi.spyOn(commands, 'listReleases').mockRejectedValueOnce(new Error('release load failed'));
 
-    render(<App />);
+    renderApp();
 
     const projectNavigation = await screen.findByRole('navigation', { name: /projects/i });
     expect(projectNavigation).toHaveTextContent('Desktop Tools');
@@ -136,7 +195,7 @@ describe('reading-first workbench redesign', () => {
   it('shows a retryable release-load error instead of an empty release state when releases fail to load', async () => {
     vi.spyOn(commands, 'listReleases').mockRejectedValueOnce(new Error('release load failed'));
 
-    render(<App />);
+    renderApp();
 
     expect(await screen.findByText('版本加载失败')).toBeInTheDocument();
     expect(screen.getByText('无法读取项目版本，请重试。')).toBeInTheDocument();
@@ -148,7 +207,7 @@ describe('reading-first workbench redesign', () => {
     (commands.listGroups as Mock).mockResolvedValue([]);
     const createGroup = vi.spyOn(commands, 'createGroup').mockRejectedValue(new Error('create failed'));
 
-    render(<App />);
+    renderApp();
 
     expect(await screen.findByText('默认分组创建失败')).toBeInTheDocument();
     expect(screen.getByText('无法创建默认分组，请重试。')).toBeInTheDocument();
@@ -169,7 +228,7 @@ describe('reading-first workbench redesign', () => {
     };
     vi.spyOn(commands, 'listReleases').mockResolvedValueOnce([translatedRelease]);
 
-    render(<App />);
+    renderApp();
 
     const reader = await screen.findByRole('article', { name: /release reader/i });
     expect(reader).toHaveTextContent('已翻译的中文发布说明');

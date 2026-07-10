@@ -6,9 +6,12 @@ import { CreateGroupDialog } from '../features/groups/CreateGroupDialog';
 import { normalizeGroups } from '../features/groups/normalizeGroups';
 import { AddProjectDialog } from '../features/projects/AddProjectDialog';
 import { ContentPage } from '../features/releases/ContentPage';
+import { SettingsPage } from '../features/settings/SettingsPage';
 import { Sidebar } from '../features/sidebar/Sidebar';
+import { useI18n } from '../i18n/I18nProvider';
 import * as commands from '../lib/commands';
 import type { ProjectView, ReleaseView, SourceKind } from '../models/release';
+import { AppNavigation, type AppView } from './AppNavigation';
 
 type UiState = { selectedProjectId: string | null; selectedReleaseId: string | null; setProject(id: string): void; setRelease(id: string): void; reset(): void };
 const useUi = create<UiState>((set) => ({ selectedProjectId: null, selectedReleaseId: null, setProject: (id) => set({ selectedProjectId: id, selectedReleaseId: null }), setRelease: (id) => set({ selectedReleaseId: id }), reset: () => set({ selectedProjectId: null, selectedReleaseId: null }) }));
@@ -21,8 +24,10 @@ export function App() {
 }
 
 function AppShell() {
+  const [currentView, setCurrentView] = useState<AppView>('projects');
   const [adding, setAdding] = useState(false);
   const [creatingGroup, setCreatingGroup] = useState(false);
+  const { t } = useI18n();
   const qc = useQueryClient();
   const ui = useUi();
   const defaultGroupAttempted = useRef(false);
@@ -50,16 +55,19 @@ function AppShell() {
   const addMutation = useMutation({ mutationFn: async (input: { groupId: string; source: SourceKind; owner: string; repo: string }) => { const project = await commands.addProject(input.groupId, input.source, input.owner, input.repo); await commands.syncProject(project.id); return project; }, onSuccess: async (project) => { await qc.invalidateQueries({ queryKey: ['groups'] }); ui.setProject(project.id); } });
   const syncMutation = useMutation({ mutationFn: (projectId: string) => commands.syncProject(projectId), onSuccess: async () => { await qc.invalidateQueries({ queryKey: ['groups'] }); await qc.invalidateQueries({ queryKey: ['releases', selectedProject?.id] }); } });
 
-  const content = groupsQuery.isLoading ? <section className="content-page content-page--empty" data-testid="content-page"><Spin><div className="loading-panel">正在加载项目</div></Spin></section>
-    : groupsQuery.isError ? <section className="content-page content-page--empty" data-testid="content-page"><Alert type="error" showIcon message="项目加载失败" description="无法读取项目分组，请重试。" action={<Button autoInsertSpace={false} onClick={() => groupsQuery.refetch()}>重试</Button>} /></section>
-      : ensureDefaultGroupMutation.isError ? <section className="content-page content-page--empty" data-testid="content-page"><Alert type="error" showIcon message="默认分组创建失败" description="无法创建默认分组，请重试。" action={<Button autoInsertSpace={false} onClick={() => ensureDefaultGroupMutation.mutate()}>重试</Button>} /></section>
-        : selectedProject && releasesQuery.isPending ? <section className="content-page content-page--empty" data-testid="content-page"><Spin><div className="loading-panel">正在加载版本</div></Spin></section>
-          : selectedProject && releasesQuery.isError ? <section className="content-page content-page--empty" data-testid="content-page"><Alert type="error" showIcon message="版本加载失败" description="无法读取项目版本，请重试。" action={<Button autoInsertSpace={false} onClick={() => releasesQuery.refetch()}>重试</Button>} /></section>
+  const content = groupsQuery.isLoading ? <section className="content-page content-page--empty" data-testid="content-page"><Spin><div className="loading-panel">{t.loadingProjects}</div></Spin></section>
+    : groupsQuery.isError ? <section className="content-page content-page--empty" data-testid="content-page"><Alert type="error" showIcon message={t.projectLoadFailed} description={t.projectLoadFailedDescription} action={<Button autoInsertSpace={false} onClick={() => groupsQuery.refetch()}>{t.retry}</Button>} /></section>
+      : ensureDefaultGroupMutation.isError ? <section className="content-page content-page--empty" data-testid="content-page"><Alert type="error" showIcon message={t.defaultGroupCreateFailed} description={t.defaultGroupCreateFailedDescription} action={<Button autoInsertSpace={false} onClick={() => ensureDefaultGroupMutation.mutate()}>{t.retry}</Button>} /></section>
+        : selectedProject && releasesQuery.isPending ? <section className="content-page content-page--empty" data-testid="content-page"><Spin><div className="loading-panel">{t.loadingReleases}</div></Spin></section>
+          : selectedProject && releasesQuery.isError ? <section className="content-page content-page--empty" data-testid="content-page"><Alert type="error" showIcon message={t.releasesLoadFailed} description={t.releasesLoadFailedDescription} action={<Button autoInsertSpace={false} onClick={() => releasesQuery.refetch()}>{t.retry}</Button>} /></section>
             : <ContentPage project={selectedProject} releases={releases} selectedReleaseId={selectedRelease?.id ?? null} onSelectRelease={(release: ReleaseView) => ui.setRelease(release.id)} onRetry={() => selectedProject && syncMutation.mutate(selectedProject.id)} />;
 
   return <main className="app-shell">
-    <Sidebar groups={groups} selectedProjectId={selectedProject?.id ?? null} onSelectProject={(project: ProjectView) => ui.setProject(project.id)} onAddProject={() => setAdding(true)} onCreateGroup={() => setCreatingGroup(true)} />
-    {content}
+    <AppNavigation currentView={currentView} onChange={setCurrentView} />
+    {currentView === 'projects' ? <div className="projects-view">
+      <Sidebar groups={groups} selectedProjectId={selectedProject?.id ?? null} onSelectProject={(project: ProjectView) => ui.setProject(project.id)} onAddProject={() => setAdding(true)} onCreateGroup={() => setCreatingGroup(true)} />
+      {content}
+    </div> : <SettingsPage />}
     <CreateGroupDialog open={creatingGroup} onClose={() => setCreatingGroup(false)} existingNames={groups.map((group) => group.name)} onSubmit={(name) => createGroupMutation.mutateAsync(name).then(() => undefined)} />
     {adding && <AddProjectDialog groups={groups} onClose={() => setAdding(false)} onSubmit={(groupId, source, owner, repo) => addMutation.mutateAsync({ groupId, source, owner, repo })} />}
   </main>;
