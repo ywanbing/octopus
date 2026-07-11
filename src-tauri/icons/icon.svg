@@ -1,12 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title description">
   <title id="title">Octopus</title>
-  <desc id="description">White outlined octopus on a blue rounded square</desc>
-  <rect x="8" y="8" width="112" height="112" rx="27" fill="#316AA6"/>
-  <g fill="none" stroke="#FFFFFF" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M39 54V46a25 25 0 0 1 50 0v8"/>
-    <path d="M39 52C24 54 14 65 14 79c0 15 12 27 27 27h46c15 0 27-12 27-27 0-14-10-25-25-27"/>
-    <path d="M39 106v7M61 106v7M83 106v7"/>
-  </g>
-  <circle cx="49" cy="73" r="4" fill="#FFFFFF"/>
-  <circle cx="79" cy="73" r="4" fill="#FFFFFF"/>
+  <desc id="description">White filled octopus on a blue rounded square</desc>
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="#316AA6"/>
+  <path fill="#FFFFFF" d="M37 57V44a27 27 0 0 1 54 0v13c15 4 23 15 23 31v10c0 8-6 14-14 14H28c-8 0-14-6-14-14V88c0-16 8-27 23-31Zm-2 39h14v20a7 7 0 0 1-14 0V96Zm22 0h14v20a7 7 0 0 1-14 0V96Zm22 0h14v20a7 7 0 0 1-14 0V96Z"/>
+  <circle cx="49" cy="73" r="6" fill="#316AA6"/>
+  <circle cx="79" cy="73" r="6" fill="#316AA6"/>
 </svg>
