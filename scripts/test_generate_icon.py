@@ -26,6 +26,8 @@ class IconGeneratorTests(unittest.TestCase):
         self.assertEqual(frame.getpixel((10, 9)), BLUE)
         for x in (5, 8, 11):
             self.assertEqual(frame.getpixel((x, 13)), WHITE)
+        for x in (6, 9):
+            self.assertEqual(frame.getpixel((x, 13)), BLUE)
 
     def test_generated_ico_embeds_each_direct_frame_without_resizing(self):
         with TemporaryDirectory() as directory:

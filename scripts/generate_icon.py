@@ -34,8 +34,9 @@ def render_frame(size: int) -> Image.Image:
         radius=max(2, px(size, 0.19)),
         fill=WHITE,
     )
+    body_bottom = px(size, 0.75 if size <= 24 else 0.82)
     draw.rounded_rectangle(
-        (px(size, 0.11), px(size, 0.43), px(size, 0.89), px(size, 0.82)),
+        (px(size, 0.11), px(size, 0.43), px(size, 0.89), body_bottom),
         radius=max(2, px(size, 0.19)),
         fill=WHITE,
     )
