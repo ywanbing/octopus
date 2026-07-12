@@ -2,7 +2,6 @@ import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient
 import { Alert, Button, ConfigProvider, Spin } from 'antd';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { create } from 'zustand';
-import { CopyContextMenu } from '../features/context-menu/CopyContextMenu';
 import { CreateGroupDialog } from '../features/groups/CreateGroupDialog';
 import { normalizeGroups } from '../features/groups/normalizeGroups';
 import { AddProjectDialog } from '../features/projects/AddProjectDialog';
@@ -63,7 +62,7 @@ function AppShell() {
           : selectedProject && releasesQuery.isError ? <section className="content-page content-page--empty" data-testid="content-page"><Alert type="error" showIcon message={t.releasesLoadFailed} description={t.releasesLoadFailedDescription} action={<Button autoInsertSpace={false} onClick={() => releasesQuery.refetch()}>{t.retry}</Button>} /></section>
             : <ContentPage project={selectedProject} releases={releases} selectedReleaseId={selectedRelease?.id ?? null} onSelectRelease={(release: ReleaseView) => ui.setRelease(release.id)} onRetry={() => selectedProject && syncMutation.mutate(selectedProject.id)} />;
 
-  return <div className="app-shell">
+  return <div className="app-shell" onContextMenu={(event) => event.preventDefault()}>
     <AppNavigation currentView={currentView} onChange={setCurrentView} />
     {currentView === 'projects' ? <main className="projects-view">
       <Sidebar groups={groups} selectedProjectId={selectedProject?.id ?? null} onSelectProject={(project: ProjectView) => ui.setProject(project.id)} onAddProject={() => setAdding(true)} onCreateGroup={() => setCreatingGroup(true)} />
@@ -71,6 +70,5 @@ function AppShell() {
     </main> : <SettingsPage />}
     <CreateGroupDialog open={creatingGroup} onClose={() => setCreatingGroup(false)} existingNames={groups.map((group) => group.name)} onSubmit={(name) => createGroupMutation.mutateAsync(name).then(() => undefined)} />
     {adding && <AddProjectDialog groups={groups} onClose={() => setAdding(false)} onSubmit={(groupId, source, owner, repo) => addMutation.mutateAsync({ groupId, source, owner, repo })} />}
-    <CopyContextMenu />
   </div>;
 }

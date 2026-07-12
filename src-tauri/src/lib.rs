@@ -92,7 +92,6 @@ async fn save_settings(request: settings::SaveSettingsRequest, state: tauri::Sta
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             let handle = app.handle().clone();
             tauri::async_runtime::block_on(async move {

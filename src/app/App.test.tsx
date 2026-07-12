@@ -6,13 +6,6 @@ import * as commands from '../lib/commands';
 import type { GroupView } from '../models/release';
 import { App } from './App';
 
-const { writeTextMock } = vi.hoisted(() => ({
-  writeTextMock: vi.fn<[string], Promise<void>>(),
-}));
-
-vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({
-  writeText: writeTextMock,
-}));
 
 type Deferred<T> = {
   promise: Promise<T>;
@@ -44,8 +37,6 @@ afterEach(() => {
 beforeEach(() => {
   Object.defineProperty(navigator, 'language', { configurable: true, value: 'zh-CN' });
   localStorage.clear();
-  writeTextMock.mockReset();
-  writeTextMock.mockResolvedValue(undefined);
   vi.spyOn(commands, 'listGroups').mockResolvedValue([{
     id: 'desktop', name: 'Desktop Tools', sortOrder: 0, projects: [
       { id: 'github', groupId: 'desktop', source: 'github', owner: 'cli', repo: 'cli', displayName: 'cli/cli', repoUrl: 'https://github.com/cli/cli', syncStatus: 'ready', syncMessage: null, lastSuccessAt: '2026-06-30T08:15:00Z', latestReleaseId: 'gh-rel' },
@@ -305,28 +296,17 @@ describe('reading-first workbench redesign', () => {
   });
 });
 
-it('mounts one global copy menu that handles a document selection once', async () => {
+it.each([
+  ['release content', () => screen.getByText('GitHub release body')],
+  ['project button', () => screen.getByRole('button', { name: /cli\/cli/ })],
+])('prevents the context menu on %s without rendering a replacement', async (_name, target) => {
   renderApp();
-  const releaseBody = await screen.findByText('GitHub release body');
-  const selection = window.getSelection();
-  const range = document.createRange();
-  range.selectNodeContents(releaseBody);
-  selection?.removeAllRanges();
-  selection?.addRange(range);
-  const contextMenu = new MouseEvent('contextmenu', {
-    bubbles: true,
-    cancelable: true,
-    clientX: 80,
-    clientY: 60,
-  });
+  await screen.findByText('GitHub release body');
+  const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
 
-  fireEvent(releaseBody, contextMenu);
+  fireEvent(target(), event);
 
-  expect(contextMenu.defaultPrevented).toBe(true);
-  expect(screen.getAllByRole('menu')).toHaveLength(1);
-  expect(screen.getAllByRole('menuitem', { name: /^(复制|Copy)$/i })).toHaveLength(1);
-
-  await userEvent.click(screen.getByRole('menuitem', { name: /^(复制|Copy)$/i }));
-  expect(writeTextMock).toHaveBeenCalledOnce();
-  expect(writeTextMock).toHaveBeenCalledWith('GitHub release body');
+  expect(event.defaultPrevented).toBe(true);
+  expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+  expect(screen.queryByRole('menuitem')).not.toBeInTheDocument();
 });

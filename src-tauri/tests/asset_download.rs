@@ -61,7 +61,7 @@ fn entries(path: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
-fn desktop_capability_grants_only_save_and_clipboard_write_access() {
+fn desktop_capability_grants_only_core_and_save_access() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities/default.json");
     let contents = fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("missing desktop capability {}: {error}", path.display()));
@@ -71,19 +71,12 @@ fn desktop_capability_grants_only_save_and_clipboard_write_access() {
     assert_eq!(capability["permissions"], serde_json::json!([
         "core:default",
         "dialog:allow-save",
-        "clipboard-manager:allow-write-text",
     ]));
-    assert!(
-        capability["permissions"].as_array().unwrap().iter().all(|permission| {
-            permission.as_str().is_some_and(|permission| !permission.contains("read"))
-        }),
-        "desktop capability must not grant clipboard read access",
-    );
 
     let manifest = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
-    assert!(manifest.contains("tauri-plugin-clipboard-manager"));
+    assert!(!manifest.contains("tauri-plugin-clipboard-manager"));
     let builder = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs")).unwrap();
-    assert!(builder.contains(".plugin(tauri_plugin_clipboard_manager::init())"));
+    assert!(!builder.contains("tauri_plugin_clipboard_manager"));
 }
 
 #[tokio::test]

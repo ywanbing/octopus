@@ -1269,38 +1269,6 @@ select:focus-visible,
   }
 }
 
-.copy-context-menu {
-  position: fixed;
-  z-index: 1000;
-  min-width: 148px;
-  padding: 4px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-md);
-  background: var(--surface-raised);
-  box-shadow: 0 8px 24px rgb(32 36 42 / 18%);
-}
-
-.copy-context-menu__item {
-  width: 100%;
-  min-height: 44px;
-  padding: 6px 10px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  text-align: left;
-}
-
-.copy-context-menu__item:hover:not(:disabled) {
-  background: var(--surface-hover);
-}
-
-.copy-context-menu__error {
-  max-width: 220px;
-  margin: 4px 8px 6px;
-  color: var(--danger);
-  font-size: 12px;
-  line-height: 1.4;
-}
 
 @media (prefers-reduced-motion: no-preference) {
   .app-navigation button,

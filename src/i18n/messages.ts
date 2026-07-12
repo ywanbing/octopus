@@ -65,8 +65,6 @@ export type MessageDictionary = {
   releasesLoadFailed: string;
   releasesLoadFailedDescription: string;
   retry: string;
-  copy: string;
-  copyFailed: string;
   releaseTimeline: string;
   releaseReader: string;
   noReleases: string;
@@ -180,8 +178,6 @@ export const messages: Record<Locale, MessageDictionary> = {
     releasesLoadFailed: '版本加载失败',
     releasesLoadFailedDescription: '无法读取项目版本，请重试。',
     retry: '重试',
-    copy: '复制',
-    copyFailed: '复制失败，请重试。',
     releaseTimeline: 'Release timeline',
     releaseReader: 'Release reader',
     noReleases: '没有找到 Release 或 Tag',
@@ -300,8 +296,6 @@ export const messages: Record<Locale, MessageDictionary> = {
     releasesLoadFailed: 'Could not load releases',
     releasesLoadFailedDescription: 'Could not read project releases. Please try again.',
     retry: 'Retry',
-    copy: 'Copy',
-    copyFailed: 'Copy failed. Try again.',
     releaseTimeline: 'Release timeline',
     releaseReader: 'Release reader',
     noReleases: 'No releases or tags found',

@@ -182,7 +182,6 @@ describe('ContentPage release workspace', () => {
     expect.soft(declarationFor('.release-document__translation-control', 'min-height')).toBe('44px');
     expect.soft(declarationFor('.release-asset__sources button', 'min-height')).toBe('44px');
     expect.soft(declarationFor('.settings-save', 'min-height')).toBe('44px');
-    expect.soft(declarationFor('.copy-context-menu__item', 'min-height')).toBe('44px');
     expect.soft(declarationFor('.release-asset__sources', 'min-width')).toBe('0');
     expect.soft(declarationFor('.release-asset__sources button', 'max-width')).toBe('100%');
     expect.soft(declarationFor('.release-asset__sources button', 'white-space')).toBe('normal');
