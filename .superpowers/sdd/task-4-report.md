@@ -53,3 +53,19 @@
 - 测试：`npm test -- src/features/settings/SettingsPage.test.tsx src/features/settings/settingsDraft.test.ts`，结果 `2 passed`、`66 passed (66)`。
 - 构建：`npm run build`，`tsc` 与 Vite 构建成功；仅保留既有的大 chunk 警告。
 - 提交信息：`修复：保持凭据意图并恢复分类焦点`。
+
+## 保存并切换失败焦点恢复回归（RED）
+
+- 命令：`npm test -- src/features/settings/SettingsPage.test.tsx -t "stays in the dirty category with its draft when save-and-switch fails"`
+- 结果：`1 failed`、`30 skipped`；唯一失败位于新增的 `await waitFor(() => expect(target).toHaveFocus())`。
+- 已保留并先通过既有合同：保存错误显示 `Proxy could not be stored`，当前分类仍为 Network，草稿仍为 `https://still-dirty.example`，且未保存对话框已卸载。
+- 焦点合同：尝试切换的 Translation 分类按钮应在对话框卸载后重新获得焦点；实际焦点为 `document.body`。因此该 focused run 仅暴露预期的焦点恢复 RED，不包含无关失败。
+
+## 保存并切换失败焦点恢复修复（GREEN）
+
+- 根因：保存拒绝分支先卸载对话框并清空 `pendingTrigger`，却没有像取消、Escape、保存成功和放弃更改路径一样安排关闭渲染后的显式焦点恢复，导致焦点回落到 `document.body`。
+- 修复：保存拒绝时复用 `closeDialogAndRestoreFocus`；该单一机制先捕获原尝试目标按钮，再清除 pending 状态，并在关闭渲染后显式聚焦该按钮。当前分类、草稿和分类错误状态保持不变。
+- 聚焦回归：`npm test -- src/features/settings/SettingsPage.test.tsx -t "stays in the dirty category with its draft when save-and-switch fails"`，结果 `1 passed`、`30 skipped`。
+- 完整设置测试：`npm test -- src/features/settings/SettingsPage.test.tsx src/features/settings/settingsDraft.test.ts`，结果 `2 passed`、`66 passed (66)`；覆盖取消、Escape、保存并切换、放弃更改及保存拒绝的焦点路径。
+- 构建：`npm run build` 通过；`tsc` 与 Vite 构建成功，仅保留既有的大 chunk 警告。
+- 提交信息：`修复：恢复保存失败后的分类焦点`。

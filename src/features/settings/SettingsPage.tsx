@@ -183,10 +183,7 @@ export function SettingsPage() {
         ...current,
         [category]: { status: 'error', errorMessage: commandErrorMessage(error, t.settingsSaveFailed) },
       }));
-      if (target) {
-        setPendingCategory(null);
-        pendingTrigger.current = null;
-      }
+      if (target) closeDialogAndRestoreFocus();
     }
   };
 

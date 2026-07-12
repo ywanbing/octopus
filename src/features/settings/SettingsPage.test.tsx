@@ -212,13 +212,16 @@ describe('SettingsPage categorized settings', () => {
     const proxy = screen.getByRole('textbox', { name: /proxy url/i });
     await user.clear(proxy);
     await user.type(proxy, 'https://still-dirty.example');
-    await user.click(await categoryButton('Translation'));
+    const target = await categoryButton('Translation');
+    await user.click(target);
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /save and switch/i }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Proxy could not be stored');
     expect(screen.getByRole('heading', { name: 'Network' })).toBeInTheDocument();
     expect(proxy).toHaveValue('https://still-dirty.example');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await waitFor(() => expect(target).toHaveFocus());
+    expect(document.body).not.toHaveFocus();
   });
 
   it('disables every category trigger and the active save action while saving', async () => {
