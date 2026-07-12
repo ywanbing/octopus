@@ -61,6 +61,22 @@ pub struct TranslationProviderInput { pub provider_id: TranslationProviderId, pu
 #[serde(rename_all = "camelCase")]
 pub struct SaveSettingsRequest { pub proxy_url: Option<String>, pub mirrors: Vec<MirrorSettingInput>, pub active_translation_provider: TranslationProviderId, pub translation_providers: Vec<TranslationProviderInput> }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveNetworkSettingsRequest { pub proxy_url: Option<String> }
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveMirrorSettingsRequest { pub mirrors: Vec<MirrorSettingInput> }
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveTranslationSettingsRequest {
+    pub active_translation_provider: TranslationProviderId,
+    pub translation_providers: Vec<TranslationProviderInput>,
+}
+
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CredentialStatus { Missing, Configured, Unavailable }
@@ -111,6 +127,57 @@ pub async fn save_settings<S: CredentialStore + ?Sized>(
 ) -> Result<SettingsView, SettingsError> {
     let _guard = save_lock.lock().await;
     let (record, deltas) = validate(request)?;
+    persist_settings_candidate(repo, runtime, store, record, deltas).await
+}
+
+pub async fn save_network_settings<S: CredentialStore + ?Sized>(
+    repo: &Repository,
+    runtime: &Arc<RwLock<RuntimeServices>>,
+    store: &Arc<S>,
+    save_lock: &Arc<Mutex<()>>,
+    request: SaveNetworkSettingsRequest,
+) -> Result<SettingsView, SettingsError> {
+    let _guard = save_lock.lock().await;
+    let mut record = repo.get_settings().await.map_err(|_| SettingsError::SettingsSaveFailed)?;
+    record.proxy_url = validate_proxy_url(request.proxy_url.as_deref()).map_err(SettingsError::InvalidSettings)?;
+    persist_settings_candidate(repo, runtime, store, record, HashMap::new()).await
+}
+
+pub async fn save_mirror_settings<S: CredentialStore + ?Sized>(
+    repo: &Repository,
+    runtime: &Arc<RwLock<RuntimeServices>>,
+    store: &Arc<S>,
+    save_lock: &Arc<Mutex<()>>,
+    request: SaveMirrorSettingsRequest,
+) -> Result<SettingsView, SettingsError> {
+    let _guard = save_lock.lock().await;
+    let mut record = repo.get_settings().await.map_err(|_| SettingsError::SettingsSaveFailed)?;
+    record.mirrors = validate_mirrors(request.mirrors)?;
+    persist_settings_candidate(repo, runtime, store, record, HashMap::new()).await
+}
+
+pub async fn save_translation_settings<S: CredentialStore + ?Sized>(
+    repo: &Repository,
+    runtime: &Arc<RwLock<RuntimeServices>>,
+    store: &Arc<S>,
+    save_lock: &Arc<Mutex<()>>,
+    request: SaveTranslationSettingsRequest,
+) -> Result<SettingsView, SettingsError> {
+    let _guard = save_lock.lock().await;
+    let mut record = repo.get_settings().await.map_err(|_| SettingsError::SettingsSaveFailed)?;
+    let (active, providers, deltas) = validate_translation(request)?;
+    record.active_translation_provider = active;
+    record.translation_providers = providers;
+    persist_settings_candidate(repo, runtime, store, record, deltas).await
+}
+
+async fn persist_settings_candidate<S: CredentialStore + ?Sized>(
+    repo: &Repository,
+    runtime: &Arc<RwLock<RuntimeServices>>,
+    store: &Arc<S>,
+    record: SettingsRecord,
+    deltas: HashMap<TranslationProviderId, Option<String>>,
+) -> Result<SettingsView, SettingsError> {
     let snapshots = snapshot_credentials(store).await;
 
     for provider in deltas.keys() {
@@ -182,10 +249,21 @@ async fn rollback_credentials<S: CredentialStore + ?Sized>(store: &Arc<S>, appli
 
 fn validate(request: SaveSettingsRequest) -> Result<(SettingsRecord, HashMap<TranslationProviderId, Option<String>>), SettingsError> {
     let proxy_url = validate_proxy_url(request.proxy_url.as_deref()).map_err(SettingsError::InvalidSettings)?;
+    let mirrors = validate_mirrors(request.mirrors)?;
+    let (active_translation_provider, translation_providers, deltas) = validate_translation(
+        SaveTranslationSettingsRequest {
+            active_translation_provider: request.active_translation_provider,
+            translation_providers: request.translation_providers,
+        },
+    )?;
+    Ok((SettingsRecord { proxy_url, mirrors, active_translation_provider, translation_providers }, deltas))
+}
+
+fn validate_mirrors(inputs: Vec<MirrorSettingInput>) -> Result<Vec<MirrorSetting>, SettingsError> {
     let mut names = HashSet::new();
     let mut mirror_ids = HashSet::new();
-    let mut mirrors = Vec::with_capacity(request.mirrors.len());
-    for (sort_order, input) in request.mirrors.into_iter().enumerate() {
+    let mut mirrors = Vec::with_capacity(inputs.len());
+    for (sort_order, input) in inputs.into_iter().enumerate() {
         let name = input.name.trim().to_owned();
         if name.is_empty() || !names.insert(name.to_lowercase()) { return Err(SettingsError::InvalidSettings("mirror names must be nonempty and unique".into())); }
         let url_template = input.url_template.trim().to_owned();
@@ -198,9 +276,21 @@ fn validate(request: SaveSettingsRequest) -> Result<(SettingsRecord, HashMap<Tra
         if !mirror_ids.insert(id.clone()) { return Err(SettingsError::InvalidSettings("mirror IDs must be unique".into())); }
         mirrors.push(MirrorSetting { id, name, url_template, enabled: input.enabled, sort_order: sort_order as i64 });
     }
+    Ok(mirrors)
+}
 
+fn validate_translation(
+    request: SaveTranslationSettingsRequest,
+) -> Result<
+    (
+        TranslationProviderId,
+        Vec<TranslationProviderRecord>,
+        HashMap<TranslationProviderId, Option<String>>,
+    ),
+    SettingsError,
+> {
     let mut seen = HashSet::new();
-    let mut providers = Vec::with_capacity(4);
+    let mut providers = Vec::with_capacity(TranslationProviderId::ALL.len());
     let mut deltas = HashMap::new();
     for input in request.translation_providers {
         if !seen.insert(input.provider_id) { return Err(SettingsError::InvalidSettings("translation providers must be unique".into())); }
@@ -218,7 +308,7 @@ fn validate(request: SaveSettingsRequest) -> Result<(SettingsRecord, HashMap<Tra
         return Err(SettingsError::InvalidSettings("all translation providers are required".into()));
     }
     providers.sort_by_key(|provider| TranslationProviderId::ALL.iter().position(|id| *id == provider.provider_id).unwrap());
-    Ok((SettingsRecord { proxy_url, mirrors, active_translation_provider: request.active_translation_provider, translation_providers: providers }, deltas))
+    Ok((request.active_translation_provider, providers, deltas))
 }
 
 pub(crate) fn validate_proxy_url(value: Option<&str>) -> Result<Option<String>, String> {
