@@ -1,6 +1,7 @@
 import { FolderAddOutlined, PlusOutlined } from '@ant-design/icons';
 import { useI18n } from '../../i18n/I18nProvider';
 import type { GroupView, ProjectView } from '../../models/release';
+import { ProjectAvatar } from './ProjectAvatar';
 
 type Props = {
   groups: GroupView[];
@@ -54,9 +55,7 @@ export function Sidebar({ groups, selectedProjectId, onSelectProject, onAddProje
             key={project.id}
             onClick={() => onSelectProject(project)}
           >
-            <span className={`project-row__source project-row__source--${project.source}`} aria-hidden="true">
-              {project.source === 'github' ? 'GH' : 'GE'}
-            </span>
+            <ProjectAvatar source={project.source} owner={project.owner} />
             <span className="project-row__copy">
               <strong>{project.displayName}</strong>
               <small>{t.syncStatus[project.syncStatus]}</small>

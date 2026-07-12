@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -28,13 +29,19 @@ function renderSidebar(overrides: Partial<React.ComponentProps<typeof Sidebar>> 
     ...overrides,
   };
 
-  const view = render(<I18nProvider><Sidebar {...props} /></I18nProvider>);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <I18nProvider><Sidebar {...props} /></I18nProvider>
+    </QueryClientProvider>,
+  );
   return { ...view, props };
 }
 
 beforeEach(() => {
   localStorage.clear();
   Object.defineProperty(navigator, 'language', { configurable: true, value: 'zh-CN' });
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
 });
 
 describe('Sidebar', () => {

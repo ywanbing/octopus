@@ -51,6 +51,7 @@ export type MessageDictionary = {
   savingSettings: string;
   settingsSaved: string;
   projectNavigation: string;
+  projectOwnerAvatar(owner: string): string;
   emptyGroup: string;
   projectReleaseContent: string;
   selectProject: string;
@@ -165,6 +166,7 @@ export const messages: Record<Locale, MessageDictionary> = {
     savingSettings: '正在保存设置',
     settingsSaved: '设置已保存',
     projectNavigation: '项目导航',
+    projectOwnerAvatar: (owner) => `${owner} 的账号头像`,
     emptyGroup: '该分组暂无项目',
     projectReleaseContent: '项目版本内容',
     selectProject: '选择一个项目',
@@ -284,6 +286,7 @@ export const messages: Record<Locale, MessageDictionary> = {
     savingSettings: 'Saving settings',
     settingsSaved: 'Settings saved',
     projectNavigation: 'Project navigation',
+    projectOwnerAvatar: (owner) => `${owner} account avatar`,
     emptyGroup: 'No projects in this group',
     projectReleaseContent: 'Project release content',
     selectProject: 'Select a project',
