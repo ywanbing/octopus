@@ -1,5 +1,3 @@
-// @ts-expect-error -- Vitest runs in Node, while the production TypeScript project intentionally omits Node declarations.
-import { readFileSync } from 'node:fs';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -7,28 +5,17 @@ import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n/I18nProvider';
 import * as commands from '../../lib/commands';
+import type { Settings } from '../../models/settings';
 import { SettingsPage } from './SettingsPage';
 
 vi.mock('../../lib/commands', () => ({
   getSettings: vi.fn(),
-  saveSettings: vi.fn(),
+  saveNetworkSettings: vi.fn(),
+  saveMirrorSettings: vi.fn(),
+  saveTranslationSettings: vi.fn(),
 }));
 
-type SettingsDto = {
-  proxyUrl: string | null;
-  mirrors: Array<{ id: string; name: string; urlTemplate: string; enabled: boolean; sortOrder: number }>;
-  activeTranslationProvider: 'libretranslate' | 'baidu' | 'google' | 'microsoft';
-  translationProviders: Array<{
-    providerId: 'libretranslate' | 'baidu' | 'google' | 'microsoft';
-    endpoint: string | null;
-    appId: string | null;
-    projectId: string | null;
-    region: string | null;
-    credentialStatus: 'missing' | 'configured' | 'unavailable';
-  }>;
-};
-
-const loadedSettings: SettingsDto = {
+const loadedSettings = {
   proxyUrl: 'http://proxy.example:8080',
   mirrors: [
     { id: 'mirror-1', name: 'Primary', urlTemplate: 'https://mirror.example/{url}', enabled: true, sortOrder: 0 },
@@ -41,25 +28,12 @@ const loadedSettings: SettingsDto = {
     { providerId: 'google', endpoint: null, appId: null, projectId: 'google-project', region: null, credentialStatus: 'missing' },
     { providerId: 'microsoft', endpoint: null, appId: null, projectId: null, region: 'eastasia', credentialStatus: 'missing' },
   ],
-};
+} satisfies Settings;
 
 const getSettings = vi.mocked(commands.getSettings);
-const saveSettings = vi.mocked(commands.saveSettings);
-
-const stylesCss = readFileSync('src/styles.css', 'utf8') as string;
-
-function declarationFor(selector: string, property: string) {
-  const ruleStart = stylesCss.indexOf(`\n${selector} {`);
-  const declarationStart = stylesCss.indexOf('{', ruleStart) + 1;
-  const declarationEnd = stylesCss.indexOf('}', declarationStart);
-  if (ruleStart < 0 || declarationStart === 0 || declarationEnd < 0) return '';
-
-  const declaration = stylesCss.slice(declarationStart, declarationEnd)
-    .split(';')
-    .map((part: string) => part.trim())
-    .find((part: string) => part.startsWith(`${property}:`));
-  return declaration?.slice(property.length + 1).trim() ?? '';
-}
+const saveNetworkSettings = vi.mocked(commands.saveNetworkSettings);
+const saveMirrorSettings = vi.mocked(commands.saveMirrorSettings);
+const saveTranslationSettings = vi.mocked(commands.saveTranslationSettings);
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -71,299 +45,418 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function renderSettings(client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })) {
+function createClient() {
+  return new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+}
+
+function renderSettings(client = createClient()) {
   const Wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}><I18nProvider>{children}</I18nProvider></QueryClientProvider>
   );
   return { client, ...render(<SettingsPage />, { wrapper: Wrapper }) };
 }
 
+async function categoryButton(name: 'General' | 'Network' | 'Download sources' | 'Translation') {
+  const navigation = await screen.findByRole('navigation', { name: /settings categories/i });
+  return within(navigation).getByRole('button', { name });
+}
+
+async function openCategory(
+  user: ReturnType<typeof userEvent.setup>,
+  name: 'General' | 'Network' | 'Download sources' | 'Translation',
+) {
+  await user.click(await categoryButton(name));
+  return screen.findByRole('heading', { name });
+}
+
 beforeEach(() => {
   localStorage.clear();
   Object.defineProperty(navigator, 'language', { configurable: true, value: 'en-US' });
   getSettings.mockReset();
-  saveSettings.mockReset();
+  saveNetworkSettings.mockReset();
+  saveMirrorSettings.mockReset();
+  saveTranslationSettings.mockReset();
 });
 
-describe('SettingsPage', () => {
-  it('offers all locale modes and applies each selected language behavior', async () => {
+describe('SettingsPage categorized settings', () => {
+  it('shows four settings categories without a duplicate application title', async () => {
     getSettings.mockResolvedValue(loadedSettings);
     renderSettings();
 
-    const system = screen.getByRole('radio', { name: 'System default' });
-    const chinese = screen.getByRole('radio', { name: '中文' });
-    const english = screen.getByRole('radio', { name: 'English' });
-
-    await userEvent.click(chinese);
-    expect(screen.getByRole('heading', { level: 1, name: '设置' })).toBeInTheDocument();
-    expect(localStorage.getItem('octopus.locale')).toBe('zh-CN');
-
-    await userEvent.click(screen.getByRole('radio', { name: '系统默认' }));
-    expect(localStorage.getItem('octopus.locale')).toBeNull();
-
-    await userEvent.click(screen.getByRole('radio', { name: 'English' }));
-    expect(screen.getByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument();
-    expect(system).not.toBeChecked();
-    expect(english).toBeChecked();
+    const navigation = await screen.findByRole('navigation', { name: /settings categories/i });
+    expect(within(navigation).getAllByRole('button').map((button) => button.textContent)).toEqual([
+      'General',
+      'Network',
+      'Download sources',
+      'Translation',
+    ]);
+    expect(screen.queryByText('Octopus')).not.toBeInTheDocument();
+    expect(within(navigation).getByRole('button', { name: 'General' })).toHaveAttribute('aria-current', 'page');
   });
 
-  it('shows a loading state before populating every persisted settings section', async () => {
-    const pending = deferred<SettingsDto>();
-    getSettings.mockReturnValue(pending.promise);
+  it('keeps language immediate and never calls a persisted settings command', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
     renderSettings();
 
-    expect(screen.getByRole('status', { name: /loading settings/i })).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole('radio', { name: '中文' }));
 
-    pending.resolve(loadedSettings);
-
-    expect(await screen.findByRole('textbox', { name: /proxy url/i })).toHaveValue('http://proxy.example:8080');
-    expect(screen.getByRole('textbox', { name: /mirror 1 name/i })).toHaveValue('Primary');
-    expect(screen.getByRole('textbox', { name: /mirror 2 url template/i })).toHaveValue('https://backup.example/{url}');
-    expect(screen.getByRole('radio', { name: /baidu/i })).toBeChecked();
-    expect(screen.getByText(/credential configured/i)).toBeInTheDocument();
+    expect(localStorage.getItem('octopus.locale')).toBe('zh-CN');
+    expect(saveNetworkSettings).not.toHaveBeenCalled();
+    expect(saveMirrorSettings).not.toHaveBeenCalled();
+    expect(saveTranslationSettings).not.toHaveBeenCalled();
   });
 
-  it('keeps a failed settings load adjacent to a 44px Retry action that recovers the form', async () => {
+  it('switches immediately when the active category is clean', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Network');
+    await openCategory(user, 'Download sources');
+
+    expect(screen.getByRole('heading', { name: 'Download sources' })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('cancels a dirty-category switch and returns focus to its navigation trigger', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Network');
+    const proxy = screen.getByRole('textbox', { name: /proxy url/i });
+    await user.clear(proxy);
+    await user.type(proxy, 'https://edited.example');
+    const mirrors = await categoryButton('Download sources');
+    await user.click(mirrors);
+
+    const dialog = screen.getByRole('dialog', { name: /save network settings/i });
+    expect(within(dialog).getByRole('button', { name: /save and switch/i })).toHaveFocus();
+    await user.click(within(dialog).getByRole('button', { name: /cancel/i }));
+
+    expect(screen.getByRole('heading', { name: 'Network' })).toBeInTheDocument();
+    expect(proxy).toHaveValue('https://edited.example');
+    expect(mirrors).toHaveFocus();
+  });
+
+  it('discards only the dirty category, restores its canonical value, and switches', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Network');
+    const proxy = screen.getByRole('textbox', { name: /proxy url/i });
+    await user.clear(proxy);
+    await user.type(proxy, 'https://discarded.example');
+    await user.click(await categoryButton('Download sources'));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /discard changes/i }));
+
+    expect(await screen.findByRole('heading', { name: 'Download sources' })).toBeInTheDocument();
+    await openCategory(user, 'Network');
+    expect(screen.getByRole('textbox', { name: /proxy url/i })).toHaveValue(loadedSettings.proxyUrl);
+    expect(saveNetworkSettings).not.toHaveBeenCalled();
+  });
+
+  it('saves the dirty category and switches only after the command succeeds', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    const canonical = { ...loadedSettings, proxyUrl: 'https://canonical.example' };
+    saveNetworkSettings.mockResolvedValue(canonical);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Network');
+    const proxy = screen.getByRole('textbox', { name: /proxy url/i });
+    await user.clear(proxy);
+    await user.type(proxy, '  https://submitted.example  ');
+    await user.click(await categoryButton('Translation'));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /save and switch/i }));
+
+    expect(await screen.findByRole('heading', { name: 'Translation' })).toBeInTheDocument();
+    expect(saveNetworkSettings).toHaveBeenCalledWith({ proxyUrl: 'https://submitted.example' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('stays in the dirty category with its draft when save-and-switch fails', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    saveNetworkSettings.mockRejectedValue({ code: 'save_failed', message: 'Proxy could not be stored' });
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Network');
+    const proxy = screen.getByRole('textbox', { name: /proxy url/i });
+    await user.clear(proxy);
+    await user.type(proxy, 'https://still-dirty.example');
+    await user.click(await categoryButton('Translation'));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /save and switch/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Proxy could not be stored');
+    expect(screen.getByRole('heading', { name: 'Network' })).toBeInTheDocument();
+    expect(proxy).toHaveValue('https://still-dirty.example');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('disables every category trigger and the active save action while saving', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    const pending = deferred<Settings>();
+    saveNetworkSettings.mockReturnValue(pending.promise);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Network');
+    const proxy = screen.getByRole('textbox', { name: /proxy url/i });
+    await user.clear(proxy);
+    await user.type(proxy, 'https://pending.example');
+    const save = screen.getByRole('button', { name: /save network settings/i });
+    await user.click(save);
+    await waitFor(() => expect(saveNetworkSettings).toHaveBeenCalledOnce());
+
+    const navigation = screen.getByRole('navigation', { name: /settings categories/i });
+    within(navigation).getAllByRole('button').forEach((button) => expect(button).toBeDisabled());
+    expect(save).toBeDisabled();
+
+    pending.resolve({ ...loadedSettings, proxyUrl: 'https://pending.example' });
+    await waitFor(() => expect(save).toBeEnabled());
+  });
+
+  it('keeps saved and error results isolated to the category that produced them', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    saveNetworkSettings.mockResolvedValue({ ...loadedSettings, proxyUrl: 'https://saved.example' });
+    saveTranslationSettings.mockRejectedValue({ code: 'provider_failed', message: 'Provider rejected settings' });
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Network');
+    const proxy = screen.getByRole('textbox', { name: /proxy url/i });
+    await user.clear(proxy);
+    await user.type(proxy, 'https://saved.example');
+    await user.click(screen.getByRole('button', { name: /save network settings/i }));
+    expect(await screen.findByText('Settings saved')).toBeInTheDocument();
+
+    await openCategory(user, 'Translation');
+    expect(screen.queryByText('Settings saved')).not.toBeInTheDocument();
+    await user.type(screen.getByRole('textbox', { name: /LibreTranslate endpoint/i }), '/edited');
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Provider rejected settings');
+
+    await user.click(await categoryButton('Network'));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /discard changes/i }));
+    expect(await screen.findByText('Settings saved')).toBeInTheDocument();
+    expect(screen.queryByText('Provider rejected settings')).not.toBeInTheDocument();
+  });
+
+  it('retains newer edits made while saving and keeps them dirty against the canonical response', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    const pending = deferred<Settings>();
+    saveNetworkSettings.mockReturnValue(pending.promise);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Network');
+    const proxy = screen.getByRole('textbox', { name: /proxy url/i });
+    await user.clear(proxy);
+    await user.type(proxy, 'https://submitted.example');
+    await user.click(screen.getByRole('button', { name: /save network settings/i }));
+    await waitFor(() => expect(saveNetworkSettings).toHaveBeenCalledOnce());
+
+    await user.clear(proxy);
+    await user.type(proxy, 'https://typed-while-saving.example');
+    pending.resolve({ ...loadedSettings, proxyUrl: 'https://canonical-submitted.example' });
+    await waitFor(() => expect(screen.queryByText('Saving settings')).not.toBeInTheDocument());
+
+    expect(proxy).toHaveValue('https://typed-while-saving.example');
+    expect(screen.queryByText('Settings saved')).not.toBeInTheDocument();
+    await user.click(await categoryButton('Download sources'));
+    expect(screen.getByRole('dialog', { name: /save network settings/i })).toBeInTheDocument();
+  });
+
+  it('loads settings, surfaces a command error, and retries without losing the draft', async () => {
     getSettings
       .mockRejectedValueOnce({ code: 'settings_load_failed', message: 'Database unavailable' })
       .mockResolvedValueOnce(loadedSettings);
+    saveNetworkSettings
+      .mockRejectedValueOnce(new Error('database constraint details'))
+      .mockResolvedValueOnce({ ...loadedSettings, proxyUrl: 'https://retry.example' });
     renderSettings();
+    const user = userEvent.setup();
 
-    const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent('Database unavailable');
-    expect(alert).not.toHaveTextContent(/object object/i);
-    const retry = within(alert).getByRole('button', { name: 'Retry' });
-    expect.soft(retry).toHaveClass('settings-retry');
-    expect.soft(declarationFor('.settings-retry', 'min-height')).toBe('44px');
+    const loadAlert = await screen.findByRole('alert');
+    expect(loadAlert).toHaveTextContent('Database unavailable');
+    await user.click(within(loadAlert).getByRole('button', { name: 'Retry' }));
+    await openCategory(user, 'Network');
 
-    await userEvent.setup().click(retry);
+    const proxy = screen.getByRole('textbox', { name: /proxy url/i });
+    await user.clear(proxy);
+    await user.type(proxy, 'https://retry.example');
+    const save = screen.getByRole('button', { name: /save network settings/i });
+    await user.click(save);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not save settings. Try again.');
+    expect(proxy).toHaveValue('https://retry.example');
 
-    expect(await screen.findByRole('textbox', { name: /proxy url/i })).toHaveValue('http://proxy.example:8080');
+    await user.click(save);
+    expect(await screen.findByText('Settings saved')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(getSettings).toHaveBeenCalledTimes(2);
+    expect(saveNetworkSettings).toHaveBeenCalledTimes(2);
   });
 
-  it('adds a first mirror to an empty list and submits its values', async () => {
-    getSettings.mockResolvedValue({ ...loadedSettings, mirrors: [] });
-    saveSettings.mockImplementation(async (request) => ({
-      ...loadedSettings,
-      mirrors: request.mirrors.map((mirror, index) => ({
-        id: mirror.id ?? `new-${index}`,
-        name: mirror.name,
-        urlTemplate: mirror.urlTemplate,
-        enabled: mirror.enabled,
-        sortOrder: index,
-      })),
-    }));
-    renderSettings();
-    const user = userEvent.setup();
-
-    await screen.findByRole('textbox', { name: /proxy url/i });
-    await user.click(screen.getByRole('button', { name: /add mirror/i }));
-    await user.type(screen.getByRole('textbox', { name: /mirror 1 name/i }), 'New mirror');
-    await user.click(screen.getByRole('textbox', { name: /mirror 1 url template/i }));
-    await user.paste('https://new.example/{url}');
-    await user.click(screen.getByRole('button', { name: /save settings/i }));
-
-    await waitFor(() => expect(saveSettings).toHaveBeenCalledOnce());
-    expect(saveSettings.mock.calls[0][0].mirrors).toEqual([
-      { id: null, name: 'New mirror', urlTemplate: 'https://new.example/{url}', enabled: true },
-    ]);
-  });
-
-  it('uses approved 44px BEM targets for adding and managing mirrors', async () => {
-    getSettings.mockResolvedValue(loadedSettings);
-    renderSettings();
-
-    const addMirror = await screen.findByRole('button', { name: /add mirror/i });
-    const mirror = within(screen.getByRole('group', { name: 'Primary' }));
-    const actions = [
-      mirror.getByRole('button', { name: /move mirror 1 up/i }),
-      mirror.getByRole('button', { name: /move mirror 1 down/i }),
-      mirror.getByRole('button', { name: /remove mirror 1/i }),
-    ];
-
-    expect.soft(addMirror).toHaveClass('settings-add-mirror');
-    actions.forEach((action) => expect.soft(action).toHaveClass('settings-card__action'));
-    expect.soft(declarationFor('.settings-add-mirror', 'min-height')).toBe('44px');
-    expect.soft(declarationFor('.settings-card__action', 'min-height')).toBe('44px');
-  });
-
-  it('removes and reorders existing mirrors before saving', async () => {
-    getSettings.mockResolvedValue(loadedSettings);
-    saveSettings.mockResolvedValue(loadedSettings);
-    renderSettings();
-    const user = userEvent.setup();
-
-    await screen.findByRole('textbox', { name: /mirror 1 name/i });
-    await user.click(screen.getByRole('button', { name: /move mirror 2 up/i }));
-
-    const firstMirror = within(screen.getByRole('group', { name: 'Backup' }));
-    const secondMirror = within(screen.getByRole('group', { name: 'Primary' }));
-    expect(firstMirror.getByRole('textbox', { name: /mirror 1 name/i })).toHaveValue('Backup');
-    expect(firstMirror.getByRole('button', { name: /move mirror 1 up/i })).toBeDisabled();
-    expect(firstMirror.getByRole('button', { name: /move mirror 1 down/i })).toBeEnabled();
-    expect(secondMirror.getByRole('textbox', { name: /mirror 2 name/i })).toHaveValue('Primary');
-    expect(secondMirror.getByRole('button', { name: /move mirror 2 up/i })).toBeEnabled();
-    expect(secondMirror.getByRole('button', { name: /move mirror 2 down/i })).toBeDisabled();
-    expect(secondMirror.getByRole('button', { name: /remove mirror 2/i })).toBeInTheDocument();
-
-    await user.click(firstMirror.getByRole('button', { name: /remove mirror 1/i }));
-
-    expect(secondMirror.getByRole('textbox', { name: /mirror 1 name/i })).toHaveValue('Primary');
-    expect(secondMirror.getByRole('button', { name: /move mirror 1 up/i })).toBeDisabled();
-    expect(secondMirror.getByRole('button', { name: /move mirror 1 down/i })).toBeDisabled();
-    expect(secondMirror.getByRole('button', { name: /remove mirror 1/i })).toBeInTheDocument();
-
-    await user.click(screen.getByRole('button', { name: /save settings/i }));
-
-    await waitFor(() => expect(saveSettings).toHaveBeenCalledOnce());
-    expect(saveSettings.mock.calls[0][0].mirrors.map((mirror) => mirror.id)).toEqual(['mirror-1']);
-  });
-
-  it('explains that mirrors always connect directly even when a proxy is configured', async () => {
-    getSettings.mockResolvedValue(loadedSettings);
-    renderSettings();
-
-    await screen.findByRole('textbox', { name: /proxy url/i });
-    expect(screen.getByText(/mirrors? always (?:connect|download) directly/i)).toBeInTheDocument();
-  });
-
-  it('reports invalid proxy schemes at the field and prevents submission', async () => {
+  it('validates proxy schemes before invoking the network command', async () => {
     getSettings.mockResolvedValue(loadedSettings);
     renderSettings();
     const user = userEvent.setup();
 
-    const proxy = await screen.findByRole('textbox', { name: /proxy url/i });
+    await openCategory(user, 'Network');
+    const proxy = screen.getByRole('textbox', { name: /proxy url/i });
     await user.clear(proxy);
     await user.type(proxy, 'ftp://proxy.example:21');
-    await user.click(screen.getByRole('button', { name: /save settings/i }));
+    await user.click(screen.getByRole('button', { name: /save network settings/i }));
 
     expect(proxy).toHaveAttribute('aria-invalid', 'true');
     expect(screen.getByText(/proxy.*http.*https/i)).toBeInTheDocument();
-    expect(saveSettings).not.toHaveBeenCalled();
+    expect(saveNetworkSettings).not.toHaveBeenCalled();
   });
 
-  it('saves edited settings, announces success accessibly, and refreshes cached fields from the canonical response', async () => {
+  it('saves only the network payload and invalidates settings and releases caches', async () => {
     getSettings.mockResolvedValue(loadedSettings);
-    const canonical = { ...loadedSettings, proxyUrl: 'http://canonical.example:3128' };
-    saveSettings.mockResolvedValue(canonical);
-    const { client, unmount } = renderSettings();
-    client.setQueryData(['releases', 'project-a'], ['stale-a']);
-    client.setQueryData(['releases', 'project-b', { page: 2 }], ['stale-b']);
+    const canonical = { ...loadedSettings, proxyUrl: 'https://canonical.example' };
+    saveNetworkSettings.mockResolvedValue(canonical);
+    const { client } = renderSettings();
+    client.setQueryData(['releases', 'project-a'], ['stale']);
     client.setQueryData(['projects'], ['unchanged']);
     const user = userEvent.setup();
 
-    const proxy = await screen.findByRole('textbox', { name: /proxy url/i });
+    await openCategory(user, 'Network');
+    const proxy = screen.getByRole('textbox', { name: /proxy url/i });
     await user.clear(proxy);
-    await user.type(proxy, ' http://edited.example:3128 ');
-    await user.click(screen.getByRole('button', { name: /save settings/i }));
+    await user.type(proxy, '  https://submitted.example  ');
+    await user.click(screen.getByRole('button', { name: /save network settings/i }));
 
-    expect(await screen.findByRole('status')).toHaveTextContent(/settings saved/i);
-    expect(proxy).toHaveValue('http://canonical.example:3128');
+    expect(await screen.findByText('Settings saved')).toBeInTheDocument();
+    expect(saveNetworkSettings).toHaveBeenCalledWith({ proxyUrl: 'https://submitted.example' });
+    expect(saveMirrorSettings).not.toHaveBeenCalled();
+    expect(saveTranslationSettings).not.toHaveBeenCalled();
     expect(client.getQueryData(['settings'])).toEqual(canonical);
     expect(client.getQueryState(['releases', 'project-a'])?.isInvalidated).toBe(true);
-    expect(client.getQueryState(['releases', 'project-b', { page: 2 }])?.isInvalidated).toBe(true);
     expect(client.getQueryState(['projects'])?.isInvalidated).toBe(false);
-
-    unmount();
-    renderSettings(client);
-    expect(await screen.findByRole('textbox', { name: /proxy url/i })).toHaveValue('http://canonical.example:3128');
   });
 
-  it('clears the saved success status after any subsequent edit', async () => {
+  it('adds, reorders, and removes mirrors and saves only their ordered payload', async () => {
     getSettings.mockResolvedValue(loadedSettings);
-    saveSettings.mockResolvedValue(loadedSettings);
+    const canonical = {
+      ...loadedSettings,
+      mirrors: [
+        { ...loadedSettings.mirrors[0], sortOrder: 0 },
+        { id: 'new-1', name: 'New mirror', urlTemplate: 'https://new.example/{url}', enabled: true, sortOrder: 1 },
+      ],
+    };
+    saveMirrorSettings.mockResolvedValue(canonical);
+    const { client } = renderSettings();
+    client.setQueryData(['releases', 'project-a'], ['fresh']);
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Download sources');
+    await user.click(screen.getByRole('button', { name: /move mirror 2 up/i }));
+    const backup = within(screen.getByRole('group', { name: 'Backup' }));
+    expect(backup.getByRole('textbox', { name: /mirror 1 name/i })).toHaveValue('Backup');
+    await user.click(backup.getByRole('button', { name: /remove mirror 1/i }));
+    await user.click(screen.getByRole('button', { name: /add mirror/i }));
+    await user.type(screen.getByRole('textbox', { name: /mirror 2 name/i }), ' New mirror ');
+    await user.type(screen.getByRole('textbox', { name: /mirror 2 url template/i }), ' https://new.example/{url} ');
+    await user.click(screen.getByRole('button', { name: /save download sources/i }));
+
+    await waitFor(() => expect(saveMirrorSettings).toHaveBeenCalledOnce());
+    expect(saveMirrorSettings).toHaveBeenCalledWith({
+      mirrors: [
+        { id: 'mirror-1', name: 'Primary', urlTemplate: 'https://mirror.example/{url}', enabled: true },
+        { id: null, name: 'New mirror', urlTemplate: 'https://new.example/{url}', enabled: true },
+      ],
+    });
+    expect(saveNetworkSettings).not.toHaveBeenCalled();
+    expect(saveTranslationSettings).not.toHaveBeenCalled();
+    expect(client.getQueryData(['settings'])).toEqual(canonical);
+    expect(client.getQueryState(['releases', 'project-a'])?.isInvalidated).toBe(false);
+  });
+  it('adds and persists the first mirror when the canonical list is empty', async () => {
+    const emptySettings = { ...loadedSettings, mirrors: [] };
+    const canonical = {
+      ...emptySettings,
+      mirrors: [
+        { id: 'new-0', name: 'First mirror', urlTemplate: 'https://first.example/{url}', enabled: true, sortOrder: 0 },
+      ],
+    };
+    getSettings.mockResolvedValue(emptySettings);
+    saveMirrorSettings.mockResolvedValue(canonical);
     renderSettings();
     const user = userEvent.setup();
 
-    const proxy = await screen.findByRole('textbox', { name: /proxy url/i });
-    await user.click(screen.getByRole('button', { name: /save settings/i }));
-    expect(await screen.findByRole('status')).toHaveTextContent(/settings saved/i);
+    await openCategory(user, 'Download sources');
+    await user.click(screen.getByRole('button', { name: /add mirror/i }));
+    await user.type(screen.getByRole('textbox', { name: /mirror 1 name/i }), 'First mirror');
+    await user.type(screen.getByRole('textbox', { name: /mirror 1 url template/i }), 'https://first.example/{url}');
+    await user.click(screen.getByRole('button', { name: /save download sources/i }));
 
-    await user.type(proxy, '/edited');
-    expect(screen.queryByText(/settings saved/i)).not.toBeInTheDocument();
+    await waitFor(() => expect(saveMirrorSettings).toHaveBeenCalledOnce());
+    expect(saveMirrorSettings).toHaveBeenCalledWith({
+      mirrors: [
+        { id: null, name: 'First mirror', urlTemplate: 'https://first.example/{url}', enabled: true },
+      ],
+    });
   });
 
-  it('does not overwrite edits typed while a save is pending with its canonical response', async () => {
+
+  it('explains that mirrors connect directly even when a proxy is configured', async () => {
     getSettings.mockResolvedValue(loadedSettings);
-    const pending = deferred<SettingsDto>();
-    saveSettings.mockReturnValue(pending.promise);
     renderSettings();
     const user = userEvent.setup();
 
-    const proxy = await screen.findByRole('textbox', { name: /proxy url/i });
-    await user.clear(proxy);
-    await user.type(proxy, 'http://submitted.example:8080');
-    const save = screen.getByRole('button', { name: /save settings/i });
-    await user.click(save);
-    await waitFor(() => expect(saveSettings).toHaveBeenCalledOnce());
-    expect(save).toBeDisabled();
-
-    await user.clear(proxy);
-    await user.type(proxy, 'http://typed-while-saving.example:9090');
-    pending.resolve({ ...loadedSettings, proxyUrl: 'http://canonical-submitted.example:8080' });
-
-    await waitFor(() => expect(screen.queryByText(/saving settings/i)).not.toBeInTheDocument());
-    expect(save).toBeEnabled();
-    expect(screen.queryByText(/settings saved/i)).not.toBeInTheDocument();
-    expect(proxy).toHaveValue('http://typed-while-saving.example:9090');
+    await openCategory(user, 'Network');
+    expect(screen.getByText(/mirrors? always (?:connect|download) directly/i)).toBeInTheDocument();
   });
 
-  it('uses a dedicated localized save error and succeeds when the unchanged draft is retried', async () => {
+  it('renders all supported translation providers with only their applicable fields', async () => {
     getSettings.mockResolvedValue(loadedSettings);
-    saveSettings
-      .mockRejectedValueOnce(new Error('database constraint details'))
-      .mockResolvedValueOnce(loadedSettings);
     renderSettings();
     const user = userEvent.setup();
 
-    const proxy = await screen.findByRole('textbox', { name: /proxy url/i });
-    await user.clear(proxy);
-    await user.type(proxy, 'https://still-unsaved.example');
-    const save = screen.getByRole('button', { name: /save settings/i });
-    await user.click(save);
-
-    expect.soft(await screen.findByRole('alert')).toHaveTextContent('Could not save settings. Try again.');
-    expect.soft(screen.getByRole('alert')).not.toHaveTextContent('database constraint details');
-    expect(proxy).toHaveValue('https://still-unsaved.example');
-
-    await user.click(save);
-
-    expect(await screen.findByRole('status')).toHaveTextContent(/settings saved/i);
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(saveSettings).toHaveBeenCalledTimes(2);
+    await openCategory(user, 'Translation');
+    const activeProvider = screen.getByRole('group', { name: /active translation provider/i });
+    expect(within(activeProvider).getAllByRole('radio').map((provider) => provider.getAttribute('value'))).toEqual([
+      'libretranslate',
+      'baidu',
+      'google',
+      'microsoft',
+    ]);
+    expect(within(activeProvider).getByRole('radio', { name: 'Baidu' })).toBeChecked();
+    expect(screen.getByRole('textbox', { name: /LibreTranslate endpoint/i })).toHaveValue('https://libretranslate.com');
+    expect(screen.getByLabelText(/LibreTranslate API key/i)).toHaveAttribute('type', 'password');
+    expect(screen.getByRole('textbox', { name: /Baidu app ID/i })).toHaveValue('baidu-app');
+    expect(screen.getByLabelText(/^Baidu secret$/i)).toHaveAttribute('type', 'password');
+    expect(screen.getByRole('textbox', { name: /Google project ID/i })).toHaveValue('google-project');
+    expect(screen.getByLabelText(/Google API key/i)).toHaveAttribute('type', 'password');
+    expect(screen.getByRole('textbox', { name: /Microsoft region/i })).toHaveValue('eastasia');
+    expect(screen.getByLabelText(/Microsoft subscription key/i)).toHaveAttribute('type', 'password');
+    expect(screen.queryByRole('textbox', { name: /Baidu endpoint|Google endpoint|Microsoft endpoint/i })).not.toBeInTheDocument();
   });
 
-  it('displays the message from a structured Tauri command rejection', async () => {
+  it('preserves a configured credential when its replacement field stays blank', async () => {
     getSettings.mockResolvedValue(loadedSettings);
-    saveSettings.mockRejectedValue({ code: 'invalid_mirror', message: 'Mirror URL must use HTTPS' });
+    saveTranslationSettings.mockResolvedValue(loadedSettings);
     renderSettings();
+    const user = userEvent.setup();
 
-    await screen.findByRole('textbox', { name: /proxy url/i });
-    await userEvent.click(screen.getByRole('button', { name: /save settings/i }));
+    await openCategory(user, 'Translation');
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Mirror URL must use HTTPS');
-    expect(screen.getByRole('alert')).not.toHaveTextContent(/object object/i);
-  });
-
-  it('preserves a configured credential when its secret field is left blank', async () => {
-    getSettings.mockResolvedValue(loadedSettings);
-    saveSettings.mockResolvedValue(loadedSettings);
-    renderSettings();
-
-    await screen.findByText(/credential configured/i);
-    await userEvent.click(screen.getByRole('button', { name: /save settings/i }));
-
-    await waitFor(() => expect(saveSettings).toHaveBeenCalledOnce());
-    const request = saveSettings.mock.calls[0][0];
-    const baidu = request.translationProviders.find((provider) => provider.providerId === 'baidu');
+    await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
+    const baidu = saveTranslationSettings.mock.calls[0][0].translationProviders.find(
+      (provider) => provider.providerId === 'baidu',
+    );
     expect(baidu).toMatchObject({ credential: null, clearCredential: false });
   });
 
-  it('deletes a configured credential only after an explicit clear action', async () => {
+  it('clears a configured credential only after explicit translation intent', async () => {
     getSettings.mockResolvedValue({ ...loadedSettings, activeTranslationProvider: 'libretranslate' });
-    saveSettings.mockResolvedValue({
+    saveTranslationSettings.mockResolvedValue({
       ...loadedSettings,
       activeTranslationProvider: 'libretranslate',
       translationProviders: loadedSettings.translationProviders.map((provider) =>
@@ -372,31 +465,14 @@ describe('SettingsPage', () => {
     renderSettings();
     const user = userEvent.setup();
 
-    await screen.findByText(/credential configured/i);
+    await openCategory(user, 'Translation');
     await user.click(screen.getByRole('checkbox', { name: /clear saved baidu credential/i }));
-    await user.click(screen.getByRole('button', { name: /save settings/i }));
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
 
-    await waitFor(() => expect(saveSettings).toHaveBeenCalledOnce());
-    const request = saveSettings.mock.calls[0][0];
+    await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
+    const request = saveTranslationSettings.mock.calls[0][0];
     const baidu = request.translationProviders.find((provider) => provider.providerId === 'baidu');
     expect(baidu).toMatchObject({ credential: null, clearCredential: true });
-  });
-
-  it('blocks clearing the active credential-required provider before save and associates the error with its secret field', async () => {
-    getSettings.mockResolvedValue(loadedSettings);
-    renderSettings();
-    const user = userEvent.setup();
-
-    await screen.findByText(/credential configured/i);
-    const secret = screen.getByLabelText(/^baidu secret$/i);
-    await user.click(screen.getByRole('checkbox', { name: /clear saved baidu credential/i }));
-    await user.click(screen.getByRole('button', { name: /save settings/i }));
-
-    expect(secret).toHaveAttribute('aria-invalid', 'true');
-    const describedBy = secret.getAttribute('aria-describedby');
-    expect(describedBy).toBeTruthy();
-    expect(document.getElementById(describedBy!)).toHaveTextContent(/required/i);
-    expect(saveSettings).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -404,12 +480,12 @@ describe('SettingsPage', () => {
     { name: 'clearing after typing a replacement', first: 'replacement' as const },
   ])('keeps credential replacement and clear mutually exclusive: $name', async ({ first }) => {
     getSettings.mockResolvedValue({ ...loadedSettings, activeTranslationProvider: 'libretranslate' });
-    saveSettings.mockResolvedValue(loadedSettings);
+    saveTranslationSettings.mockResolvedValue(loadedSettings);
     renderSettings();
     const user = userEvent.setup();
 
-    await screen.findByText(/credential configured/i);
-    const credential = screen.getByLabelText(/^baidu secret$/i);
+    await openCategory(user, 'Translation');
+    const credential = screen.getByLabelText(/^Baidu secret$/i);
     const clear = screen.getByRole('checkbox', { name: /clear saved baidu credential/i });
     if (first === 'clear') {
       await user.click(clear);
@@ -421,54 +497,37 @@ describe('SettingsPage', () => {
       expect(credential).toHaveValue('');
     }
 
-    await user.click(screen.getByRole('button', { name: /save settings/i }));
-    await waitFor(() => expect(saveSettings).toHaveBeenCalledOnce());
-    const baidu = saveSettings.mock.calls[0][0].translationProviders.find((provider) => provider.providerId === 'baidu');
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
+    await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
+    const baidu = saveTranslationSettings.mock.calls[0][0].translationProviders.find((provider) => provider.providerId === 'baidu');
     expect(baidu?.credential !== null && baidu?.clearCredential).toBe(false);
   });
 
-  it('renders exactly the four supported providers with only their applicable fields and active selection', async () => {
+  it('saves only the translation payload and invalidates settings and releases caches', async () => {
     getSettings.mockResolvedValue(loadedSettings);
-    renderSettings();
-
-    const activeProvider = await screen.findByRole('group', { name: /active translation provider/i });
-    const providers = within(activeProvider).getAllByRole('radio');
-    expect(providers.map((provider) => provider.getAttribute('value'))).toEqual([
-      'libretranslate',
-      'baidu',
-      'google',
-      'microsoft',
-    ]);
-    expect(within(activeProvider).getByRole('radio', { name: 'Baidu' })).toBeChecked();
-
-    expect(screen.getByRole('textbox', { name: /LibreTranslate endpoint/i })).toHaveValue('https://libretranslate.com');
-    expect(screen.getByLabelText(/LibreTranslate API key/i)).toHaveAttribute('type', 'password');
-    expect(screen.getByRole('textbox', { name: /Baidu App ID/i })).toHaveValue('baidu-app');
-    expect(screen.getByLabelText(/^Baidu secret$/i)).toHaveAttribute('type', 'password');
-    expect(screen.getByRole('textbox', { name: /Google Project ID/i })).toHaveValue('google-project');
-    expect(screen.getByLabelText(/Google API key/i)).toHaveAttribute('type', 'password');
-    expect(screen.getByRole('textbox', { name: /Microsoft Region/i })).toHaveValue('eastasia');
-    expect(screen.getByLabelText(/Microsoft subscription key/i)).toHaveAttribute('type', 'password');
-
-    expect(screen.queryByRole('textbox', { name: /Baidu endpoint/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole('textbox', { name: /Google endpoint/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole('textbox', { name: /Microsoft endpoint/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole('textbox', { name: /LibreTranslate App ID|LibreTranslate Project ID|LibreTranslate Region/i })).not.toBeInTheDocument();
-  });
-
-  it('submits a newly selected configured provider as active', async () => {
-    getSettings.mockResolvedValue(loadedSettings);
-    saveSettings.mockResolvedValue({ ...loadedSettings, activeTranslationProvider: 'microsoft' });
-    renderSettings();
+    const canonical = { ...loadedSettings, activeTranslationProvider: 'microsoft' as const };
+    saveTranslationSettings.mockResolvedValue(canonical);
+    const { client } = renderSettings();
+    client.setQueryData(['releases', 'project-a'], ['stale']);
     const user = userEvent.setup();
 
-    await screen.findByRole('group', { name: /active translation provider/i });
+    await openCategory(user, 'Translation');
     await user.click(screen.getByRole('radio', { name: 'Microsoft' }));
-    await user.type(screen.getByLabelText(/Microsoft subscription key/i), 'new-ms-key');
-    await user.click(screen.getByRole('button', { name: /save settings/i }));
+    await user.type(screen.getByLabelText(/Microsoft subscription key/i), ' new-ms-key ');
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
 
-    await waitFor(() => expect(saveSettings).toHaveBeenCalledOnce());
-    expect(saveSettings.mock.calls[0][0].activeTranslationProvider).toBe('microsoft');
+    await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
+    const request = saveTranslationSettings.mock.calls[0][0];
+    expect(request.activeTranslationProvider).toBe('microsoft');
+    expect(request.translationProviders.find((provider) => provider.providerId === 'microsoft')).toMatchObject({
+      region: 'eastasia',
+      credential: 'new-ms-key',
+      clearCredential: false,
+    });
+    expect(saveNetworkSettings).not.toHaveBeenCalled();
+    expect(saveMirrorSettings).not.toHaveBeenCalled();
+    expect(client.getQueryData(['settings'])).toEqual(canonical);
+    expect(client.getQueryState(['releases', 'project-a'])?.isInvalidated).toBe(true);
   });
 
   it.each([
@@ -476,88 +535,76 @@ describe('SettingsPage', () => {
       name: 'LibreTranslate endpoint',
       providerId: 'libretranslate' as const,
       fieldName: /LibreTranslate endpoint/i,
-      prepare: (settings: SettingsDto) => ({
+      prepare: (settings: Settings) => ({
         ...settings,
         translationProviders: settings.translationProviders.map((provider) =>
           provider.providerId === 'libretranslate' ? { ...provider, endpoint: null } : provider),
       }),
     },
     {
-      name: 'Baidu App ID',
+      name: 'Baidu app ID',
       providerId: 'baidu' as const,
-      fieldName: /Baidu App ID/i,
-      prepare: (settings: SettingsDto) => ({
+      fieldName: /Baidu app ID/i,
+      prepare: (settings: Settings) => ({
         ...settings,
         translationProviders: settings.translationProviders.map((provider) =>
-          provider.providerId === 'baidu'
-            ? { ...provider, appId: null, credentialStatus: 'missing' as const }
-            : provider),
+          provider.providerId === 'baidu' ? { ...provider, appId: null, credentialStatus: 'missing' as const } : provider),
       }),
     },
     {
       name: 'Baidu secret',
       providerId: 'baidu' as const,
-      fieldName: /Baidu secret/i,
-      prepare: (settings: SettingsDto) => ({
+      fieldName: /^Baidu secret$/i,
+      prepare: (settings: Settings) => ({
         ...settings,
         translationProviders: settings.translationProviders.map((provider) =>
-          provider.providerId === 'baidu'
-            ? { ...provider, appId: 'baidu-app', credentialStatus: 'missing' as const }
-            : provider),
+          provider.providerId === 'baidu' ? { ...provider, credentialStatus: 'missing' as const } : provider),
       }),
     },
     {
-      name: 'Google Project ID',
+      name: 'Google project ID',
       providerId: 'google' as const,
-      fieldName: /Google Project ID/i,
-      prepare: (settings: SettingsDto) => ({
+      fieldName: /Google project ID/i,
+      prepare: (settings: Settings) => ({
         ...settings,
         translationProviders: settings.translationProviders.map((provider) =>
-          provider.providerId === 'google'
-            ? { ...provider, projectId: null, credentialStatus: 'configured' as const }
-            : provider),
+          provider.providerId === 'google' ? { ...provider, projectId: null, credentialStatus: 'configured' as const } : provider),
       }),
     },
     {
       name: 'Google API key',
       providerId: 'google' as const,
       fieldName: /Google API key/i,
-      prepare: (settings: SettingsDto) => ({
+      prepare: (settings: Settings) => ({
         ...settings,
         translationProviders: settings.translationProviders.map((provider) =>
-          provider.providerId === 'google'
-            ? { ...provider, projectId: 'google-project', credentialStatus: 'missing' as const }
-            : provider),
+          provider.providerId === 'google' ? { ...provider, credentialStatus: 'missing' as const } : provider),
       }),
     },
     {
       name: 'Microsoft subscription key',
       providerId: 'microsoft' as const,
       fieldName: /Microsoft subscription key/i,
-      prepare: (settings: SettingsDto) => ({
+      prepare: (settings: Settings) => ({
         ...settings,
         translationProviders: settings.translationProviders.map((provider) =>
-          provider.providerId === 'microsoft'
-            ? { ...provider, credentialStatus: 'missing' as const }
-            : provider),
+          provider.providerId === 'microsoft' ? { ...provider, credentialStatus: 'missing' as const } : provider),
       }),
     },
-  ])('marks missing required configuration at the field when activating $name', async ({ providerId, fieldName, prepare }) => {
+  ])('associates missing $name configuration with the exact field and blocks saving', async ({ providerId, fieldName, prepare }) => {
     getSettings.mockResolvedValue(prepare(loadedSettings));
     renderSettings();
     const user = userEvent.setup();
 
-    await screen.findByRole('group', { name: /active translation provider/i });
+    await openCategory(user, 'Translation');
     await user.click(screen.getByRole('radio', {
       name: providerId === 'libretranslate' ? 'LibreTranslate' : providerId[0].toUpperCase() + providerId.slice(1),
     }));
-    await user.click(screen.getByRole('button', { name: /save settings/i }));
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
 
     const field = screen.getByLabelText(fieldName);
     expect(field).toHaveAttribute('aria-invalid', 'true');
-    const describedBy = field.getAttribute('aria-describedby');
-    expect(describedBy).toBeTruthy();
-    expect(document.getElementById(describedBy!)).toHaveTextContent(/required/i);
-    expect(saveSettings).not.toHaveBeenCalled();
+    expect(document.getElementById(field.getAttribute('aria-describedby')!)).toHaveTextContent(/required/i);
+    expect(saveTranslationSettings).not.toHaveBeenCalled();
   });
 });

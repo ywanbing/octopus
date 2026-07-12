@@ -42,7 +42,7 @@ async fn release_fixture(download_url: String, mirrors: Vec<MirrorSetting>) -> (
     let release_id = repo.upsert_release_with_assets(&project.id, &release).await.unwrap();
     let mut settings = SettingsRecord::default();
     settings.mirrors = mirrors;
-    repo.save_settings(&settings).await.unwrap();
+    repo.persist_settings(&settings).await.unwrap();
     let clients = NetworkClients::build(&settings).unwrap();
     let asset_id = repo.get_release(&release_id).await.unwrap().assets[0].id.clone();
     (repo, clients, asset_id)

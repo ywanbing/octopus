@@ -65,7 +65,6 @@ export type MessageDictionary = {
   credentialMissing: string;
   credentialUnavailable: string;
   clearSavedCredential(provider: string): string;
-  saveSettings: string;
   savingSettings: string;
   settingsSaved: string;
   projectNavigation: string;
@@ -197,7 +196,6 @@ export const messages: Record<Locale, MessageDictionary> = {
     credentialMissing: '凭据未配置',
     credentialUnavailable: '无法读取凭据状态',
     clearSavedCredential: (provider) => `清除已保存的 ${provider} 凭据`,
-    saveSettings: '保存设置',
     savingSettings: '正在保存设置',
     settingsSaved: '设置已保存',
     projectNavigation: '项目导航',
@@ -334,7 +332,6 @@ export const messages: Record<Locale, MessageDictionary> = {
     credentialMissing: 'Credential missing',
     credentialUnavailable: 'Credential status unavailable',
     clearSavedCredential: (provider) => `Clear saved ${provider} credential`,
-    saveSettings: 'Save settings',
     savingSettings: 'Saving settings',
     settingsSaved: 'Settings saved',
     projectNavigation: 'Project navigation',

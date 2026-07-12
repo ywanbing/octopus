@@ -1,0 +1,48 @@
+import { Modal } from 'antd';
+import { useEffect, useRef } from 'react';
+import { useI18n } from '../../i18n/I18nProvider';
+import type { SettingsCategory } from './settingsDraft';
+
+type Props = {
+  current: SettingsCategory;
+  target: SettingsCategory;
+  saving: boolean;
+  onSaveAndSwitch(): void;
+  onDiscard(): void;
+  onCancel(): void;
+};
+
+export function UnsavedSettingsDialog({ current, target, saving, onSaveAndSwitch, onDiscard, onCancel }: Props) {
+  const { t } = useI18n();
+  const primary = useRef<HTMLButtonElement>(null);
+  const labels: Record<SettingsCategory, string> = {
+    general: t.generalSettings,
+    network: t.networkSettings,
+    mirrors: t.downloadSources,
+    translation: t.translationSettings,
+  };
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => primary.current?.focus(), 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  return <Modal
+    open
+    title={t.unsavedCategoryTitle(labels[current])}
+    closable={!saving}
+    maskClosable={!saving}
+    keyboard={!saving}
+    onCancel={saving ? undefined : onCancel}
+    footer={null}
+  >
+    <p>{t.unsavedCategoryDescription(labels[current], labels[target])}</p>
+    <div className="settings-panel__actions">
+      <button type="button" disabled={saving} onClick={onCancel}>{t.cancel}</button>
+      <button type="button" disabled={saving} onClick={onDiscard}>{t.discardChanges}</button>
+      <button ref={primary} className="settings-save" type="button" disabled={saving} onClick={onSaveAndSwitch}>
+        {t.saveAndSwitch}
+      </button>
+    </div>
+  </Modal>;
+}

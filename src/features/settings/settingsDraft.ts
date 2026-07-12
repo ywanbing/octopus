@@ -148,3 +148,68 @@ export function buildTranslationRequest(draft: SettingsDraft): SaveTranslationSe
     })),
   };
 }
+
+export function reconcileCategorySaveSuccess(
+  category: PersistedSettingsCategory,
+  currentDraft: SettingsDraft,
+  submittedDraft: SettingsDraft,
+  canonicalSettings: Settings,
+): { draft: SettingsDraft; baseline: SettingsDraft } {
+  const baseline = createSettingsDraft(canonicalSettings);
+  if (!isCategoryDirty(category, currentDraft, submittedDraft)) return { draft: baseline, baseline };
+
+  let draft = resetCategoryDraft(category, baseline, currentDraft);
+  if (category === 'mirrors') {
+    const mirrors = currentDraft.mirrors.map((currentMirror) => {
+      const submittedIndex = submittedDraft.mirrors.findIndex((mirror) => mirror.clientKey === currentMirror.clientKey);
+      if (submittedIndex < 0 || !baseline.mirrors[submittedIndex]) return currentMirror;
+      const submittedMirror = submittedDraft.mirrors[submittedIndex];
+      const canonicalMirror = baseline.mirrors[submittedIndex];
+      return {
+        ...canonicalMirror,
+        id: currentMirror.id === submittedMirror.id ? canonicalMirror.id : currentMirror.id,
+        name: currentMirror.name === submittedMirror.name ? canonicalMirror.name : currentMirror.name,
+        urlTemplate: currentMirror.urlTemplate === submittedMirror.urlTemplate
+          ? canonicalMirror.urlTemplate
+          : currentMirror.urlTemplate,
+        enabled: currentMirror.enabled === submittedMirror.enabled ? canonicalMirror.enabled : currentMirror.enabled,
+        clientKey: currentMirror.clientKey,
+      };
+    });
+    draft = { ...baseline, mirrors };
+  } else if (category === 'translation') {
+    const translationProviders = currentDraft.translationProviders.map((currentProvider) => {
+      const submittedProvider = submittedDraft.translationProviders.find(
+        (provider) => provider.providerId === currentProvider.providerId,
+      );
+      const canonicalProvider = baseline.translationProviders.find(
+        (provider) => provider.providerId === currentProvider.providerId,
+      );
+      if (!submittedProvider || !canonicalProvider) return currentProvider;
+      const credentialWasSubmitted = Boolean(submittedProvider.credential.trim()) || submittedProvider.clearCredential;
+      return {
+        ...canonicalProvider,
+        endpoint: currentProvider.endpoint === submittedProvider.endpoint ? canonicalProvider.endpoint : currentProvider.endpoint,
+        appId: currentProvider.appId === submittedProvider.appId ? canonicalProvider.appId : currentProvider.appId,
+        projectId: currentProvider.projectId === submittedProvider.projectId ? canonicalProvider.projectId : currentProvider.projectId,
+        region: currentProvider.region === submittedProvider.region ? canonicalProvider.region : currentProvider.region,
+        credentialStatus: credentialWasSubmitted ? canonicalProvider.credentialStatus : currentProvider.credentialStatus,
+        credential: currentProvider.credential === submittedProvider.credential
+          ? canonicalProvider.credential
+          : currentProvider.credential,
+        clearCredential: currentProvider.clearCredential === submittedProvider.clearCredential
+          ? canonicalProvider.clearCredential
+          : currentProvider.clearCredential,
+      };
+    });
+    draft = {
+      ...baseline,
+      activeTranslationProvider: currentDraft.activeTranslationProvider === submittedDraft.activeTranslationProvider
+        ? baseline.activeTranslationProvider
+        : currentDraft.activeTranslationProvider,
+      translationProviders,
+    };
+  }
+
+  return { draft, baseline };
+}

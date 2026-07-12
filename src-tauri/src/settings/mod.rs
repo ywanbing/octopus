@@ -57,9 +57,6 @@ impl Default for SettingsRecord {
 #[serde(rename_all = "camelCase")]
 pub struct TranslationProviderInput { pub provider_id: TranslationProviderId, pub endpoint: Option<String>, pub app_id: Option<String>, pub project_id: Option<String>, pub region: Option<String>, pub credential: Option<String>, pub clear_credential: bool }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SaveSettingsRequest { pub proxy_url: Option<String>, pub mirrors: Vec<MirrorSettingInput>, pub active_translation_provider: TranslationProviderId, pub translation_providers: Vec<TranslationProviderInput> }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -118,17 +115,6 @@ pub async fn get_settings(repo: &Repository, store: &Arc<dyn CredentialStore>) -
     Ok(view_from(&record, &snapshots))
 }
 
-pub async fn save_settings<S: CredentialStore + ?Sized>(
-    repo: &Repository,
-    runtime: &Arc<RwLock<RuntimeServices>>,
-    store: &Arc<S>,
-    save_lock: &Arc<Mutex<()>>,
-    request: SaveSettingsRequest,
-) -> Result<SettingsView, SettingsError> {
-    let _guard = save_lock.lock().await;
-    let (record, deltas) = validate(request)?;
-    persist_settings_candidate(repo, runtime, store, record, deltas).await
-}
 
 pub async fn save_network_settings<S: CredentialStore + ?Sized>(
     repo: &Repository,
@@ -218,7 +204,7 @@ async fn persist_settings_candidate<S: CredentialStore + ?Sized>(
         applied.push(CredentialChange { provider, previous });
     }
 
-    if repo.save_settings(&record).await.is_err() {
+    if repo.persist_settings(&record).await.is_err() {
         return Err(if rollback_credentials(store, applied).await.is_err() { SettingsError::SettingsRollbackFailed } else { SettingsError::SettingsSaveFailed });
     }
     *runtime.write().await = candidate;
@@ -247,17 +233,6 @@ async fn rollback_credentials<S: CredentialStore + ?Sized>(store: &Arc<S>, appli
     match first_error { Some(error) => Err(error), None => Ok(()) }
 }
 
-fn validate(request: SaveSettingsRequest) -> Result<(SettingsRecord, HashMap<TranslationProviderId, Option<String>>), SettingsError> {
-    let proxy_url = validate_proxy_url(request.proxy_url.as_deref()).map_err(SettingsError::InvalidSettings)?;
-    let mirrors = validate_mirrors(request.mirrors)?;
-    let (active_translation_provider, translation_providers, deltas) = validate_translation(
-        SaveTranslationSettingsRequest {
-            active_translation_provider: request.active_translation_provider,
-            translation_providers: request.translation_providers,
-        },
-    )?;
-    Ok((SettingsRecord { proxy_url, mirrors, active_translation_provider, translation_providers }, deltas))
-}
 
 fn validate_mirrors(inputs: Vec<MirrorSettingInput>) -> Result<Vec<MirrorSetting>, SettingsError> {
     let mut names = HashSet::new();

@@ -72,7 +72,7 @@ async fn settings_survive_closing_and_reopening_a_file_database_with_mirror_orde
 
     {
         let repo = Repository::new_file(&path).await.unwrap();
-        repo.save_settings(&expected).await.unwrap();
+        repo.persist_settings(&expected).await.unwrap();
     }
 
     let reopened = Repository::new_file(&path).await.unwrap();
@@ -256,7 +256,7 @@ async fn mirror_download_clients_bypass_the_configured_canonical_proxy() {
 #[tokio::test]
 async fn repository_reconciliation_accepts_a_legal_name_that_looks_like_another_rows_temporary_name() {
     let repo = Repository::new_in_memory().await.unwrap();
-    repo.save_settings(&record(
+    repo.persist_settings(&record(
         None,
         vec![
             mirror("first", "First", "https://first.example/{url}", true, 0),
@@ -268,7 +268,7 @@ async fn repository_reconciliation_accepts_a_legal_name_that_looks_like_another_
     .unwrap();
     let expected_name = "__octopus_pending__other_id";
 
-    repo.save_settings(&record(
+    repo.persist_settings(&record(
         None,
         vec![
             mirror("first", expected_name, "https://first.example/{url}", true, 0),
@@ -741,7 +741,7 @@ async fn runtime(repo: &Repository) -> Arc<RwLock<RuntimeServices>> {
 }
 
 async fn install_record(harness: &Harness, settings: &SettingsRecord) {
-    harness.repo.save_settings(settings).await.unwrap();
+    harness.repo.persist_settings(settings).await.unwrap();
     *harness.runtime.write().await = RuntimeServices::for_tests(settings).unwrap();
 }
 

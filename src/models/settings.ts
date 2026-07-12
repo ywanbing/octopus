@@ -50,9 +50,3 @@ export type SaveTranslationSettingsRequest = {
   translationProviders: SaveTranslationProviderSettings[];
 };
 
-export type SaveSettingsRequest = {
-  proxyUrl: string | null;
-  mirrors: SaveMirrorSettings[];
-  activeTranslationProvider: TranslationProviderId;
-  translationProviders: SaveTranslationProviderSettings[];
-};

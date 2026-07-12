@@ -84,10 +84,6 @@ async fn get_settings(state: tauri::State<'_, AppState>) -> Result<settings::Set
     settings::get_settings(&state.repo, &state.credential_store).await.map_err(Into::into)
 }
 
-#[tauri::command]
-async fn save_settings(request: settings::SaveSettingsRequest, state: tauri::State<'_, AppState>) -> Result<settings::SettingsView, CommandError> {
-    settings::save_settings(&state.repo, &state.runtime, &state.credential_store, &state.settings_save_lock, request).await.map_err(Into::into)
-}
 
 #[tauri::command]
 async fn save_network_settings(request: settings::SaveNetworkSettingsRequest, state: tauri::State<'_, AppState>) -> Result<settings::SettingsView, CommandError> {
@@ -123,7 +119,7 @@ pub fn run() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![list_groups, create_group, add_project, sync_project, list_releases, get_release, move_project, translate_release, download_asset, get_settings, save_settings, save_network_settings, save_mirror_settings, save_translation_settings])
+        .invoke_handler(tauri::generate_handler![list_groups, create_group, add_project, sync_project, list_releases, get_release, move_project, translate_release, download_asset, get_settings, save_network_settings, save_mirror_settings, save_translation_settings])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

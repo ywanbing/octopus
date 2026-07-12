@@ -7,6 +7,7 @@ import {
   createSettingsDraft,
   isCategoryDirty,
   resetCategoryDraft,
+  reconcileCategorySaveSuccess,
   type SettingsCategory,
   type SettingsDraft,
 } from './settingsDraft';
@@ -349,4 +350,71 @@ describe('settings category drafts', () => {
       ],
     });
   });
+  it('adopts the complete canonical response when the saved category did not change in flight', () => {
+    const submitted = createSettingsDraft(settingsFixture);
+    const canonicalSettings: Settings = {
+      ...settingsFixture,
+      proxyUrl: 'https://canonical-proxy.example',
+      mirrors: settingsFixture.mirrors.map((mirror, index) => ({
+        ...mirror,
+        name: `Canonical mirror ${index + 1}`,
+      })),
+      activeTranslationProvider: 'google',
+      translationProviders: settingsFixture.translationProviders.map((provider) => ({
+        ...provider,
+        credentialStatus: 'configured',
+      })),
+    };
+    const canonicalDraft = createSettingsDraft(canonicalSettings);
+
+    expect(reconcileCategorySaveSuccess('network', submitted, submitted, canonicalSettings)).toEqual({
+      draft: canonicalDraft,
+      baseline: canonicalDraft,
+    });
+  });
+
+  it.each(['network', 'mirrors', 'translation'] as const)(
+    'keeps newer %s edits but refreshes every other category and the baseline from canonical settings',
+    (category) => {
+      const submitted = createSettingsDraft(settingsFixture);
+      const current = editProvider({
+        ...submitted,
+        proxyUrl: 'https://newer-proxy.example',
+        mirrors: submitted.mirrors.map((mirror, index) => ({
+          ...mirror,
+          name: `Newer mirror ${index + 1}`,
+        })),
+        activeTranslationProvider: 'microsoft',
+      }, 3, { credential: 'newer-secret' });
+      const canonicalSettings: Settings = {
+        ...settingsFixture,
+        proxyUrl: 'https://canonical-proxy.example',
+        mirrors: settingsFixture.mirrors.map((mirror, index) => ({
+          ...mirror,
+          name: `Canonical mirror ${index + 1}`,
+        })),
+        activeTranslationProvider: 'google',
+        translationProviders: settingsFixture.translationProviders.map((provider) => ({
+          ...provider,
+          credentialStatus: 'configured',
+        })),
+      };
+      const baseline = createSettingsDraft(canonicalSettings);
+      const expectedDraft = category === 'network'
+        ? { ...baseline, proxyUrl: current.proxyUrl }
+        : category === 'mirrors'
+          ? { ...baseline, mirrors: current.mirrors }
+          : {
+              ...baseline,
+              activeTranslationProvider: current.activeTranslationProvider,
+              translationProviders: current.translationProviders,
+            };
+
+      expect(reconcileCategorySaveSuccess(category, current, submitted, canonicalSettings)).toEqual({
+        draft: expectedDraft,
+        baseline,
+      });
+      expect(isCategoryDirty(category, expectedDraft, baseline)).toBe(true);
+    },
+  );
 });
