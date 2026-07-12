@@ -152,6 +152,27 @@ describe('SettingsPage categorized settings', () => {
     expect(mirrors).toHaveFocus();
   });
 
+  it('returns focus to the attempted category when Escape cancels a dirty switch', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Network');
+    const proxy = screen.getByRole('textbox', { name: /proxy url/i });
+    await user.clear(proxy);
+    await user.type(proxy, 'https://edited.example');
+    const target = await categoryButton('Translation');
+    await user.click(target);
+
+    expect(screen.getByRole('dialog', { name: /save network settings/i })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Network' })).toBeInTheDocument();
+    expect(proxy).toHaveValue('https://edited.example');
+    await waitFor(() => expect(target).toHaveFocus());
+  });
+
   it.each([
     { action: 'save and switch' as const },
     { action: 'discard changes' as const },
@@ -348,10 +369,36 @@ describe('SettingsPage categorized settings', () => {
     const proxy = screen.getByRole('textbox', { name: /proxy url/i });
     await user.clear(proxy);
     await user.type(proxy, 'ftp://proxy.example:21');
-    await user.click(screen.getByRole('button', { name: /save network settings/i }));
+    const save = screen.getByRole('button', { name: /save network settings/i });
+    await user.click(save);
 
     expect(proxy).toHaveAttribute('aria-invalid', 'true');
+    expect(proxy).toHaveFocus();
     expect(screen.getByText(/proxy.*http.*https/i)).toBeInTheDocument();
+
+    await user.click(save);
+    expect(proxy).toHaveFocus();
+    expect(saveNetworkSettings).not.toHaveBeenCalled();
+  });
+
+  it('focuses the invalid proxy instead of the attempted category after save-and-switch validation fails', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Network');
+    const proxy = screen.getByRole('textbox', { name: /proxy url/i });
+    await user.clear(proxy);
+    await user.type(proxy, 'ftp://proxy.example:21');
+    const target = await categoryButton('Translation');
+    await user.click(target);
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /save and switch/i }));
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Network' })).toBeInTheDocument();
+    expect(proxy).toHaveAttribute('aria-invalid', 'true');
+    await waitFor(() => expect(proxy).toHaveFocus());
+    expect(target).not.toHaveFocus();
     expect(saveNetworkSettings).not.toHaveBeenCalled();
   });
 

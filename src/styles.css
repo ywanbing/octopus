@@ -1010,6 +1010,7 @@ select:focus-visible,
   gap: 20px;
   padding: 24px;
   overflow-y: auto;
+  scroll-padding-block: 18px 72px;
 }
 
 .settings-panel,
@@ -1121,6 +1122,10 @@ select:focus-visible,
 .settings-card__action {
   min-height: 44px;
 }
+.settings-card__action {
+  min-width: 44px;
+}
+
 
 .settings-retry,
 .settings-add-mirror {
@@ -1136,6 +1141,7 @@ select:focus-visible,
 }
 
 .settings-panel__actions button {
+  min-width: 44px;
   min-height: 44px;
 }
 
@@ -1462,11 +1468,35 @@ select:focus-visible,
   }
 
   .settings-detail {
-    padding: 20px;
+    padding: 18px;
+    scroll-padding-block: 18px 72px;
   }
 
   .settings-list {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .mirror-list__summary,
+  .mirror-list__opener,
+  .settings-section--language {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .mirror-list__actions {
+    padding: 4px 8px 8px;
+  }
+
+  .settings-section--language .ant-radio-group {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .translation-provider-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .translation-provider-tabs__tab:nth-child(odd):not(:first-child) {
+    border-inline-start: 0;
   }
 }
 
@@ -1514,6 +1544,7 @@ select:focus-visible,
   }
 }
 
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -1522,5 +1553,11 @@ select:focus-visible,
     transition-duration: .01ms !important;
     animation-duration: .01ms !important;
     animation-iteration-count: 1 !important;
+  }
+
+  .mirror-list__editor,
+  .ant-modal,
+  .ant-modal-mask {
+    transition: none !important;
   }
 }

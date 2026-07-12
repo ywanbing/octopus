@@ -1,7 +1,9 @@
+import type { RefObject } from 'react';
 import { useI18n } from '../../i18n/I18nProvider';
 
 type Props = {
   value: string;
+  inputRef: RefObject<HTMLInputElement>;
   error: boolean;
   onChange(value: string): void;
   onSave(): void;
@@ -11,7 +13,7 @@ type Props = {
   errorMessage: string | null;
 };
 
-export function NetworkSettingsPanel({ value, error, onChange, onSave, dirty, saving, status, errorMessage }: Props) {
+export function NetworkSettingsPanel({ value, inputRef, error, onChange, onSave, dirty, saving, status, errorMessage }: Props) {
   const { t } = useI18n();
   return <section className="settings-panel" aria-labelledby="network-settings-heading">
     <header className="settings-detail__header">
@@ -21,6 +23,7 @@ export function NetworkSettingsPanel({ value, error, onChange, onSave, dirty, sa
     <label className="settings-field">
       <span>{t.proxyUrl}</span>
       <input
+        ref={inputRef}
         value={value}
         aria-invalid={error || undefined}
         aria-describedby={error ? 'proxy-url-error' : undefined}

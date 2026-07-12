@@ -73,6 +73,7 @@ export function SettingsPage() {
   const [proxyError, setProxyError] = useState(false);
   const [providerErrors, setProviderErrors] = useState<Partial<Record<ProviderField, boolean>>>({});
   const [viewedProvider, setViewedProvider] = useState<TranslationProviderId | null>(null);
+  const proxyInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!settingsQuery.data || draftRef.current) return;
@@ -83,6 +84,7 @@ export function SettingsPage() {
     setBaseline(loaded);
     setViewedProvider(loaded.activeTranslationProvider);
   }, [settingsQuery.data]);
+
 
   const saving = Object.values(saveStates).some((state) => state.status === 'saving');
   const dirty = draft && baseline ? isCategoryDirty(activeCategory, draft, baseline) : false;
@@ -156,7 +158,11 @@ export function SettingsPage() {
       }
       if (!valid) {
         setProxyError(true);
-        if (target) closeDialogAndRestoreFocus();
+        if (target) {
+          setPendingCategory(null);
+          pendingTrigger.current = null;
+        }
+        window.setTimeout(() => proxyInput.current?.focus(), 0);
         return;
       }
       setProxyError(false);
@@ -244,6 +250,7 @@ export function SettingsPage() {
       {draft && baseline && activeCategory === 'network' && <NetworkSettingsPanel
         value={draft.proxyUrl}
         error={proxyError}
+        inputRef={proxyInput}
         onChange={(value) => { setProxyError(false); editCategory('network', (current) => ({ ...current, proxyUrl: value })); }}
         onSave={() => void saveCategory('network')}
         dirty={isCategoryDirty('network', draft, baseline)}

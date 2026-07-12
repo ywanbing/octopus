@@ -27,13 +27,25 @@ export function UnsavedSettingsDialog({ current, target, saving, onSaveAndSwitch
     return () => window.clearTimeout(timer);
   }, []);
 
+  useEffect(() => {
+    if (saving) return;
+    const cancelOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      onCancel();
+    };
+    window.addEventListener('keydown', cancelOnEscape, true);
+    return () => window.removeEventListener('keydown', cancelOnEscape, true);
+  }, [onCancel, saving]);
+
   return <Modal
     open
     focusTriggerAfterClose={false}
     title={t.unsavedCategoryTitle(labels[current])}
     closable={!saving}
     maskClosable={!saving}
-    keyboard={!saving}
+    keyboard={false}
     onCancel={saving ? undefined : onCancel}
     footer={null}
   >
