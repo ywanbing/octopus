@@ -19,7 +19,9 @@ beforeEach(() => {
   Object.defineProperty(navigator, 'language', { configurable: true, value: 'zh-CN' });
 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('ProjectAvatar', () => {
   it.each([
