@@ -7,7 +7,7 @@ import {
   saveNetworkSettings,
   saveTranslationSettings,
 } from '../../lib/commands';
-import type { Settings } from '../../models/settings';
+import type { Settings, TranslationProviderId } from '../../models/settings';
 import { GeneralSettingsPanel } from './GeneralSettingsPanel';
 import { MirrorSettingsPanel } from './MirrorSettingsPanel';
 import { NetworkSettingsPanel } from './NetworkSettingsPanel';
@@ -28,6 +28,7 @@ import {
   missingTranslationFields,
   TranslationSettingsPanel,
   type ProviderField,
+  translationProviderFieldId,
 } from './TranslationSettingsPanel';
 import { UnsavedSettingsDialog } from './UnsavedSettingsDialog';
 
@@ -71,6 +72,7 @@ export function SettingsPage() {
   const editRevisions = useRef<Record<PersistedSettingsCategory, number>>({ network: 0, mirrors: 0, translation: 0 });
   const [proxyError, setProxyError] = useState(false);
   const [providerErrors, setProviderErrors] = useState<Partial<Record<ProviderField, boolean>>>({});
+  const [viewedProvider, setViewedProvider] = useState<TranslationProviderId | null>(null);
 
   useEffect(() => {
     if (!settingsQuery.data || draftRef.current) return;
@@ -79,6 +81,7 @@ export function SettingsPage() {
     baselineRef.current = loaded;
     setDraft(loaded);
     setBaseline(loaded);
+    setViewedProvider(loaded.activeTranslationProvider);
   }, [settingsQuery.data]);
 
   const saving = Object.values(saveStates).some((state) => state.status === 'saving');
@@ -161,8 +164,15 @@ export function SettingsPage() {
     if (category === 'translation') {
       const missing = missingTranslationFields(submitted.activeTranslationProvider, submitted.translationProviders);
       if (missing.length) {
+        setViewedProvider(submitted.activeTranslationProvider);
         setProviderErrors(Object.fromEntries(missing.map((field) => [field, true])));
-        if (target) closeDialogAndRestoreFocus();
+        if (target) {
+          setPendingCategory(null);
+          pendingTrigger.current = null;
+        }
+        window.setTimeout(() => {
+          document.getElementById(translationProviderFieldId(submitted.activeTranslationProvider, missing[0]))?.focus();
+        }, 0);
         return;
       }
       setProviderErrors({});
@@ -252,8 +262,10 @@ export function SettingsPage() {
       />}
       {draft && baseline && activeCategory === 'translation' && <TranslationSettingsPanel
         activeProvider={draft.activeTranslationProvider}
+        viewedProvider={viewedProvider ?? draft.activeTranslationProvider}
         providers={draft.translationProviders}
         onActiveProviderChange={(activeTranslationProvider) => editCategory('translation', (current) => ({ ...current, activeTranslationProvider }))}
+        onViewedProviderChange={setViewedProvider}
         onProvidersChange={(translationProviders) => editCategory('translation', (current) => ({ ...current, translationProviders }))}
         errors={providerErrors}
         onErrorsChange={setProviderErrors}

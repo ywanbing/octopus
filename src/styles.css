@@ -1221,6 +1221,45 @@ select:focus-visible,
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
+.translation-provider-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+}
+
+.translation-provider-tabs__tab {
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-soft);
+  font: inherit;
+  font-size: 11px;
+}
+
+.translation-provider-tabs__tab + .translation-provider-tabs__tab {
+  border-inline-start: 1px solid var(--line-strong);
+}
+
+.translation-provider-tabs__tab:hover {
+  background: var(--surface-hover);
+}
+
+.translation-provider-tabs__tab[aria-selected="true"] {
+  background: var(--surface-selected);
+  color: var(--accent);
+  font-weight: 650;
+}
+
+.translation-provider-panel .settings-card {
+  width: 100%;
+}
+
 
 .settings-card,
 .settings-provider-choice {
@@ -1290,6 +1329,12 @@ select:focus-visible,
 
 .settings-check--danger {
   color: var(--danger);
+}
+
+.translation-provider-panel .settings-check--danger {
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
 }
 
 .settings-provider-choice {

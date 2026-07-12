@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
+import userEvent, { type UserEvent } from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n/I18nProvider';
@@ -64,11 +64,22 @@ async function categoryButton(name: 'General' | 'Network' | 'Download sources' |
 }
 
 async function openCategory(
-  user: ReturnType<typeof userEvent.setup>,
+  user: UserEvent,
   name: 'General' | 'Network' | 'Download sources' | 'Translation',
 ) {
   await user.click(await categoryButton(name));
   return screen.findByRole('heading', { name });
+}
+
+async function viewTranslationProvider(
+  user: UserEvent,
+  name: 'LibreTranslate' | 'Baidu' | 'Google' | 'Microsoft',
+  credentialStatus: 'configured' | 'missing',
+) {
+  const tabs = screen.queryByRole('tablist', { name: /translation providers/i });
+  if (tabs) {
+    await user.click(within(tabs).getByRole('tab', { name: `${name}, credential ${credentialStatus}` }));
+  }
 }
 
 beforeEach(() => {
@@ -247,7 +258,7 @@ describe('SettingsPage categorized settings', () => {
     await waitFor(() => expect(save).toBeEnabled());
   });
 
-  it('keeps saved and error results isolated to the category that produced them', async () => {
+  it('keeps saved and structured translation error results isolated to the category that produced them', async () => {
     getSettings.mockResolvedValue(loadedSettings);
     saveNetworkSettings.mockResolvedValue({ ...loadedSettings, proxyUrl: 'https://saved.example' });
     saveTranslationSettings.mockRejectedValue({ code: 'provider_failed', message: 'Provider rejected settings' });
@@ -263,6 +274,7 @@ describe('SettingsPage categorized settings', () => {
 
     await openCategory(user, 'Translation');
     expect(screen.queryByText('Settings saved')).not.toBeInTheDocument();
+    await viewTranslationProvider(user, 'LibreTranslate', 'missing');
     await user.type(screen.getByRole('textbox', { name: /LibreTranslate endpoint/i }), '/edited');
     await user.click(screen.getByRole('button', { name: /save translation settings/i }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Provider rejected settings');
@@ -549,29 +561,103 @@ describe('SettingsPage categorized settings', () => {
     expect(screen.getByText(/mirrors? always (?:connect|download) directly/i)).toBeInTheDocument();
   });
 
-  it('renders all supported translation providers with only their applicable fields', async () => {
+  it('links credential-labelled provider tabs to the only visible provider editor', async () => {
     getSettings.mockResolvedValue(loadedSettings);
     renderSettings();
     const user = userEvent.setup();
 
     await openCategory(user, 'Translation');
-    const activeProvider = screen.getByRole('group', { name: /active translation provider/i });
-    expect(within(activeProvider).getAllByRole('radio').map((provider) => provider.getAttribute('value'))).toEqual([
-      'libretranslate',
-      'baidu',
-      'google',
-      'microsoft',
+    const tabs = screen.getByRole('tablist', { name: 'Translation providers' });
+    expect(within(tabs).getAllByRole('tab').map((tab) => tab.getAttribute('aria-label'))).toEqual([
+      'LibreTranslate, credential missing',
+      'Baidu, credential configured',
+      'Google, credential missing',
+      'Microsoft, credential missing',
     ]);
-    expect(within(activeProvider).getByRole('radio', { name: 'Baidu' })).toBeChecked();
-    expect(screen.getByRole('textbox', { name: /LibreTranslate endpoint/i })).toHaveValue('https://libretranslate.com');
-    expect(screen.getByLabelText(/LibreTranslate API key/i)).toHaveAttribute('type', 'password');
-    expect(screen.getByRole('textbox', { name: /Baidu app ID/i })).toHaveValue('baidu-app');
-    expect(screen.getByLabelText(/^Baidu secret$/i)).toHaveAttribute('type', 'password');
-    expect(screen.getByRole('textbox', { name: /Google project ID/i })).toHaveValue('google-project');
-    expect(screen.getByLabelText(/Google API key/i)).toHaveAttribute('type', 'password');
-    expect(screen.getByRole('textbox', { name: /Microsoft region/i })).toHaveValue('eastasia');
-    expect(screen.getByLabelText(/Microsoft subscription key/i)).toHaveAttribute('type', 'password');
-    expect(screen.queryByRole('textbox', { name: /Baidu endpoint|Google endpoint|Microsoft endpoint/i })).not.toBeInTheDocument();
+
+    const baiduTab = within(tabs).getByRole('tab', { name: 'Baidu, credential configured' });
+    const baiduPanel = screen.getByRole('tabpanel', { name: 'Baidu, credential configured' });
+    expect(baiduTab).toHaveAttribute('aria-selected', 'true');
+    expect(baiduTab).toHaveAttribute('aria-controls', baiduPanel.id);
+    expect(baiduPanel).toHaveAttribute('aria-labelledby', baiduTab.id);
+    expect(within(baiduPanel).getByRole('textbox', { name: /Baidu app ID/i })).toHaveValue('baidu-app');
+    expect(within(baiduPanel).getByLabelText(/^Baidu secret$/i)).toHaveAttribute('type', 'password');
+    expect(screen.queryByRole('textbox', { name: /LibreTranslate endpoint|Google project ID|Microsoft region/i })).not.toBeInTheDocument();
+  });
+
+  it('keeps every provider tab aria-controls resolved to the currently rendered panel across tab changes', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    const tabs = screen.getByRole('tablist', { name: 'Translation providers' });
+    const assertEveryTabControlsCurrentPanel = () => {
+      const panel = screen.getByRole('tabpanel');
+      for (const tab of within(tabs).getAllByRole('tab')) {
+        expect.soft(tab).toHaveAttribute('aria-controls', panel.id);
+        expect.soft(document.getElementById(tab.getAttribute('aria-controls')!)).toBe(panel);
+      }
+    };
+
+    assertEveryTabControlsCurrentPanel();
+    await user.click(within(tabs).getByRole('tab', { name: 'Google, credential missing' }));
+    assertEveryTabControlsCurrentPanel();
+  });
+
+  it('focuses the first missing active-provider field after translation save-and-switch validation fails', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    const appId = screen.getByRole('textbox', { name: /Baidu app ID/i });
+    await user.clear(appId);
+    await viewTranslationProvider(user, 'Google', 'missing');
+    const target = await categoryButton('Network');
+    await user.click(target);
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /save and switch/i }));
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Translation' })).toBeInTheDocument();
+    expect(screen.getByRole('tabpanel', { name: 'Baidu, credential configured' })).toBeInTheDocument();
+    const invalidAppId = screen.getByRole('textbox', { name: /Baidu app ID/i });
+    expect(invalidAppId).toHaveAttribute('aria-invalid', 'true');
+    await waitFor(() => expect(invalidAppId).toHaveFocus());
+    expect(target).not.toHaveFocus();
+    expect(saveTranslationSettings).not.toHaveBeenCalled();
+  });
+
+  it('views provider details without changing the default translation provider', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    const tabs = screen.getByRole('tablist', { name: 'Translation providers' });
+    await user.click(within(tabs).getByRole('tab', { name: 'Google, credential missing' }));
+
+    expect(screen.getByRole('tabpanel', { name: 'Google, credential missing' })).toBeInTheDocument();
+    const defaults = screen.getByRole('group', { name: 'Default translation provider' });
+    expect(within(defaults).getByRole('radio', { name: 'Baidu' })).toBeChecked();
+    expect(within(defaults).getByRole('radio', { name: 'Google' })).not.toBeChecked();
+  });
+
+  it('changes the default provider without changing the viewed provider', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    const tabs = screen.getByRole('tablist', { name: 'Translation providers' });
+    const googleTab = within(tabs).getByRole('tab', { name: 'Google, credential missing' });
+    await user.click(googleTab);
+    await user.click(screen.getByRole('radio', { name: 'Microsoft' }));
+
+    expect(screen.getByRole('radio', { name: 'Microsoft' })).toBeChecked();
+    expect(googleTab).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tabpanel', { name: 'Google, credential missing' })).toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: /Microsoft region/i })).not.toBeInTheDocument();
   });
 
   it('preserves a configured credential when its replacement field stays blank', async () => {
@@ -581,6 +667,7 @@ describe('SettingsPage categorized settings', () => {
     const user = userEvent.setup();
 
     await openCategory(user, 'Translation');
+    await viewTranslationProvider(user, 'Baidu', 'configured');
     await user.click(screen.getByRole('button', { name: /save translation settings/i }));
 
     await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
@@ -602,6 +689,7 @@ describe('SettingsPage categorized settings', () => {
     const user = userEvent.setup();
 
     await openCategory(user, 'Translation');
+    await viewTranslationProvider(user, 'Baidu', 'configured');
     await user.click(screen.getByRole('checkbox', { name: /clear saved baidu credential/i }));
     await user.click(screen.getByRole('button', { name: /save translation settings/i }));
 
@@ -620,6 +708,7 @@ describe('SettingsPage categorized settings', () => {
     const user = userEvent.setup();
 
     await openCategory(user, 'Translation');
+    await viewTranslationProvider(user, 'Baidu', 'configured');
     const clear = screen.getByRole('checkbox', { name: /clear saved baidu credential/i });
     await user.click(clear);
     await user.click(screen.getByRole('button', { name: /save translation settings/i }));
@@ -648,6 +737,7 @@ describe('SettingsPage categorized settings', () => {
     const user = userEvent.setup();
 
     await openCategory(user, 'Translation');
+    await viewTranslationProvider(user, 'Baidu', 'configured');
     const credential = screen.getByLabelText(/^Baidu secret$/i);
     const clear = screen.getByRole('checkbox', { name: /clear saved baidu credential/i });
     if (first === 'clear') {
@@ -672,31 +762,39 @@ describe('SettingsPage categorized settings', () => {
     saveTranslationSettings.mockResolvedValue(canonical);
     const { client } = renderSettings();
     client.setQueryData(['releases', 'project-a'], ['stale']);
+    client.setQueryData(['projects'], ['untouched']);
     const user = userEvent.setup();
 
     await openCategory(user, 'Translation');
+    await viewTranslationProvider(user, 'Microsoft', 'missing');
     await user.click(screen.getByRole('radio', { name: 'Microsoft' }));
     await user.type(screen.getByLabelText(/Microsoft subscription key/i), ' new-ms-key ');
     await user.click(screen.getByRole('button', { name: /save translation settings/i }));
 
     await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
     const request = saveTranslationSettings.mock.calls[0][0];
-    expect(request.activeTranslationProvider).toBe('microsoft');
-    expect(request.translationProviders.find((provider) => provider.providerId === 'microsoft')).toMatchObject({
-      region: 'eastasia',
-      credential: 'new-ms-key',
-      clearCredential: false,
+    expect(request).toEqual({
+      activeTranslationProvider: 'microsoft',
+      translationProviders: [
+        { providerId: 'libretranslate', endpoint: 'https://libretranslate.com', appId: null, projectId: null, region: null, credential: null, clearCredential: false },
+        { providerId: 'baidu', endpoint: null, appId: 'baidu-app', projectId: null, region: null, credential: null, clearCredential: false },
+        { providerId: 'google', endpoint: null, appId: null, projectId: 'google-project', region: null, credential: null, clearCredential: false },
+        { providerId: 'microsoft', endpoint: null, appId: null, projectId: null, region: 'eastasia', credential: 'new-ms-key', clearCredential: false },
+      ],
     });
     expect(saveNetworkSettings).not.toHaveBeenCalled();
     expect(saveMirrorSettings).not.toHaveBeenCalled();
     expect(client.getQueryData(['settings'])).toEqual(canonical);
     expect(client.getQueryState(['releases', 'project-a'])?.isInvalidated).toBe(true);
+    expect(client.getQueryState(['projects'])?.isInvalidated).toBe(false);
   });
 
   it.each([
     {
       name: 'LibreTranslate endpoint',
       providerId: 'libretranslate' as const,
+      providerName: 'LibreTranslate' as const,
+      credentialStatus: 'missing' as const,
       fieldName: /LibreTranslate endpoint/i,
       prepare: (settings: Settings) => ({
         ...settings,
@@ -707,6 +805,8 @@ describe('SettingsPage categorized settings', () => {
     {
       name: 'Baidu app ID',
       providerId: 'baidu' as const,
+      providerName: 'Baidu' as const,
+      credentialStatus: 'missing' as const,
       fieldName: /Baidu app ID/i,
       prepare: (settings: Settings) => ({
         ...settings,
@@ -717,6 +817,8 @@ describe('SettingsPage categorized settings', () => {
     {
       name: 'Baidu secret',
       providerId: 'baidu' as const,
+      providerName: 'Baidu' as const,
+      credentialStatus: 'missing' as const,
       fieldName: /^Baidu secret$/i,
       prepare: (settings: Settings) => ({
         ...settings,
@@ -727,6 +829,8 @@ describe('SettingsPage categorized settings', () => {
     {
       name: 'Google project ID',
       providerId: 'google' as const,
+      providerName: 'Google' as const,
+      credentialStatus: 'configured' as const,
       fieldName: /Google project ID/i,
       prepare: (settings: Settings) => ({
         ...settings,
@@ -737,6 +841,8 @@ describe('SettingsPage categorized settings', () => {
     {
       name: 'Google API key',
       providerId: 'google' as const,
+      providerName: 'Google' as const,
+      credentialStatus: 'missing' as const,
       fieldName: /Google API key/i,
       prepare: (settings: Settings) => ({
         ...settings,
@@ -747,6 +853,8 @@ describe('SettingsPage categorized settings', () => {
     {
       name: 'Microsoft subscription key',
       providerId: 'microsoft' as const,
+      providerName: 'Microsoft' as const,
+      credentialStatus: 'missing' as const,
       fieldName: /Microsoft subscription key/i,
       prepare: (settings: Settings) => ({
         ...settings,
@@ -754,19 +862,26 @@ describe('SettingsPage categorized settings', () => {
           provider.providerId === 'microsoft' ? { ...provider, credentialStatus: 'missing' as const } : provider),
       }),
     },
-  ])('associates missing $name configuration with the exact field and blocks saving', async ({ providerId, fieldName, prepare }) => {
+  ])('associates missing provider $name configuration with the exact field, focuses it, and blocks saving', async ({
+    providerId,
+    providerName,
+    credentialStatus,
+    fieldName,
+    prepare,
+  }) => {
     getSettings.mockResolvedValue(prepare(loadedSettings));
     renderSettings();
     const user = userEvent.setup();
 
     await openCategory(user, 'Translation');
-    await user.click(screen.getByRole('radio', {
-      name: providerId === 'libretranslate' ? 'LibreTranslate' : providerId[0].toUpperCase() + providerId.slice(1),
-    }));
+    const usesProviderTabs = Boolean(screen.queryByRole('tablist', { name: /translation providers/i }));
+    await user.click(screen.getByRole('radio', { name: providerName }));
+    await viewTranslationProvider(user, providerName, credentialStatus);
     await user.click(screen.getByRole('button', { name: /save translation settings/i }));
 
     const field = screen.getByLabelText(fieldName);
     expect(field).toHaveAttribute('aria-invalid', 'true');
+    if (usesProviderTabs) await waitFor(() => expect(field).toHaveFocus());
     expect(document.getElementById(field.getAttribute('aria-describedby')!)).toHaveTextContent(/required/i);
     expect(saveTranslationSettings).not.toHaveBeenCalled();
   });
@@ -805,6 +920,7 @@ describe('SettingsPage categorized settings', () => {
     const user = userEvent.setup();
 
     await openCategory(user, 'Translation');
+    await viewTranslationProvider(user, 'Baidu', 'configured');
     const appId = screen.getByLabelText(/Baidu app ID/i);
     await user.clear(appId);
     await user.click(await categoryButton('Network'));
@@ -820,6 +936,7 @@ describe('SettingsPage categorized settings', () => {
     expect(await screen.findByRole('heading', { name: 'Network' })).toBeInTheDocument();
 
     await openCategory(user, 'Translation');
+    await viewTranslationProvider(user, 'Baidu', 'configured');
     const restoredAppId = screen.getByLabelText(/Baidu app ID/i);
     expect(restoredAppId).toHaveValue('baidu-app');
     expect(saveTranslationSettings).not.toHaveBeenCalled();
