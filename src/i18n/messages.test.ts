@@ -17,6 +17,56 @@ describe('localization messages', () => {
     expect(Object.keys(messages.en.syncStatus).sort()).toEqual(Object.keys(messages['zh-CN'].syncStatus).sort());
   });
 
+  it('provides the approved bilingual category labels and actions', () => {
+    expect(messages['zh-CN']).toMatchObject({
+      settingsCategories: '设置分类',
+      generalSettings: '常规',
+      generalSettingsDescription: '应用语言与基础偏好',
+      networkSettingsDescription: '配置 Octopus 的外部连接方式',
+      downloadSources: '下载源',
+      downloadSourcesDescription: '按顺序管理下载镜像',
+      translationSettingsDescription: '选择默认服务，并分别维护各服务凭据',
+      translationProviders: '翻译服务商',
+      defaultTranslationProvider: '默认翻译服务',
+      saveNetworkSettings: '保存网络设置',
+      saveDownloadSources: '保存下载源设置',
+      saveTranslationSettings: '保存翻译设置',
+      saveAndSwitch: '保存并切换',
+      discardChanges: '放弃修改',
+    });
+    expect(messages.en).toMatchObject({
+      settingsCategories: 'Settings categories',
+      generalSettings: 'General',
+      generalSettingsDescription: 'Language and basic preferences',
+      networkSettingsDescription: 'Configure how Octopus connects externally',
+      downloadSources: 'Download sources',
+      downloadSourcesDescription: 'Manage download mirrors in order',
+      translationSettingsDescription: 'Choose a default service and manage each provider',
+      translationProviders: 'Translation providers',
+      defaultTranslationProvider: 'Default translation provider',
+      saveNetworkSettings: 'Save network settings',
+      saveDownloadSources: 'Save download sources',
+      saveTranslationSettings: 'Save translation settings',
+      saveAndSwitch: 'Save and switch',
+      discardChanges: 'Discard changes',
+    });
+  });
+
+  it('renders the approved bilingual unsaved-category dialog and accessibility copy', () => {
+    expect(messages['zh-CN'].unsavedCategoryTitle('网络')).toBe('保存网络设置？');
+    expect(messages.en.unsavedCategoryTitle('Network')).toBe('Save Network settings?');
+    expect(messages['zh-CN'].unsavedCategoryDescription('网络', '下载源')).toBe(
+      '网络存在未保存的修改。切换到下载源前，请保存或放弃这些修改。',
+    );
+    expect(messages.en.unsavedCategoryDescription('Network', 'Download sources')).toBe(
+      'Network has unsaved changes. Save or discard them before switching to Download sources.',
+    );
+    expect(messages['zh-CN'].editMirror(2, '主镜像')).toBe('编辑镜像 2：主镜像');
+    expect(messages.en.editMirror(2, 'Primary')).toBe('Edit mirror 2: Primary');
+    expect(messages['zh-CN'].unsavedCategoryStatus('翻译')).toBe('翻译有未保存的修改');
+    expect(messages.en.unsavedCategoryStatus('Translation')).toBe('Translation has unsaved changes');
+  });
+
   it('provides the fixed chrome and interpolated messages required by later UI tasks', () => {
     expect(messages['zh-CN']).toMatchObject({
       settings: '设置',
