@@ -367,6 +367,105 @@ describe('SettingsPage categorized settings', () => {
     expect(client.getQueryState(['projects'])?.isInvalidated).toBe(false);
   });
 
+  it('shows collapsed mirror summaries with accessible disclosure relationships and only one editor open', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Download sources');
+    expect(screen.getByText('https://mirror.example/{url}')).toBeInTheDocument();
+    expect(screen.getByText('https://backup.example/{url}')).toBeInTheDocument();
+    expect(screen.getByText('Enabled')).toBeInTheDocument();
+    expect(screen.getByText('Disabled')).toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: /mirror 1 name/i })).not.toBeInTheDocument();
+
+    const primaryOpener = screen.getByRole('button', { name: 'Edit mirror 1: Primary' });
+    const backupOpener = screen.getByRole('button', { name: 'Edit mirror 2: Backup' });
+    expect(primaryOpener).toHaveAttribute('aria-expanded', 'false');
+    expect(backupOpener).toHaveAttribute('aria-expanded', 'false');
+    const primaryControls = primaryOpener.getAttribute('aria-controls');
+    const backupControls = backupOpener.getAttribute('aria-controls');
+    expect(primaryControls).toBeTruthy();
+    expect(backupControls).toBeTruthy();
+    expect(primaryControls).not.toBe(backupControls);
+
+    await user.click(primaryOpener);
+    expect(primaryOpener).toHaveAttribute('aria-expanded', 'true');
+    expect(document.getElementById(primaryControls!)).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: /mirror 1 name/i })).toHaveValue('Primary');
+
+    await user.click(backupOpener);
+    expect(primaryOpener).toHaveAttribute('aria-expanded', 'false');
+    expect(backupOpener).toHaveAttribute('aria-expanded', 'true');
+    expect(document.getElementById(primaryControls!)).not.toBeInTheDocument();
+    expect(document.getElementById(backupControls!)).toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: /mirror 1 name/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: /mirror 2 name/i })).toHaveValue('Backup');
+
+    await user.click(backupOpener);
+    expect(backupOpener).toHaveAttribute('aria-expanded', 'false');
+    expect(backupOpener).toHaveFocus();
+    expect(document.getElementById(backupControls!)).not.toBeInTheDocument();
+  });
+
+  it('keeps the exact mirror opener name while describing its URL and enabled status', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Download sources');
+    const primaryOpener = screen.getByRole('button', { name: 'Edit mirror 1: Primary' });
+    const backupOpener = screen.getByRole('button', { name: 'Edit mirror 2: Backup' });
+
+    expect(primaryOpener).toHaveAccessibleName('Edit mirror 1: Primary');
+    expect(primaryOpener).toHaveAccessibleDescription(/https:\/\/mirror\.example\/\{url\}.*enabled/i);
+    expect(backupOpener).toHaveAccessibleName('Edit mirror 2: Backup');
+    expect(backupOpener).toHaveAccessibleDescription(/https:\/\/backup\.example\/\{url\}.*disabled/i);
+  });
+
+  it('focuses Add mirror after deleting the final mirror', async () => {
+    getSettings.mockResolvedValue({ ...loadedSettings, mirrors: [loadedSettings.mirrors[0]] });
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Download sources');
+    await user.click(screen.getByRole('button', { name: 'Edit mirror 1: Primary' }));
+    await user.click(screen.getByRole('button', { name: /remove mirror 1/i }));
+
+    expect(screen.queryByRole('button', { name: /edit mirror 1:/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /add mirror/i })).toHaveFocus();
+  });
+
+  it('keeps an expanded mirror identity stable while move and delete renumber its continuous order', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    saveMirrorSettings.mockResolvedValue({
+      ...loadedSettings,
+      mirrors: [{ ...loadedSettings.mirrors[1], sortOrder: 0 }],
+    });
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Download sources');
+    const backupOpener = screen.getByRole('button', { name: 'Edit mirror 2: Backup' });
+    const stableControls = backupOpener.getAttribute('aria-controls');
+    expect(stableControls).toBeTruthy();
+    await user.click(backupOpener);
+    await user.click(screen.getByRole('button', { name: /move mirror 2 up/i }));
+
+    const movedBackupOpener = screen.getByRole('button', { name: 'Edit mirror 1: Backup' });
+    expect(movedBackupOpener).toHaveAttribute('aria-expanded', 'true');
+    expect(movedBackupOpener).toHaveAttribute('aria-controls', stableControls);
+    expect(screen.getByRole('textbox', { name: /mirror 1 name/i })).toHaveValue('Backup');
+
+    await user.click(screen.getByRole('button', { name: /remove mirror 2/i }));
+    expect(screen.getByRole('button', { name: 'Edit mirror 1: Backup' })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.queryByRole('button', { name: /edit mirror 2:/i })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /save download sources/i }));
+
+    await waitFor(() => expect(saveMirrorSettings).toHaveBeenCalledOnce());
+    expect(saveMirrorSettings.mock.calls[0][0].mirrors.map((mirror) => mirror.id)).toEqual(['mirror-2']);
+  });
+
   it('adds, reorders, and removes mirrors and saves only their ordered payload', async () => {
     getSettings.mockResolvedValue(loadedSettings);
     const canonical = {
@@ -382,10 +481,10 @@ describe('SettingsPage categorized settings', () => {
     const user = userEvent.setup();
 
     await openCategory(user, 'Download sources');
+    await user.click(screen.getByRole('button', { name: 'Edit mirror 2: Backup' }));
     await user.click(screen.getByRole('button', { name: /move mirror 2 up/i }));
-    const backup = within(screen.getByRole('group', { name: 'Backup' }));
-    expect(backup.getByRole('textbox', { name: /mirror 1 name/i })).toHaveValue('Backup');
-    await user.click(backup.getByRole('button', { name: /remove mirror 1/i }));
+    expect(screen.getByRole('textbox', { name: /mirror 1 name/i })).toHaveValue('Backup');
+    await user.click(screen.getByRole('button', { name: /remove mirror 1/i }));
     await user.click(screen.getByRole('button', { name: /add mirror/i }));
     await user.type(screen.getByRole('textbox', { name: /mirror 2 name/i }), ' New mirror ');
     await user.type(screen.getByRole('textbox', { name: /mirror 2 url template/i }), ' https://new.example/{url} ');
@@ -403,7 +502,7 @@ describe('SettingsPage categorized settings', () => {
     expect(client.getQueryData(['settings'])).toEqual(canonical);
     expect(client.getQueryState(['releases', 'project-a'])?.isInvalidated).toBe(false);
   });
-  it('adds and persists the first mirror when the canonical list is empty', async () => {
+  it('adds, opens, and focuses the first mirror before saving only its exact mirror payload', async () => {
     const emptySettings = { ...loadedSettings, mirrors: [] };
     const canonical = {
       ...emptySettings,
@@ -413,12 +512,17 @@ describe('SettingsPage categorized settings', () => {
     };
     getSettings.mockResolvedValue(emptySettings);
     saveMirrorSettings.mockResolvedValue(canonical);
-    renderSettings();
+    const { client } = renderSettings();
+    client.setQueryData(['releases', 'project-a'], ['fresh']);
+    client.setQueryData(['projects'], ['unchanged']);
     const user = userEvent.setup();
 
     await openCategory(user, 'Download sources');
     await user.click(screen.getByRole('button', { name: /add mirror/i }));
-    await user.type(screen.getByRole('textbox', { name: /mirror 1 name/i }), 'First mirror');
+    const name = screen.getByRole('textbox', { name: /mirror 1 name/i });
+    expect(name).toHaveFocus();
+    expect(screen.getByRole('button', { name: /edit mirror 1:/i })).toHaveAttribute('aria-expanded', 'true');
+    await user.type(name, 'First mirror');
     await user.type(screen.getByRole('textbox', { name: /mirror 1 url template/i }), 'https://first.example/{url}');
     await user.click(screen.getByRole('button', { name: /save download sources/i }));
 
@@ -428,6 +532,11 @@ describe('SettingsPage categorized settings', () => {
         { id: null, name: 'First mirror', urlTemplate: 'https://first.example/{url}', enabled: true },
       ],
     });
+    expect(saveNetworkSettings).not.toHaveBeenCalled();
+    expect(saveTranslationSettings).not.toHaveBeenCalled();
+    expect(client.getQueryData(['settings'])).toEqual(canonical);
+    expect(client.getQueryState(['releases', 'project-a'])?.isInvalidated).toBe(false);
+    expect(client.getQueryState(['projects'])?.isInvalidated).toBe(false);
   });
 
 

@@ -69,7 +69,6 @@ export function SettingsPage() {
   const pendingTrigger = useRef<HTMLButtonElement | null>(null);
   const [saveStates, setSaveStates] = useState(initialSaveStates);
   const editRevisions = useRef<Record<PersistedSettingsCategory, number>>({ network: 0, mirrors: 0, translation: 0 });
-  const newMirrorKey = useRef(0);
   const [proxyError, setProxyError] = useState(false);
   const [providerErrors, setProviderErrors] = useState<Partial<Record<ProviderField, boolean>>>({});
 
@@ -245,13 +244,6 @@ export function SettingsPage() {
       {draft && baseline && activeCategory === 'mirrors' && <MirrorSettingsPanel
         value={draft.mirrors}
         onChange={(mirrors) => editCategory('mirrors', (current) => ({ ...current, mirrors }))}
-        onAdd={() => editCategory('mirrors', (current) => ({
-          ...current,
-          mirrors: [...current.mirrors, {
-            id: '', name: '', urlTemplate: '', enabled: true, sortOrder: current.mirrors.length,
-            clientKey: `new:${newMirrorKey.current++}`,
-          }],
-        }))}
         onSave={() => void saveCategory('mirrors')}
         dirty={isCategoryDirty('mirrors', draft, baseline)}
         saving={saveStates.mirrors.status === 'saving'}
