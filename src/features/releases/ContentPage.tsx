@@ -23,7 +23,7 @@ function releaseFingerprint(release: ReleaseView | null): string {
 }
 
 export function ContentPage({ project, releases, selectedReleaseId, onSelectRelease, onRetry }: Props) {
-  const { t, formatDate, formatNumber } = useI18n();
+  const { t, formatDate, formatDateTime, formatNumber } = useI18n();
   const selectedRelease = releases.find((release) => release.id === selectedReleaseId) ?? null;
   const queryClient = useQueryClient();
   const [showTranslation, setShowTranslation] = useState(false);
@@ -81,7 +81,7 @@ export function ContentPage({ project, releases, selectedReleaseId, onSelectRele
       <span className="project-toolbar__status">
         <span className="project-toolbar__status">{t.syncStatus[project.syncStatus]}</span>
         <span aria-hidden="true"> · </span>
-        <span>{t.lastSynced(project.lastSuccessAt ? formatDate(project.lastSuccessAt) : t.neverSynced)}</span>
+        <span>{t.lastSynced(project.lastSuccessAt ? formatDateTime(project.lastSuccessAt) : t.neverSynced)}</span>
       </span>
       <button type="button" onClick={onRetry}>{t.syncNow}</button>
     </header>

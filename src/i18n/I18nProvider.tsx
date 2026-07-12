@@ -12,6 +12,7 @@ type I18nValue = {
   setMode(mode: LocaleMode): void;
   t: MessageDictionary;
   formatDate(value: string | Date): string;
+  formatDateTime(value: string | Date): string;
   formatNumber(value: number): string;
 };
 
@@ -42,6 +43,13 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     setMode,
     t: messages[locale],
     formatDate: (input) => new Intl.DateTimeFormat(locale).format(new Date(input)),
+    formatDateTime: (input) => new Intl.DateTimeFormat(locale, {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(input)),
     formatNumber: (input) => new Intl.NumberFormat(locale).format(input),
   }), [locale, mode, setMode]);
 

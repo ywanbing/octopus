@@ -303,7 +303,9 @@ describe('ContentPage release workspace', () => {
   it('shows the localized last successful sync time in the project toolbar', () => {
     renderContentPage();
     const toolbar = screen.getByRole('region', { name: '项目版本内容' }).querySelector('.project-toolbar');
-    const localizedTime = new Intl.DateTimeFormat('zh-CN').format(new Date(project.lastSuccessAt!));
+    const localizedTime = new Intl.DateTimeFormat('zh-CN', {
+      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+    }).format(new Date(project.lastSuccessAt!));
 
     expect(toolbar).toHaveTextContent(`最近同步：${localizedTime}`);
   });

@@ -5,12 +5,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, useI18n } from './I18nProvider';
 
 function Probe() {
-  const { locale, mode, setMode, t, formatDate, formatNumber } = useI18n();
+  const { locale, mode, setMode, t, formatDate, formatDateTime, formatNumber } = useI18n();
   return <>
     <span data-testid="locale">{locale}</span>
     <span data-testid="mode">{mode}</span>
     <span>{t.settings}</span>
     <span data-testid="date">{formatDate('2026-07-08T00:00:00Z')}</span>
+    <span data-testid="date-time">{formatDateTime('2026-07-08T13:04:59Z')}</span>
     <span data-testid="number">{formatNumber(1234.5)}</span>
     <button onClick={() => setMode('en')}>English</button>
     <button onClick={() => setMode('zh-CN')}>中文</button>
@@ -99,13 +100,22 @@ describe('I18nProvider', () => {
 
   it('formats dates and numbers with the active locale', async () => {
     render(<I18nProvider><Probe /></I18nProvider>);
+    const input = new Date('2026-07-08T13:04:59Z');
+    const zhDateTime = new Intl.DateTimeFormat('zh-CN', {
+      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+    }).format(input);
 
     expect(screen.getByTestId('date')).toHaveTextContent(new Intl.DateTimeFormat('zh-CN').format(new Date('2026-07-08T00:00:00Z')));
     expect(screen.getByTestId('number')).toHaveTextContent(new Intl.NumberFormat('zh-CN').format(1234.5));
+    expect(screen.getByTestId('date-time')).toHaveTextContent(zhDateTime);
 
     await userEvent.click(screen.getByRole('button', { name: 'English' }));
     expect(screen.getByTestId('date')).toHaveTextContent(new Intl.DateTimeFormat('en').format(new Date('2026-07-08T00:00:00Z')));
     expect(screen.getByTestId('number')).toHaveTextContent(new Intl.NumberFormat('en').format(1234.5));
+    const enDateTime = new Intl.DateTimeFormat('en', {
+      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+    }).format(input);
+    expect(screen.getByTestId('date-time')).toHaveTextContent(enDateTime);
   });
   it('changes locale without remounting descendants', async () => {
     render(<I18nProvider><StatefulProbe /></I18nProvider>);
