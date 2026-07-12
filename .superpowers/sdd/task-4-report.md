@@ -69,3 +69,21 @@
 - 完整设置测试：`npm test -- src/features/settings/SettingsPage.test.tsx src/features/settings/settingsDraft.test.ts`，结果 `2 passed`、`66 passed (66)`；覆盖取消、Escape、保存并切换、放弃更改及保存拒绝的焦点路径。
 - 构建：`npm run build` 通过；`tsc` 与 Vite 构建成功，仅保留既有的大 chunk 警告。
 - 提交信息：`修复：恢复保存失败后的分类焦点`。
+
+## 放弃无效草稿后的校验状态回归（RED）
+
+- 在 `SettingsPage.test.tsx` 增加 Network 与 Translation 两条组合路径回归：先创建无效且脏的草稿，通过“保存并切换”触发字段校验，再次切换并“放弃更改”，返回原分类检查 canonical 字段与校验状态。
+- Network 路径先确认无效 `ftp://` 草稿仍停留在 Network、显示代理 URL 校验；放弃后确认已切换到 Translation，返回 Network 时代理值恢复为 `http://proxy.example:8080`，且未调用 `saveNetworkSettings`。
+- Translation 路径先确认清空的 Baidu app ID 仍停留在 Translation、显示必填校验；放弃后确认已切换到 Network，返回 Translation 时 app ID 恢复为 `baidu-app`，且未调用 `saveTranslationSettings`。
+- 聚焦命令：`npm test -- src/features/settings/SettingsPage.test.tsx -t "clears stale"`。结果：`2 failed`、`31 skipped`；两条测试都只在恢复后的字段仍带 `aria-invalid="true"` 且旧错误文本仍存在处失败。
+- 文件级隔离命令：`npm test -- src/features/settings/SettingsPage.test.tsx`。结果：`33` 条测试中仅新增的 `2` 条失败，既有 `31` 条通过；四个 soft assertion 精确报告 Network 的 `proxy-url-error` 与 Translation 的 `translation-baidu-appId-error` 未被清除。
+- 本轮仅修改测试与本报告；未修改生产代码、未格式化、未运行项目级测试、未提交。
+
+## 放弃无效草稿后的校验状态修复（GREEN）
+
+- 根因：`discardAndSwitch` 只重置分类草稿与保存状态，没有同步清除该分类的本地字段校验状态，因此恢复 canonical 草稿后仍沿用旧的 `proxyError` 或 `providerErrors`。
+- 修复：放弃 Network 时仅清除 `proxyError`；放弃 Translation 时仅清除 `providerErrors`。其他分类的校验状态不受影响，草稿重置、分类切换、焦点恢复与保存状态重置顺序保持不变。
+- 聚焦回归：`npm test -- src/features/settings/SettingsPage.test.tsx -t "clears stale"`，结果 `2 passed`、`31 skipped`。
+- 完整设置测试：`npm test -- src/features/settings/SettingsPage.test.tsx src/features/settings/settingsDraft.test.ts`，结果 `2 passed`、`68 passed (68)`。
+- 构建：`npm run build` 通过；`tsc` 与 Vite 构建成功，仅保留既有的大 chunk 警告。
+- 提交信息：`修复：清除放弃分类的校验错误`。

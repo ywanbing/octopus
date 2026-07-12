@@ -661,4 +661,61 @@ describe('SettingsPage categorized settings', () => {
     expect(document.getElementById(field.getAttribute('aria-describedby')!)).toHaveTextContent(/required/i);
     expect(saveTranslationSettings).not.toHaveBeenCalled();
   });
+  it('clears stale network validation after discarding an invalid draft during a category switch', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Network');
+    const proxy = screen.getByRole('textbox', { name: /proxy url/i });
+    await user.clear(proxy);
+    await user.type(proxy, 'ftp://proxy.example:21');
+    await user.click(await categoryButton('Translation'));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /save and switch/i }));
+
+    expect(screen.getByRole('heading', { name: 'Network' })).toBeInTheDocument();
+    expect(proxy).toHaveValue('ftp://proxy.example:21');
+    expect(proxy).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByText(/proxy.*http.*https/i)).toBeInTheDocument();
+
+    await user.click(await categoryButton('Translation'));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /discard changes/i }));
+    expect(await screen.findByRole('heading', { name: 'Translation' })).toBeInTheDocument();
+
+    await openCategory(user, 'Network');
+    const restoredProxy = screen.getByRole('textbox', { name: /proxy url/i });
+    expect(restoredProxy).toHaveValue(loadedSettings.proxyUrl);
+    expect(saveNetworkSettings).not.toHaveBeenCalled();
+    expect.soft(restoredProxy).not.toHaveAttribute('aria-invalid');
+    expect.soft(screen.queryByText(/proxy.*http.*https/i)).not.toBeInTheDocument();
+  });
+
+  it('clears stale translation validation after discarding an invalid draft during a category switch', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    const appId = screen.getByLabelText(/Baidu app ID/i);
+    await user.clear(appId);
+    await user.click(await categoryButton('Network'));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /save and switch/i }));
+
+    expect(screen.getByRole('heading', { name: 'Translation' })).toBeInTheDocument();
+    expect(appId).toHaveValue('');
+    expect(appId).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByText('This field is required.')).toBeInTheDocument();
+
+    await user.click(await categoryButton('Network'));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /discard changes/i }));
+    expect(await screen.findByRole('heading', { name: 'Network' })).toBeInTheDocument();
+
+    await openCategory(user, 'Translation');
+    const restoredAppId = screen.getByLabelText(/Baidu app ID/i);
+    expect(restoredAppId).toHaveValue('baidu-app');
+    expect(saveTranslationSettings).not.toHaveBeenCalled();
+    expect.soft(restoredAppId).not.toHaveAttribute('aria-invalid');
+    expect.soft(screen.queryByText('This field is required.')).not.toBeInTheDocument();
+  });
+
 });

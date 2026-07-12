@@ -201,6 +201,8 @@ export function SettingsPage() {
     if (!pendingCategory || !draftRef.current || !baselineRef.current) return;
     const target = pendingCategory;
     const trigger = pendingTrigger.current;
+    if (activeCategory === 'network') setProxyError(false);
+    if (activeCategory === 'translation') setProviderErrors({});
     const next = resetCategoryDraft(activeCategory, draftRef.current, baselineRef.current);
     draftRef.current = next;
     setDraft(next);
