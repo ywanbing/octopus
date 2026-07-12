@@ -724,8 +724,13 @@ select:focus-visible,
   overflow-wrap: anywhere;
 }
 
-.release-document__header > span:first-child {
-  display: block;
+.release-document__eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.release-document__eyebrow > span {
   color: var(--muted);
   font-size: 10px;
   font-weight: 600;
@@ -787,13 +792,7 @@ select:focus-visible,
   line-height: 1.5;
 }
 
-.release-document__translation-controls {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 16px;
-}
-
-.release-document__translation-controls button {
+.release-document__translation-control {
   min-height: 44px;
   padding: 7px 13px;
   border: 1px solid var(--line-strong);
@@ -804,7 +803,7 @@ select:focus-visible,
   font-weight: 650;
 }
 
-.release-document__translation-controls button:disabled {
+.release-document__translation-control:disabled {
   cursor: wait;
   opacity: .6;
 }

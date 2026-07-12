@@ -179,7 +179,7 @@ describe('ContentPage release workspace', () => {
   });
 
   it('keeps approved interactive targets at 44px and wraps long source labels inside their asset row', () => {
-    expect.soft(declarationFor('.release-document__translation-controls button', 'min-height')).toBe('44px');
+    expect.soft(declarationFor('.release-document__translation-control', 'min-height')).toBe('44px');
     expect.soft(declarationFor('.release-asset__sources button', 'min-height')).toBe('44px');
     expect.soft(declarationFor('.settings-save', 'min-height')).toBe('44px');
     expect.soft(declarationFor('.copy-context-menu__item', 'min-height')).toBe('44px');
@@ -345,13 +345,23 @@ describe('ContentPage release workspace', () => {
     expect(screen.getByText('98,765,432 bytes · 12,345 downloads')).toBeInTheDocument();
   });
 
-  it('shows untranslated-release and unknown-asset fallback chrome', () => {
+  it('shows original content without a translation warning before the user requests translation', () => {
     useEnglishLocale();
     renderContentPage();
 
     expect(screen.getByText('Chinese translation not configured')).toBeInTheDocument();
-    expect(screen.getByText('Chinese translation is not configured. Showing the original release content.')).toBeInTheDocument();
-    expect(screen.getByText('Unknown size · Unknown download count')).toBeInTheDocument();
+    expect(screen.queryByText('Chinese translation is not configured. Configure a translation service in Settings.')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '修正原文', level: 3 })).toBeInTheDocument();
+  });
+
+  it('places the translation action immediately after the Release notes label', () => {
+    useEnglishLocale();
+    const { container } = renderContentPage();
+    const eyebrow = container.querySelector('.release-document__eyebrow');
+    const label = within(eyebrow as HTMLElement).getByText('Release notes');
+    const action = within(eyebrow as HTMLElement).getByRole('button', { name: 'Translate to Chinese' });
+
+    expect(label.nextElementSibling).toBe(action);
   });
 
   it('uses fixed fallbacks for empty release notes and assets', () => {
@@ -581,6 +591,28 @@ describe('ContentPage release workspace', () => {
     expect(within(reader).getByRole('heading', { name: '修正原文', level: 3 })).toBeInTheDocument();
     expect(within(reader).getByRole('button', { name: /translate to chinese/i })).toBeEnabled();
     expect(client.getQueryData<ReleaseView[]>(['releases', project.id])?.find((release) => release.id === returned.id)).toEqual(returned);
+  });
+
+  it('prompts once and keeps the original body when translation is not configured', async () => {
+    useEnglishLocale();
+    const unconfigured: ReleaseView = {
+      ...releases[0],
+      translation: {
+        language: 'zh-CN',
+        providerId: 'unconfigured',
+        status: 'blocked',
+        blockedReason: 'provider_unconfigured',
+        translatedBody: null,
+      },
+    };
+    translateRelease.mockResolvedValue(unconfigured);
+    renderContentPage();
+
+    await userEvent.setup().click(screen.getByRole('button', { name: /translate to chinese/i }));
+
+    expect(await screen.findByText('Chinese translation is not configured. Configure a translation service in Settings.')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '修正原文', level: 3 })).toBeInTheDocument();
+    expect(screen.queryByText(/translation.*failed.*try again/i)).not.toBeInTheDocument();
   });
 
   it('clears a translation error and renders the translated release when the action is retried', async () => {

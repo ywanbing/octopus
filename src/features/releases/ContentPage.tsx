@@ -1,5 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { save } from '@tauri-apps/plugin-dialog';
+import { message } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n/I18nProvider';
 import { downloadAsset, translateRelease } from '../../lib/commands';
@@ -24,6 +25,7 @@ function releaseFingerprint(release: ReleaseView | null): string {
 
 export function ContentPage({ project, releases, selectedReleaseId, onSelectRelease, onRetry }: Props) {
   const { t, formatDate, formatDateTime, formatNumber } = useI18n();
+  const [messageApi, messageContextHolder] = message.useMessage();
   const selectedRelease = releases.find((release) => release.id === selectedReleaseId) ?? null;
   const queryClient = useQueryClient();
   const [showTranslation, setShowTranslation] = useState(false);
@@ -40,12 +42,17 @@ export function ContentPage({ project, releases, selectedReleaseId, onSelectRele
     onSuccess: (translated) => {
       if (selectedReleaseIdRef.current === translated.id) {
         const translatedBody = translated.translation.status === 'ready' && translated.translation.translatedBody?.trim();
+        const isUnconfigured = translated.translation.status === 'blocked'
+          && translated.translation.blockedReason === 'provider_unconfigured';
         mutationResultFingerprintRef.current = releaseFingerprint(translated);
         setTranslatedRelease(translated);
-        setTranslationResultError(translatedBody ? null : {
-          code: translated.translation.blockedReason === 'source_changed' ? 'translation_source_changed' : 'translation_failed',
+        setTranslationResultError(translatedBody || isUnconfigured ? null : {
+          code: translated.translation.blockedReason === 'source_changed'
+            ? 'translation_source_changed'
+            : 'translation_failed',
         });
         setShowTranslation(Boolean(translatedBody));
+        if (isUnconfigured) messageApi.warning(t.translationUnavailable);
       }
       queryClient.setQueryData<ReleaseView[]>(['releases', translated.projectId], (current) =>
         current?.map((release) => release.id === translated.id ? translated : release));
@@ -73,6 +80,7 @@ export function ContentPage({ project, releases, selectedReleaseId, onSelectRele
   const timelineEmptyMessage = project.syncStatus === 'ready' ? t.noReleases : t.releasesAfterSync;
 
   return <section className="content-page" data-testid="content-page" aria-label={t.projectReleaseContent}>
+    {messageContextHolder}
     <header className="project-toolbar">
       <div className="project-toolbar__repository">
         <strong>{project.displayName}</strong>
@@ -167,7 +175,26 @@ function ReleaseArticle({
 
   return <div className="release-document">
     <header className="release-document__header">
-      <span>{t.releaseNotes}</span>
+      <div className="release-document__eyebrow">
+        <span>{t.releaseNotes}</span>
+        {translatedBody
+          ? <button
+              className="release-document__translation-control"
+              type="button"
+              disabled={isTranslating}
+              onClick={showTranslation ? onShowOriginal : onShowTranslation}
+            >
+              {showTranslation ? t.viewOriginal : t.viewTranslation}
+            </button>
+          : <button
+              className="release-document__translation-control"
+              type="button"
+              disabled={isTranslating}
+              onClick={onTranslate}
+            >
+              {isTranslating ? t.translatingToChinese : t.translateToChinese}
+            </button>}
+      </div>
       <h2>{release.title || release.tagName}</h2>
       <div className="release-document__meta">
         <span>{release.tagName}</span>
@@ -177,20 +204,10 @@ function ReleaseArticle({
       {release.sourceUrl ? <a href={release.sourceUrl} target="_blank" rel="noreferrer">{t.viewOriginalRelease}</a> : null}
     </header>
 
-    {!translatedBody && !translationError ? <div className="release-document__translation-warning" role="alert">{t.translationUnavailable}</div> : null}
     {translationError ? <div className="release-document__translation-warning" role="alert">
       {errorCode === 'source_changed' ? t.translationSourceChanged : t.translationFailedRecovery}
     </div> : null}
 
-    <div className="release-document__translation-controls">
-      {translatedBody
-        ? <button type="button" disabled={isTranslating} onClick={showTranslation ? onShowOriginal : onShowTranslation}>
-            {showTranslation ? t.viewOriginal : t.viewTranslation}
-          </button>
-        : <button type="button" disabled={isTranslating} onClick={onTranslate}>
-            {isTranslating ? t.translatingToChinese : t.translateToChinese}
-          </button>}
-    </div>
 
     <section className="release-section">
       <h3>{showTranslation && translatedBody ? t.translatedContent : t.originalContent}</h3>
