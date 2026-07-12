@@ -91,6 +91,8 @@ async fn settings_survive_closing_and_reopening_a_file_database_with_mirror_orde
 #[tokio::test]
 async fn network_save_changes_only_proxy_and_returns_complete_view() {
     let harness = Harness::new().await;
+    harness.store.seed(TranslationProviderId::Baidu, "network-baidu-secret");
+    harness.store.seed(TranslationProviderId::Microsoft, "network-microsoft-secret");
     let initial = record(
         Some("http://old-proxy.example:8080"),
         vec![mirror("m1", "Primary", "https://mirror.example/{url}", true, 0)],
@@ -110,39 +112,22 @@ async fn network_save_changes_only_proxy_and_returns_complete_view() {
     assert_eq!(saved.mirrors, initial.mirrors);
     assert_eq!(saved.active_translation_provider, initial.active_translation_provider);
     assert_eq!(saved.translation_providers, initial.translation_providers);
-    assert_eq!(view.proxy_url, saved.proxy_url);
-    assert_eq!(view.mirrors, saved.mirrors);
-    assert_eq!(view.active_translation_provider, saved.active_translation_provider);
-    assert_eq!(
-        view.translation_providers
-            .iter()
-            .map(|provider| (
-                provider.provider_id,
-                provider.endpoint.as_deref(),
-                provider.app_id.as_deref(),
-                provider.project_id.as_deref(),
-                provider.region.as_deref(),
-                provider.credential_status,
-            ))
-            .collect::<Vec<_>>(),
-        saved
-            .translation_providers
-            .iter()
-            .map(|provider| (
-                provider.provider_id,
-                provider.endpoint.as_deref(),
-                provider.app_id.as_deref(),
-                provider.project_id.as_deref(),
-                provider.region.as_deref(),
-                CredentialStatus::Missing,
-            ))
-            .collect::<Vec<_>>()
+    assert_canonical_view(
+        &view,
+        &saved,
+        [
+            (TranslationProviderId::LibreTranslate, CredentialStatus::Missing),
+            (TranslationProviderId::Baidu, CredentialStatus::Configured),
+            (TranslationProviderId::Google, CredentialStatus::Missing),
+            (TranslationProviderId::Microsoft, CredentialStatus::Configured),
+        ],
     );
 }
 
 #[tokio::test]
 async fn mirror_save_changes_only_mirrors_and_preserves_proxy_and_translation() {
     let harness = Harness::new().await;
+    harness.store.seed(TranslationProviderId::Google, "mirror-google-secret");
     let initial = record(
         Some("http://proxy.example:8080"),
         vec![],
@@ -172,11 +157,22 @@ async fn mirror_save_changes_only_mirrors_and_preserves_proxy_and_translation() 
         vec![("Zeta", 0), ("Alpha", 1)]
     );
     assert_eq!(saved.mirrors, view.mirrors);
+    assert_canonical_view(
+        &view,
+        &saved,
+        [
+            (TranslationProviderId::LibreTranslate, CredentialStatus::Missing),
+            (TranslationProviderId::Baidu, CredentialStatus::Missing),
+            (TranslationProviderId::Google, CredentialStatus::Configured),
+            (TranslationProviderId::Microsoft, CredentialStatus::Missing),
+        ],
+    );
 }
 
 #[tokio::test]
 async fn translation_save_changes_only_translation_and_preserves_network() {
     let harness = Harness::new().await;
+    harness.store.seed(TranslationProviderId::Google, "translation-google-secret");
     let initial = record(
         Some("http://proxy.example:8080"),
         vec![mirror("m1", "Primary", "https://mirror.example/{url}", true, 0)],
@@ -203,6 +199,16 @@ async fn translation_save_changes_only_translation_and_preserves_network() {
     assert_eq!(view.proxy_url, initial.proxy_url);
     assert_eq!(view.mirrors, initial.mirrors);
     assert_eq!(harness.store.value(TranslationProviderId::Baidu).as_deref(), Some("secret"));
+    assert_canonical_view(
+        &view,
+        &saved,
+        [
+            (TranslationProviderId::LibreTranslate, CredentialStatus::Missing),
+            (TranslationProviderId::Baidu, CredentialStatus::Configured),
+            (TranslationProviderId::Google, CredentialStatus::Configured),
+            (TranslationProviderId::Microsoft, CredentialStatus::Missing),
+        ],
+    );
 }
 
 #[tokio::test]
@@ -438,6 +444,59 @@ async fn failure_on_nth_credential_operation_compensates_prior_changes_and_keeps
     assert_eq!(harness.store.value(TranslationProviderId::Baidu).as_deref(), Some("old-baidu"));
     assert_eq!(harness.store.value(TranslationProviderId::Google).as_deref(), Some("old-google"));
     assert_eq!(harness.store.value(TranslationProviderId::Microsoft), None);
+    assert_record_matches(&harness.repo.get_settings().await.unwrap(), &before);
+    assert_eq!(harness.runtime_snapshot().await, before_runtime);
+}
+
+#[tokio::test]
+async fn translation_database_failure_compensates_credential_and_keeps_db_and_runtime_old() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("octopus.sqlite");
+    let repo = Repository::new_file(&path).await.unwrap();
+    let harness = Harness {
+        runtime: runtime(&repo).await,
+        repo,
+        store: Arc::new(MemoryCredentialStore::default()),
+        save_lock: Arc::new(AsyncMutex::new(())),
+    };
+    let initial = record(
+        Some("http://old-proxy.example:8080"),
+        vec![mirror("old", "Old", "https://old.example/{url}", true, 0)],
+        TranslationProviderId::LibreTranslate,
+    );
+    install_record(&harness, &initial).await;
+    harness.store.seed(TranslationProviderId::Baidu, "old-baidu");
+    let before = harness.repo.get_settings().await.unwrap();
+    let before_runtime = harness.runtime_snapshot().await;
+    let mut connection = SqliteConnection::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER fail_settings_save BEFORE UPDATE ON app_settings BEGIN SELECT RAISE(FAIL, 'injected settings save failure'); END",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    let mut providers = provider_inputs();
+    let baidu = provider_mut(&mut providers, TranslationProviderId::Baidu);
+    baidu.app_id = Some("new-baidu-app".into());
+    baidu.credential = Some("new-baidu".into());
+
+    let error = harness
+        .save_translation(SaveTranslationSettingsRequest {
+            active_translation_provider: TranslationProviderId::Baidu,
+            translation_providers: providers,
+        })
+        .await
+        .expect_err("the injected database failure must reject the translation save");
+
+    assert_eq!(error.code(), "settings_save_failed");
+    assert_eq!(
+        harness.store.operation_count(),
+        2,
+        "the credential mutation and its compensation must both run"
+    );
+    assert_eq!(harness.store.value(TranslationProviderId::Baidu).as_deref(), Some("old-baidu"));
     assert_record_matches(&harness.repo.get_settings().await.unwrap(), &before);
     assert_eq!(harness.runtime_snapshot().await, before_runtime);
 }
@@ -911,6 +970,46 @@ fn mirror_input(
     }
 }
 
+
+fn assert_canonical_view(
+    actual: &SettingsView,
+    expected: &SettingsRecord,
+    expected_statuses: [(TranslationProviderId, CredentialStatus); 4],
+) {
+    assert_eq!(actual.proxy_url, expected.proxy_url);
+    assert_eq!(actual.mirrors, expected.mirrors);
+    assert_eq!(actual.active_translation_provider, expected.active_translation_provider);
+    assert_eq!(
+        actual
+            .translation_providers
+            .iter()
+            .map(|provider| (
+                provider.provider_id,
+                provider.endpoint.as_deref(),
+                provider.app_id.as_deref(),
+                provider.project_id.as_deref(),
+                provider.region.as_deref(),
+                provider.credential_status,
+            ))
+            .collect::<Vec<_>>(),
+        expected
+            .translation_providers
+            .iter()
+            .zip(expected_statuses)
+            .map(|(provider, (provider_id, credential_status))| {
+                assert_eq!(provider.provider_id, provider_id);
+                (
+                    provider.provider_id,
+                    provider.endpoint.as_deref(),
+                    provider.app_id.as_deref(),
+                    provider.project_id.as_deref(),
+                    provider.region.as_deref(),
+                    credential_status,
+                )
+            })
+            .collect::<Vec<_>>()
+    );
+}
 
 fn assert_record_matches(actual: &SettingsRecord, expected: &SettingsRecord) {
     assert_eq!(actual.proxy_url, expected.proxy_url);

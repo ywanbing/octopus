@@ -42,3 +42,13 @@
 - **不必要克隆：** 分类合并直接在数据库返回的拥有所有权的 `SettingsRecord` 上修改；保留的克隆用于构造有效凭据映射、回滚快照、运行时拥有值与返回完整视图，没有新增整份记录克隆。
 - **兼容性：** 旧公开请求和 `save_settings` 保留原签名、锁、完整校验、凭据/数据库/运行时顺序及错误映射，并复用同一持久化 helper；仓库中的 `network_routing.rs` 仍覆盖旧入口。按任务约束未改动前端或 Tauri bridge。
 - **评审结论：** 独立评审未发现实现层面的 Critical/Important 缺陷。评审提出旧入口应继续有验收覆盖；现有 `src-tauri/tests/network_routing.rs` 中仍有三个 `save_settings` 调用，且本任务明确要求不新增或改写已交付测试，因此未改动测试合同。
+
+## Important 评审修复验证
+
+命令：
+
+`cargo test --manifest-path src-tauri/Cargo.toml --test settings_persistence -- --nocapture`
+
+结果：退出码 0；`settings_persistence` 集成测试共 16 个，通过 16 个，失败 0 个，跳过 0 个；耗时 0.04 秒。
+
+提交：`测试：补强设置持久化评审覆盖`（提交哈希见任务回传）。
