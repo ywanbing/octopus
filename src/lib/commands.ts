@@ -1,6 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { GroupView, ProjectView, ReleaseView, SourceKind } from '../models/release';
-import type { SaveSettingsRequest, Settings } from '../models/settings';
+import type {
+  SaveMirrorSettingsRequest,
+  SaveNetworkSettingsRequest,
+  SaveSettingsRequest,
+  SaveTranslationSettingsRequest,
+  Settings,
+} from '../models/settings';
 
 export function listGroups(): Promise<GroupView[]> { return invoke('list_groups'); }
 export function createGroup(name: string): Promise<GroupView> { return invoke('create_group', { name }); }
@@ -14,3 +20,6 @@ export function downloadAsset(assetId: string, sourceId: string, destination: st
 export function moveProject(projectId: string, groupId: string): Promise<ProjectView> { return invoke('move_project', { projectId, groupId }); }
 export function getSettings(): Promise<Settings> { return invoke('get_settings'); }
 export function saveSettings(request: SaveSettingsRequest): Promise<Settings> { return invoke('save_settings', { request }); }
+export function saveNetworkSettings(request: SaveNetworkSettingsRequest): Promise<Settings> { return invoke('save_network_settings', { request }); }
+export function saveMirrorSettings(request: SaveMirrorSettingsRequest): Promise<Settings> { return invoke('save_mirror_settings', { request }); }
+export function saveTranslationSettings(request: SaveTranslationSettingsRequest): Promise<Settings> { return invoke('save_translation_settings', { request }); }

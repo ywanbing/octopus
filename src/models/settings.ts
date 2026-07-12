@@ -43,6 +43,13 @@ export type SaveTranslationProviderSettings = {
   clearCredential: boolean;
 };
 
+export type SaveNetworkSettingsRequest = { proxyUrl: string | null };
+export type SaveMirrorSettingsRequest = { mirrors: SaveMirrorSettings[] };
+export type SaveTranslationSettingsRequest = {
+  activeTranslationProvider: TranslationProviderId;
+  translationProviders: SaveTranslationProviderSettings[];
+};
+
 export type SaveSettingsRequest = {
   proxyUrl: string | null;
   mirrors: SaveMirrorSettings[];
