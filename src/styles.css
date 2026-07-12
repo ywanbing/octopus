@@ -1440,6 +1440,10 @@ select:focus-visible,
 }
 
 @media (max-width: 1020px) {
+  body {
+    min-width: 0;
+  }
+
   .projects-view {
     grid-template-columns: 200px minmax(0, 1fr);
   }

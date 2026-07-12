@@ -28,3 +28,13 @@
 ## 待控制器原生检查
 
 按任务约定，本代理未代替控制器执行原生窗口视觉检查。控制器仍需在真实 Tauri 窗口确认小窗口无水平溢出、最后字段/操作区无遮挡，以及分类、保存、镜像操作按钮的实际边界框均不小于 44px。
+
+## 小窗口横向溢出修复与原生浏览器复验
+
+- 根因复现：`760 × 600` 时 `innerWidth = 760`，但 `document.documentElement.scrollWidth = 900`；设置页自身已按断点正确收缩，额外宽度来自全局 `body { min-width: 900px; }`。
+- 最小修复：仅在既有 `@media (max-width: 1020px)` 内覆盖 `body { min-width: 0; }`。`1021px` 视口下计算值仍为 `900px`，保留默认桌面最小宽度行为。
+- `760 × 600`：`scrollWidth = innerWidth = 760`；全局导航宽 `58px`、分类导航宽 `176px` 且均完整可见；翻译输入框为单列；详情从 `scrollTop = 0` 滚至 `43` 后，保存按钮边界为 `554.33, 538.38, 187.67 × 44px`，完整可见且中心命中元素为按钮本身，无覆盖层。
+- `900 × 650`：`scrollWidth = innerWidth = 900`；全局导航宽 `58px`、分类导航宽 `176px` 且均完整可见；翻译输入框为单列；保存按钮边界为 `694.33, 581.38, 187.67 × 44px`，完整可见且中心无覆盖。
+- 两个视口的四个分类按钮高度均为 `44px`；保存按钮高度均为 `44px`。已在 `settings-qa` 浏览器标签分别截屏确认布局。
+- `npm test -- src/features/settings/SettingsPage.test.tsx src/features/settings/settingsDraft.test.ts src/i18n/messages.test.ts`：PASS，3 个测试文件、84/84 个测试通过。
+- `npm run build`：PASS，TypeScript 与 Vite 构建成功，3136 个模块完成转换；仅保留既有的大于 500 kB chunk 警告。
