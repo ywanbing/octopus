@@ -152,7 +152,7 @@ it('preserves the selected Gitee project and release across settings navigation 
 
   await userEvent.click(screen.getByRole('button', { name: '设置' }));
   await userEvent.click(screen.getByRole('radio', { name: 'English' }));
-  expect(screen.getByRole('heading', { name: 'Settings' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'General' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Projects' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Settings' })).toHaveAttribute('aria-current', 'page');
 
