@@ -126,7 +126,7 @@ export function TranslationSettingsPanel(props: Props) {
           role="tab"
           aria-label={accessibleName}
           aria-selected={selected}
-          aria-controls={providerPanelId(viewed.providerId)}
+          aria-controls={providerPanelId(provider.providerId)}
           tabIndex={selected ? 0 : -1}
           onClick={() => selectTab(provider.providerId, false)}
           onKeyDown={(event) => handleTabKeyDown(event, index)}
