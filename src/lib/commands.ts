@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { GroupView, ProjectView, ReleaseView, SourceKind } from '../models/release';
+import type { SaveSettingsRequest, Settings } from '../models/settings';
 
 export function listGroups(): Promise<GroupView[]> { return invoke('list_groups'); }
 export function createGroup(name: string): Promise<GroupView> { return invoke('create_group', { name }); }
@@ -7,4 +8,9 @@ export function addProject(groupId: string, source: SourceKind, owner: string, r
 export function syncProject(projectId: string): Promise<ProjectView> { return invoke('sync_project', { projectId }); }
 export function listReleases(projectId: string): Promise<ReleaseView[]> { return invoke('list_releases', { projectId }); }
 export function getRelease(releaseId: string): Promise<ReleaseView> { return invoke('get_release', { releaseId }); }
+export function translateRelease(releaseId: string): Promise<ReleaseView> { return invoke('translate_release', { releaseId }); }
+export type DownloadResult = { path: string; bytesWritten: number };
+export function downloadAsset(assetId: string, sourceId: string, destination: string): Promise<DownloadResult> { return invoke('download_asset', { assetId, sourceId, destination }); }
 export function moveProject(projectId: string, groupId: string): Promise<ProjectView> { return invoke('move_project', { projectId, groupId }); }
+export function getSettings(): Promise<Settings> { return invoke('get_settings'); }
+export function saveSettings(request: SaveSettingsRequest): Promise<Settings> { return invoke('save_settings', { request }); }

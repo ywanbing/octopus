@@ -1,10 +1,18 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { I18nProvider } from '../i18n/I18nProvider';
 import * as commands from '../lib/commands';
 import type { GroupView } from '../models/release';
 import { App } from './App';
+
+const { writeTextMock } = vi.hoisted(() => ({
+  writeTextMock: vi.fn<[string], Promise<void>>(),
+}));
+
+vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({
+  writeText: writeTextMock,
+}));
 
 type Deferred<T> = {
   promise: Promise<T>;
@@ -29,13 +37,19 @@ const githubRelease = {
 const giteeRelease = { ...githubRelease, id: 'gt-rel', projectId: 'gitee', title: '八爪鱼 v1.8.0', tagName: 'v1.8.0', originalBody: 'Gitee release body', sourceUrl: 'https://gitee.com/mindspore/mindspore/releases/tag/v1.8.0' };
 const giteePreviousRelease = { ...giteeRelease, id: 'gt-rel-previous', tagName: 'v1.7.0', title: '八爪鱼 v1.7.0', originalBody: 'Gitee previous release body' };
 
+afterEach(() => {
+  window.getSelection()?.removeAllRanges();
+});
+
 beforeEach(() => {
   Object.defineProperty(navigator, 'language', { configurable: true, value: 'zh-CN' });
   localStorage.clear();
+  writeTextMock.mockReset();
+  writeTextMock.mockResolvedValue(undefined);
   vi.spyOn(commands, 'listGroups').mockResolvedValue([{
     id: 'desktop', name: 'Desktop Tools', sortOrder: 0, projects: [
-      { id: 'github', groupId: 'desktop', source: 'github', owner: 'cli', repo: 'cli', displayName: 'cli/cli', repoUrl: 'https://github.com/cli/cli', syncStatus: 'ready', syncMessage: null, latestReleaseId: 'gh-rel' },
-      { id: 'gitee', groupId: 'desktop', source: 'gitee', owner: 'mindspore', repo: 'mindspore', displayName: 'mindspore/mindspore', repoUrl: 'https://gitee.com/mindspore/mindspore', syncStatus: 'ready', syncMessage: null, latestReleaseId: 'gt-rel' },
+      { id: 'github', groupId: 'desktop', source: 'github', owner: 'cli', repo: 'cli', displayName: 'cli/cli', repoUrl: 'https://github.com/cli/cli', syncStatus: 'ready', syncMessage: null, lastSuccessAt: '2026-06-30T08:15:00Z', latestReleaseId: 'gh-rel' },
+      { id: 'gitee', groupId: 'desktop', source: 'gitee', owner: 'mindspore', repo: 'mindspore', displayName: 'mindspore/mindspore', repoUrl: 'https://gitee.com/mindspore/mindspore', syncStatus: 'ready', syncMessage: null, lastSuccessAt: '2026-06-30T08:15:00Z', latestReleaseId: 'gt-rel' },
     ],
   }]);
   vi.spyOn(commands, 'listReleases').mockImplementation(async (projectId) => projectId === 'gitee' ? [giteeRelease] : [githubRelease]);
@@ -75,12 +89,12 @@ it('normalizes ungrouped projects before rendering the sidebar', async () => {
   (commands.listGroups as Mock).mockResolvedValueOnce([
     {
       id: 'default', name: '默认', sortOrder: 0, projects: [
-        { id: 'one', groupId: 'default', source: 'github', owner: 'octopus', repo: 'one', displayName: 'octopus/one', repoUrl: 'https://github.com/octopus/one', syncStatus: 'ready', syncMessage: null, latestReleaseId: null },
+        { id: 'one', groupId: 'default', source: 'github', owner: 'octopus', repo: 'one', displayName: 'octopus/one', repoUrl: 'https://github.com/octopus/one', syncStatus: 'ready', syncMessage: null, lastSuccessAt: null, latestReleaseId: null },
       ],
     },
     {
       id: 'ungrouped', name: '未分组', sortOrder: 1, projects: [
-        { id: 'two', groupId: 'ungrouped', source: 'github', owner: 'octopus', repo: 'two', displayName: 'octopus/two', repoUrl: 'https://github.com/octopus/two', syncStatus: 'ready', syncMessage: null, latestReleaseId: null },
+        { id: 'two', groupId: 'ungrouped', source: 'github', owner: 'octopus', repo: 'two', displayName: 'octopus/two', repoUrl: 'https://github.com/octopus/two', syncStatus: 'ready', syncMessage: null, lastSuccessAt: null, latestReleaseId: null },
       ],
     },
   ]);
@@ -92,6 +106,16 @@ it('normalizes ungrouped projects before rendering the sidebar', async () => {
   expect(projectNavigation).toHaveTextContent('octopus/two');
   expect(screen.getAllByRole('heading', { name: '默认' })).toHaveLength(1);
   expect(screen.queryByRole('heading', { name: '未分组' })).not.toBeInTheDocument();
+});
+
+it('removes the projects heading and distinguishes the sidebar actions after projects load', async () => {
+  renderApp();
+
+  await screen.findByRole('button', { name: /cli\/cli/ });
+
+  expect(screen.queryByRole('heading', { name: '项目' })).toBeNull();
+  expect(screen.getByRole('button', { name: '添加项目' })).toHaveClass('project-navigation__action project-navigation__action--primary', { exact: true });
+  expect(screen.getByRole('button', { name: '新建分组' })).toHaveClass('project-navigation__action project-navigation__action--secondary', { exact: true });
 });
 
 it('switches detail from GitHub release to Gitee release when clicking Gitee project', async () => {
@@ -228,7 +252,7 @@ describe('reading-first workbench redesign', () => {
     await waitFor(() => expect(createGroup).toHaveBeenCalledTimes(1));
   });
 
-  it('renders ready translated release notes instead of the original untranslated body', async () => {
+  it('shows original ready release notes until the user chooses View translation', async () => {
     const translatedRelease = {
       ...githubRelease,
       originalBody: 'Original release notes only in English',
@@ -245,8 +269,64 @@ describe('reading-first workbench redesign', () => {
     renderApp();
 
     const reader = await screen.findByRole('article', { name: /release reader/i });
+    expect(reader).toHaveTextContent('Original release notes only in English');
+    expect(reader).not.toHaveTextContent('已翻译的中文发布说明');
+    expect(screen.queryByText('中文翻译未配置，当前显示原文更新内容。')).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: '查看译文' }));
+
     expect(reader).toHaveTextContent('已翻译的中文发布说明');
     expect(reader).not.toHaveTextContent('Original release notes only in English');
-    expect(screen.queryByText('中文翻译未配置，当前显示原文更新内容。')).not.toBeInTheDocument();
   });
+
+  it('keeps a command-returned translation visible after the parent rerenders from the releases cache', async () => {
+    const translatedRelease = {
+      ...githubRelease,
+      translation: {
+        language: 'zh-CN' as const,
+        providerId: 'google',
+        status: 'ready' as const,
+        blockedReason: null,
+        translatedBody: '### 缓存后的译文\n- 父级重渲染后仍然可见',
+      },
+    };
+    const translate = vi.spyOn(commands, 'translateRelease').mockResolvedValueOnce(translatedRelease);
+    renderApp();
+
+    await screen.findByText('GitHub release body');
+    await userEvent.setup().click(screen.getByRole('button', { name: '翻译为中文' }));
+
+    await waitFor(() => expect(translate).toHaveBeenCalledWith(githubRelease.id));
+    await screen.findByText('中文已翻译');
+    const reader = screen.getByRole('article', { name: /release reader/i });
+    expect(within(reader).getByRole('heading', { name: '缓存后的译文', level: 3 })).toBeInTheDocument();
+    expect(within(reader).getByText('父级重渲染后仍然可见')).toBeInTheDocument();
+    expect(within(reader).queryByText('GitHub release body')).not.toBeInTheDocument();
+  });
+});
+
+it('mounts one global copy menu that handles a document selection once', async () => {
+  renderApp();
+  const releaseBody = await screen.findByText('GitHub release body');
+  const selection = window.getSelection();
+  const range = document.createRange();
+  range.selectNodeContents(releaseBody);
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+  const contextMenu = new MouseEvent('contextmenu', {
+    bubbles: true,
+    cancelable: true,
+    clientX: 80,
+    clientY: 60,
+  });
+
+  fireEvent(releaseBody, contextMenu);
+
+  expect(contextMenu.defaultPrevented).toBe(true);
+  expect(screen.getAllByRole('menu')).toHaveLength(1);
+  expect(screen.getAllByRole('menuitem', { name: /^(复制|Copy)$/i })).toHaveLength(1);
+
+  await userEvent.click(screen.getByRole('menuitem', { name: /^(复制|Copy)$/i }));
+  expect(writeTextMock).toHaveBeenCalledOnce();
+  expect(writeTextMock).toHaveBeenCalledWith('GitHub release body');
 });

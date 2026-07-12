@@ -1,0 +1,217 @@
+use super::models::*;
+use crate::providers::{CanonicalRelease, SourceKind};
+use crate::settings::{MirrorSetting, SettingsRecord, TranslationProviderId, TranslationProviderRecord};
+use chrono::{SecondsFormat, Utc};
+use sha2::{Digest, Sha256};
+use sqlx::{sqlite::{SqliteConnectOptions, SqlitePoolOptions}, Row, SqlitePool};
+use std::path::{Path, PathBuf};
+use tauri::Manager;
+use uuid::Uuid;
+
+const RELEASE_RETENTION_LIMIT: i64 = 50;
+#[cfg(debug_assertions)]
+pub fn debug_data_dir_override() -> Option<PathBuf> {
+    std::env::var_os("OCTOPUS_DATA_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+#[cfg(not(debug_assertions))]
+pub fn debug_data_dir_override() -> Option<PathBuf> {
+    None
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RepositoryError { #[error("database: {0}")] Sqlx(#[from] sqlx::Error), #[error("io: {0}")] Io(#[from] std::io::Error), #[error("invalid source: {0}")] Source(String), #[error("not found")] NotFound }
+
+#[derive(Clone)]
+pub struct Repository { pool: SqlitePool }
+
+impl Repository {
+    pub async fn new_in_memory() -> Result<Self, RepositoryError> { Self::connect("sqlite::memory:").await }
+    pub async fn new_app_data(app: &tauri::AppHandle) -> Result<Self, RepositoryError> {
+        let dir = match debug_data_dir_override() {
+            Some(dir) => dir,
+            None => app.path().app_data_dir().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?,
+        };
+        Self::new_file(dir.join("octopus.sqlite")).await
+    }
+
+    pub async fn new_file(path: impl AsRef<Path>) -> Result<Self, RepositoryError> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
+        let options = SqliteConnectOptions::new().filename(path).create_if_missing(true);
+        Self::connect_options(options).await
+    }
+    #[cfg(debug_assertions)]
+    pub async fn close(self) {
+        self.pool.close().await;
+    }
+
+    async fn connect(url: &str) -> Result<Self, RepositoryError> {
+        Self::connect_options(url.parse::<SqliteConnectOptions>().map_err(|e| RepositoryError::Sqlx(sqlx::Error::Protocol(e.to_string())))?).await
+    }
+    async fn connect_options(options: SqliteConnectOptions) -> Result<Self, RepositoryError> {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(5)
+            .after_connect(|conn, _| Box::pin(async move {
+                sqlx::query("PRAGMA foreign_keys=ON").execute(&mut *conn).await?;
+                sqlx::query("PRAGMA journal_mode=WAL").execute(&mut *conn).await?;
+                Ok(())
+            }))
+            .connect_with(options)
+            .await?;
+        sqlx::migrate!("./migrations").run(&pool).await.map_err(|e| RepositoryError::Sqlx(sqlx::Error::Protocol(e.to_string())))?;
+        let repo = Self { pool };
+        repo.ensure_default_group().await?;
+        Ok(repo)
+    }
+    pub async fn table_names(&self) -> Result<Vec<String>, RepositoryError> { Ok(sqlx::query("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetch_all(&self.pool).await?.into_iter().map(|r| r.get::<String,_>("name")).collect()) }
+    pub async fn ensure_default_group(&self) -> Result<GroupView, RepositoryError> { match self.create_group("默认").await { Ok(group) => Ok(group), Err(_) => self.group_by_name("默认").await } }
+    pub async fn create_group(&self, name: &str) -> Result<GroupView, RepositoryError> {
+        let now = now(); let id = Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO groups(id,name,sort_order,created_at,updated_at) VALUES(?,?,(SELECT COALESCE(MAX(sort_order)+1,0) FROM groups),?,?)").bind(&id).bind(name.trim()).bind(&now).bind(&now).execute(&self.pool).await?;
+        self.group_by_id(&id).await
+    }
+    async fn group_by_name(&self, name: &str) -> Result<GroupView, RepositoryError> { let id: String = sqlx::query("SELECT id FROM groups WHERE name=?").bind(name).fetch_one(&self.pool).await?.get("id"); self.group_by_id(&id).await }
+    async fn group_by_id(&self, id: &str) -> Result<GroupView, RepositoryError> {
+        let row = sqlx::query("SELECT id,name,sort_order FROM groups WHERE id=?").bind(id).fetch_one(&self.pool).await?;
+        Ok(GroupView { id: row.get("id"), name: row.get("name"), sort_order: row.get("sort_order"), projects: vec![] })
+    }
+    pub async fn list_groups(&self) -> Result<Vec<GroupView>, RepositoryError> {
+        self.ensure_default_group().await?;
+        let rows = sqlx::query("SELECT id,name,sort_order FROM groups ORDER BY sort_order,name").fetch_all(&self.pool).await?;
+        let mut groups = Vec::with_capacity(rows.len());
+        for row in rows { let id: String = row.get("id"); let projects = self.list_projects_for_group(&id).await?; groups.push(GroupView { id, name: row.get("name"), sort_order: row.get("sort_order"), projects }); }
+        Ok(groups)
+    }
+    pub async fn list_projects_for_group(&self, group_id: &str) -> Result<Vec<ProjectView>, RepositoryError> {
+        let rows = sqlx::query("SELECT p.*, COALESCE(s.status,'idle') sync_status, s.error_message sync_message, s.last_success_at FROM projects p LEFT JOIN sync_state s ON s.entity_type='project' AND s.entity_id=p.id WHERE p.group_id=? ORDER BY p.display_name").bind(group_id).fetch_all(&self.pool).await?;
+        rows.into_iter().map(row_to_project_view).collect()
+    }
+    pub async fn add_or_move_project(&self, group_id: &str, source: SourceKind, owner: &str, repo: &str) -> Result<ProjectView, RepositoryError> {
+        let owner = owner.trim(); let repo_name = repo.trim(); let now = now();
+        if owner.is_empty() || repo_name.is_empty() { return Err(RepositoryError::NotFound); }
+        let existing = sqlx::query("SELECT id FROM projects WHERE source=? AND owner=? AND repo=?").bind(source.as_str()).bind(owner).bind(repo_name).fetch_optional(&self.pool).await?;
+        let id = if let Some(row) = existing { let id: String = row.get("id"); sqlx::query("UPDATE projects SET group_id=?, updated_at=? WHERE id=?").bind(group_id).bind(&now).bind(&id).execute(&self.pool).await?; id } else {
+            let id = Uuid::new_v4().to_string(); let display = format!("{owner}/{repo_name}"); let repo_url = source.repo_url(owner, repo_name);
+            sqlx::query("INSERT INTO projects(id,group_id,source,owner,repo,display_name,repo_url,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)").bind(&id).bind(group_id).bind(source.as_str()).bind(owner).bind(repo_name).bind(display).bind(repo_url).bind(&now).bind(&now).execute(&self.pool).await?; id };
+        self.project_view(&id).await
+    }
+    pub async fn move_project(&self, project_id: &str, group_id: &str) -> Result<ProjectView, RepositoryError> { sqlx::query("UPDATE projects SET group_id=?, updated_at=? WHERE id=?").bind(group_id).bind(now()).bind(project_id).execute(&self.pool).await?; self.project_view(project_id).await }
+    pub async fn get_project_record(&self, project_id: &str) -> Result<ProjectRecord, RepositoryError> {
+        let row = sqlx::query("SELECT * FROM projects WHERE id=?").bind(project_id).fetch_one(&self.pool).await?;
+        Ok(ProjectRecord { id: row.get("id"), group_id: row.get("group_id"), source: SourceKind::try_from(row.get::<String,_>("source").as_str()).map_err(RepositoryError::Source)?, owner: row.get("owner"), repo: row.get("repo"), display_name: row.get("display_name"), repo_url: row.get("repo_url"), latest_release_id: row.get("latest_release_id") })
+    }
+    pub async fn project_view(&self, project_id: &str) -> Result<ProjectView, RepositoryError> { let row = sqlx::query("SELECT p.*, COALESCE(s.status,'idle') sync_status, s.error_message sync_message, s.last_success_at FROM projects p LEFT JOIN sync_state s ON s.entity_type='project' AND s.entity_id=p.id WHERE p.id=?").bind(project_id).fetch_one(&self.pool).await?; row_to_project_view(row) }
+    pub async fn upsert_release_with_assets(&self, project_id: &str, release: &CanonicalRelease) -> Result<String, RepositoryError> {
+        if release.is_draft { return Ok(String::new()); }
+        let now = now(); let checksum = checksum(&release.original_body); let existing = sqlx::query("SELECT id FROM releases WHERE project_id=? AND tag_name=?").bind(project_id).bind(&release.tag_name).fetch_optional(&self.pool).await?;
+        let id = existing.map(|r| r.get::<String,_>("id")).unwrap_or_else(|| Uuid::new_v4().to_string());
+        sqlx::query("INSERT INTO releases(id,project_id,source,external_id,tag_name,title,original_body,published_at,source_url,author_name,is_draft,is_prerelease,checksum,metadata_json,fetched_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project_id,tag_name) DO UPDATE SET external_id=excluded.external_id,title=excluded.title,original_body=excluded.original_body,published_at=excluded.published_at,source_url=excluded.source_url,author_name=excluded.author_name,is_prerelease=excluded.is_prerelease,checksum=excluded.checksum,metadata_json=excluded.metadata_json,fetched_at=excluded.fetched_at,updated_at=excluded.updated_at")
+            .bind(&id).bind(project_id).bind(release.source.as_str()).bind(&release.external_id).bind(&release.tag_name).bind(&release.title).bind(&release.original_body).bind(&release.published_at).bind(&release.source_url).bind(&release.author_name).bind(release.is_draft as i64).bind(release.is_prerelease as i64).bind(&checksum).bind(&release.metadata_json).bind(&now).bind(&now).execute(&self.pool).await?;
+        for asset in &release.assets { let aid = Uuid::new_v4().to_string(); sqlx::query("INSERT INTO release_assets(id,release_id,external_id,name,download_url,content_type,size_bytes,download_count,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(release_id,external_id) DO UPDATE SET name=excluded.name,download_url=excluded.download_url,content_type=excluded.content_type,size_bytes=excluded.size_bytes,download_count=excluded.download_count,updated_at=excluded.updated_at").bind(aid).bind(&id).bind(&asset.external_id).bind(&asset.name).bind(&asset.download_url).bind(&asset.content_type).bind(asset.size_bytes).bind(asset.download_count).bind(&now).bind(&now).execute(&self.pool).await?; }
+        sqlx::query("INSERT INTO translations(id,release_id,language,provider_id,source_hash,status,blocked_reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(release_id,language) DO UPDATE SET source_hash=CASE WHEN translations.status='ready' THEN translations.source_hash ELSE excluded.source_hash END,status=CASE WHEN translations.status='ready' THEN translations.status ELSE 'blocked' END,blocked_reason=CASE WHEN translations.status='ready' THEN translations.blocked_reason ELSE 'provider_unconfigured' END,updated_at=excluded.updated_at").bind(Uuid::new_v4().to_string()).bind(&id).bind("zh-CN").bind("unconfigured").bind(&checksum).bind("blocked").bind("provider_unconfigured").bind(&now).bind(&now).execute(&self.pool).await?;
+        self.prune_releases_for_project(project_id).await?;
+        Ok(id)
+    }
+    pub async fn prune_releases_for_project(&self, project_id: &str) -> Result<(), RepositoryError> {
+        sqlx::query("DELETE FROM releases WHERE project_id=? AND id NOT IN (SELECT id FROM releases WHERE project_id=? ORDER BY published_at DESC NULLS LAST, updated_at DESC, id DESC LIMIT ?)")
+            .bind(project_id).bind(project_id).bind(RELEASE_RETENTION_LIMIT).execute(&self.pool).await?;
+        sqlx::query("UPDATE projects SET latest_release_id=(SELECT id FROM releases WHERE project_id=? ORDER BY published_at DESC NULLS LAST, updated_at DESC, id DESC LIMIT 1) WHERE id=?")
+            .bind(project_id).bind(project_id).execute(&self.pool).await?;
+        Ok(())
+    }
+    pub async fn count_releases_for_project(&self, project_id: &str) -> Result<i64, RepositoryError> { Ok(sqlx::query("SELECT COUNT(*) c FROM releases WHERE project_id=?").bind(project_id).fetch_one(&self.pool).await?.get("c")) }
+    pub async fn count_assets_for_project(&self, project_id: &str) -> Result<i64, RepositoryError> { Ok(sqlx::query("SELECT COUNT(*) c FROM release_assets a JOIN releases r ON r.id=a.release_id WHERE r.project_id=?").bind(project_id).fetch_one(&self.pool).await?.get("c")) }
+    pub async fn list_releases(&self, project_id: &str) -> Result<Vec<ReleaseView>, RepositoryError> { let ids: Vec<String> = sqlx::query("SELECT id FROM releases WHERE project_id=? ORDER BY published_at DESC NULLS LAST, updated_at DESC, id DESC LIMIT ?").bind(project_id).bind(RELEASE_RETENTION_LIMIT).fetch_all(&self.pool).await?.into_iter().map(|r| r.get("id")).collect(); let mut out=Vec::new(); for id in ids { out.push(self.get_release(&id).await?); } Ok(out) }
+    pub async fn get_release(&self, release_id: &str) -> Result<ReleaseView, RepositoryError> {
+        let row = sqlx::query("SELECT * FROM releases WHERE id=?").bind(release_id).fetch_one(&self.pool).await?;
+        let mirror_rows = sqlx::query("SELECT id,name FROM download_mirrors WHERE enabled=1 ORDER BY sort_order,id").fetch_all(&self.pool).await?;
+        let mut sources = Vec::with_capacity(mirror_rows.len() + 1);
+        sources.push(DownloadSourceView { id: "original".into(), kind: "original".into(), name: None });
+        sources.extend(mirror_rows.into_iter().map(|mirror| DownloadSourceView { id: mirror.get("id"), kind: "mirror".into(), name: Some(mirror.get("name")) }));
+        let assets = sqlx::query("SELECT id,name,content_type,size_bytes,download_count FROM release_assets WHERE release_id=? ORDER BY name").bind(release_id).fetch_all(&self.pool).await?.into_iter().map(|r| ReleaseAssetView { id: r.get("id"), name: r.get("name"), content_type: r.get("content_type"), size_bytes: r.get("size_bytes"), download_count: r.get("download_count"), download_sources: sources.clone() }).collect();
+        let tr = sqlx::query("SELECT * FROM translations WHERE release_id=? AND language='zh-CN'").bind(release_id).fetch_one(&self.pool).await?;
+        let release_hash: String = row.get("checksum");
+        let translation_hash: String = tr.get("source_hash");
+        let hash_matches = release_hash == translation_hash;
+        let stored_status: String = tr.get("status");
+        let status = if hash_matches { stored_status } else { "stale".to_owned() };
+        let translated_body = if hash_matches { tr.get("translated_body") } else { None };
+        let blocked_reason = if hash_matches { tr.get("blocked_reason") } else { None };
+        Ok(ReleaseView { id: row.get("id"), project_id: row.get("project_id"), tag_name: row.get("tag_name"), title: row.get("title"), original_body: row.get("original_body"), published_at: row.get("published_at"), source_url: row.get("source_url"), author_name: row.get("author_name"), is_prerelease: row.get::<i64,_>("is_prerelease") != 0, assets, translation: TranslationView { language: tr.get("language"), provider_id: tr.get("provider_id"), status, blocked_reason, translated_body } })
+    }
+    pub async fn load_asset_download(&self, asset_id: &str) -> Result<AssetDownloadRecord, RepositoryError> {
+        let row = sqlx::query("SELECT download_url FROM release_assets WHERE id=?").bind(asset_id).fetch_optional(&self.pool).await?.ok_or(RepositoryError::NotFound)?;
+        Ok(AssetDownloadRecord { url: row.get("download_url") })
+    }
+    pub async fn load_mirror_download(&self, mirror_id: &str) -> Result<MirrorDownloadRecord, RepositoryError> {
+        let row = sqlx::query("SELECT url_template FROM download_mirrors WHERE id=? AND enabled=1").bind(mirror_id).fetch_optional(&self.pool).await?.ok_or(RepositoryError::NotFound)?;
+        Ok(MirrorDownloadRecord { url_template: row.get("url_template") })
+    }
+    pub async fn load_translation_job(&self, release_id: &str, language: &str) -> Result<TranslationJob, RepositoryError> {
+        let row = sqlx::query("SELECT r.id,r.title,r.original_body,r.checksum,t.source_hash,t.provider_id,t.status,t.translated_body FROM releases r JOIN translations t ON t.release_id=r.id AND t.language=? WHERE r.id=?")
+            .bind(language).bind(release_id).fetch_one(&self.pool).await?;
+        Ok(TranslationJob { release_id: row.get("id"), title: row.get("title"), body: row.get("original_body"), source_hash: row.get("checksum"), translation_source_hash: row.get("source_hash"), provider_id: row.get("provider_id"), status: row.get("status"), translated_body: row.get("translated_body") })
+    }
+    pub async fn prepare_translation_job(&self, release_id: &str, language: &str, expected_hash: &str, provider_id: &str) -> Result<bool, RepositoryError> {
+        let result = sqlx::query("UPDATE translations SET provider_id=?,source_hash=?,status='retrying',blocked_reason=NULL,translated_body=NULL,updated_at=? WHERE release_id=? AND language=? AND EXISTS(SELECT 1 FROM releases WHERE id=? AND checksum=?)")
+            .bind(provider_id).bind(expected_hash).bind(now()).bind(release_id).bind(language).bind(release_id).bind(expected_hash).execute(&self.pool).await?;
+        Ok(result.rows_affected() == 1)
+    }
+    pub async fn compare_and_mark_translation_ready(&self, release_id: &str, language: &str, expected_hash: &str, provider_id: &str, translated_body: &str) -> Result<bool, RepositoryError> {
+        let result = sqlx::query("UPDATE translations SET provider_id=?,source_hash=?,status='ready',blocked_reason=NULL,translated_body=?,updated_at=? WHERE release_id=? AND language=? AND source_hash=? AND provider_id=? AND status='retrying' AND EXISTS(SELECT 1 FROM releases WHERE id=? AND checksum=?)")
+            .bind(provider_id).bind(expected_hash).bind(translated_body).bind(now()).bind(release_id).bind(language).bind(expected_hash).bind(provider_id).bind(release_id).bind(expected_hash).execute(&self.pool).await?;
+        Ok(result.rows_affected() == 1)
+    }
+    pub async fn compare_and_mark_translation_error(&self, release_id: &str, language: &str, expected_hash: &str, provider_id: &str, status: &str, blocked_reason: &str) -> Result<bool, RepositoryError> {
+        let result = sqlx::query("UPDATE translations SET provider_id=?,source_hash=?,status=?,blocked_reason=?,translated_body=NULL,updated_at=? WHERE release_id=? AND language=? AND source_hash=? AND provider_id=? AND status='retrying' AND EXISTS(SELECT 1 FROM releases WHERE id=? AND checksum=?)")
+            .bind(provider_id).bind(expected_hash).bind(status).bind(blocked_reason).bind(now()).bind(release_id).bind(language).bind(expected_hash).bind(provider_id).bind(release_id).bind(expected_hash).execute(&self.pool).await?;
+        Ok(result.rows_affected() == 1)
+    }
+    pub async fn upsert_sync_state(&self, entity_type: &str, entity_id: &str, source: &str, status: &str, attempt_count: i64, last_success_at: Option<&str>, last_failure_at: Option<&str>, next_retry_at: Option<&str>, error_kind: Option<&str>, error_message: Option<&str>, etag: Option<&str>, last_modified: Option<&str>, http_status: Option<i64>) -> Result<(), RepositoryError> {
+        let now=now(); sqlx::query("INSERT INTO sync_state(id,entity_type,entity_id,source,status,attempt_count,last_success_at,last_failure_at,next_retry_at,error_kind,error_message,etag,last_modified,last_http_status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(entity_type,entity_id) DO UPDATE SET status=excluded.status,attempt_count=excluded.attempt_count,last_success_at=COALESCE(excluded.last_success_at,sync_state.last_success_at),last_failure_at=excluded.last_failure_at,next_retry_at=excluded.next_retry_at,error_kind=excluded.error_kind,error_message=excluded.error_message,etag=COALESCE(excluded.etag,sync_state.etag),last_modified=COALESCE(excluded.last_modified,sync_state.last_modified),last_http_status=COALESCE(excluded.last_http_status,sync_state.last_http_status),updated_at=excluded.updated_at").bind(Uuid::new_v4().to_string()).bind(entity_type).bind(entity_id).bind(source).bind(status).bind(attempt_count).bind(last_success_at).bind(last_failure_at).bind(next_retry_at).bind(error_kind).bind(error_message).bind(etag).bind(last_modified).bind(http_status).bind(&now).bind(&now).execute(&self.pool).await?; Ok(()) }
+    pub async fn get_sync_state(&self, entity_type: &str, entity_id: &str) -> Result<Option<SyncStateRecord>, RepositoryError> { Ok(sqlx::query("SELECT * FROM sync_state WHERE entity_type=? AND entity_id=?").bind(entity_type).bind(entity_id).fetch_optional(&self.pool).await?.map(|r| SyncStateRecord { status: r.get("status"), attempt_count: r.get("attempt_count"), last_success_at: r.get("last_success_at"), next_retry_at: r.get("next_retry_at") })) }
+    pub async fn set_sync_attempts(&self, entity_type: &str, entity_id: &str, attempts: i64, last_success_at: Option<&str>) -> Result<(), RepositoryError> { self.upsert_sync_state(entity_type, entity_id, "github", "retrying", attempts, last_success_at, None, None, None, None, None, None, None).await }
+    pub async fn get_settings(&self) -> Result<SettingsRecord, RepositoryError> {
+        let row = sqlx::query("SELECT proxy_url, active_translation_provider FROM app_settings WHERE id=1").fetch_one(&self.pool).await?;
+        let active_value: String = row.get("active_translation_provider");
+        let active_translation_provider = TranslationProviderId::try_from(active_value.as_str()).map_err(RepositoryError::Source)?;
+        let mirrors = sqlx::query("SELECT id,name,url_template,enabled,sort_order FROM download_mirrors ORDER BY sort_order,id")
+            .fetch_all(&self.pool).await?.into_iter().map(|row| MirrorSetting {
+                id: row.get("id"), name: row.get("name"), url_template: row.get("url_template"),
+                enabled: row.get::<i64,_>("enabled") != 0, sort_order: row.get("sort_order"),
+            }).collect();
+        let rows = sqlx::query("SELECT provider_id,endpoint,app_id,project_id,region FROM translation_provider_settings").fetch_all(&self.pool).await?;
+        let mut by_id = std::collections::HashMap::new();
+        for row in rows {
+            let value: String = row.get("provider_id");
+            let provider_id = TranslationProviderId::try_from(value.as_str()).map_err(RepositoryError::Source)?;
+            by_id.insert(provider_id, TranslationProviderRecord { provider_id, endpoint: row.get("endpoint"), app_id: row.get("app_id"), project_id: row.get("project_id"), region: row.get("region") });
+        }
+        let translation_providers = TranslationProviderId::ALL.into_iter().map(|provider_id| by_id.remove(&provider_id).unwrap_or_else(|| TranslationProviderRecord::default_for(provider_id))).collect();
+        Ok(SettingsRecord { proxy_url: row.get("proxy_url"), mirrors, active_translation_provider, translation_providers })
+    }
+
+    pub async fn save_settings(&self, settings: &SettingsRecord) -> Result<(), RepositoryError> {
+        let mut transaction = self.pool.begin().await?;
+        let timestamp = now();
+        sqlx::query("UPDATE app_settings SET proxy_url=?,active_translation_provider=?,updated_at=? WHERE id=1")
+            .bind(&settings.proxy_url).bind(settings.active_translation_provider.as_str()).bind(&timestamp).execute(&mut *transaction).await?;
+        sqlx::query("DELETE FROM download_mirrors").execute(&mut *transaction).await?;
+        for mirror in &settings.mirrors {
+            sqlx::query("INSERT INTO download_mirrors(id,name,url_template,enabled,sort_order,created_at,updated_at) VALUES(?,?,?,?,?,?,?)")
+                .bind(&mirror.id).bind(&mirror.name).bind(&mirror.url_template).bind(mirror.enabled as i64).bind(mirror.sort_order).bind(&timestamp).bind(&timestamp).execute(&mut *transaction).await?;
+        }
+        for provider in &settings.translation_providers {
+            sqlx::query("INSERT INTO translation_provider_settings(provider_id,endpoint,app_id,project_id,region,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(provider_id) DO UPDATE SET endpoint=excluded.endpoint,app_id=excluded.app_id,project_id=excluded.project_id,region=excluded.region,updated_at=excluded.updated_at")
+                .bind(provider.provider_id.as_str()).bind(&provider.endpoint).bind(&provider.app_id).bind(&provider.project_id).bind(&provider.region).bind(&timestamp).execute(&mut *transaction).await?;
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+}
+fn row_to_project_view(row: sqlx::sqlite::SqliteRow) -> Result<ProjectView, RepositoryError> { Ok(ProjectView { id: row.get("id"), group_id: row.get("group_id"), source: SourceKind::try_from(row.get::<String,_>("source").as_str()).map_err(RepositoryError::Source)?, owner: row.get("owner"), repo: row.get("repo"), display_name: row.get("display_name"), repo_url: row.get("repo_url"), sync_status: row.get("sync_status"), sync_message: row.get("sync_message"), last_success_at: row.get("last_success_at"), latest_release_id: row.get("latest_release_id") }) }
+fn now() -> String { Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true) }
+fn checksum(body: &str) -> String { format!("{:x}", Sha256::digest(body.as_bytes())) }

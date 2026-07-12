@@ -1,3 +1,4 @@
+import { FolderAddOutlined, PlusOutlined } from '@ant-design/icons';
 import { useI18n } from '../../i18n/I18nProvider';
 import type { GroupView, ProjectView } from '../../models/release';
 
@@ -17,11 +18,24 @@ export function Sidebar({ groups, selectedProjectId, onSelectProject, onAddProje
     <header className="project-navigation__header">
       <div className="project-navigation__heading">
         <span className="project-navigation__eyebrow">{t.workspace}</span>
-        <h1>{t.projects}</h1>
       </div>
       <div className="project-navigation__actions">
-        <button type="button" onClick={onAddProject}>{t.addProject}</button>
-        <button type="button" onClick={onCreateGroup}>{t.createGroup}</button>
+        <button
+          type="button"
+          className="project-navigation__action project-navigation__action--primary"
+          onClick={onAddProject}
+        >
+          <PlusOutlined aria-hidden="true" />
+          <span>{t.addProject}</span>
+        </button>
+        <button
+          type="button"
+          className="project-navigation__action project-navigation__action--secondary"
+          onClick={onCreateGroup}
+        >
+          <FolderAddOutlined aria-hidden="true" />
+          <span>{t.createGroup}</span>
+        </button>
       </div>
     </header>
 

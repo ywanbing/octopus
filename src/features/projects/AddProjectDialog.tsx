@@ -1,5 +1,5 @@
 import { Alert, Button, Form, Input, Modal, Select, Space, Typography } from 'antd';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { GroupView, ProjectView, SourceKind } from '../../models/release';
 import { useI18n } from '../../i18n/I18nProvider';
 
@@ -15,11 +15,15 @@ export function AddProjectDialog({ groups, onClose, onSubmit }: Props) {
   const parsed = useMemo(() => parseRepoInput(url), [url]);
   const hasGroups = groups.length > 0;
 
+  useEffect(() => {
+    if (parsed) form.setFieldsValue({ source: parsed.source, owner: parsed.owner, repo: parsed.repo });
+  }, [parsed, form]);
+
   async function submit(values: FormValues) {
     setError(null);
-    const finalSource = parsed?.source ?? values.source;
-    const finalOwner = parsed?.owner ?? values.owner?.trim() ?? '';
-    const finalRepo = parsed?.repo ?? values.repo?.trim() ?? '';
+    const finalSource = values.source;
+    const finalOwner = values.owner?.trim() ?? '';
+    const finalRepo = values.repo?.trim() ?? '';
     if (!values.groupId || !finalOwner || !finalRepo) { setError(t.chooseGroupAndRepository); return; }
     setSubmitting(true);
     try {

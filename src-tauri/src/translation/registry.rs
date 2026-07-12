@@ -1,0 +1,102 @@
+use super::provider::{
+    BaiduTranslationProvider, GoogleTranslationProvider, LibreTranslateProvider,
+    MicrosoftTranslationProvider, TranslationProvider, UnconfiguredTranslationProvider,
+};
+use crate::settings::{SettingsRecord, TranslationProviderId};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
+use uuid::Uuid;
+
+#[derive(Clone, Default)]
+pub struct TranslationCoordinator {
+    inner: Arc<CoordinatorInner>,
+}
+
+#[derive(Default)]
+struct CoordinatorInner {
+    locks: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
+}
+
+pub(crate) struct TranslationLease {
+    coordinator: TranslationCoordinator,
+    release_id: String,
+    lock: Arc<AsyncMutex<()>>,
+    guard: Option<OwnedMutexGuard<()>>,
+}
+
+impl TranslationCoordinator {
+    pub(crate) async fn acquire(&self, release_id: &str) -> TranslationLease {
+        let lock = self.inner.locks.lock().expect("translation coordinator poisoned")
+            .entry(release_id.to_owned()).or_default().clone();
+        let guard = lock.clone().lock_owned().await;
+        TranslationLease { coordinator: self.clone(), release_id: release_id.to_owned(), lock, guard: Some(guard) }
+    }
+}
+
+impl Drop for TranslationLease {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        let mut locks = self.coordinator.inner.locks.lock().expect("translation coordinator poisoned");
+        if Arc::strong_count(&self.lock) == 2
+            && locks.get(&self.release_id).is_some_and(|current| Arc::ptr_eq(current, &self.lock))
+        {
+            locks.remove(&self.release_id);
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct TranslationRegistry {
+    active_id: TranslationProviderId,
+    active: Arc<dyn TranslationProvider>,
+    coordinator: TranslationCoordinator,
+}
+
+impl TranslationRegistry {
+    pub fn production(settings: &SettingsRecord, credentials: &HashMap<TranslationProviderId, String>, client: reqwest::Client) -> Self {
+        Self::production_with_coordinator(settings, credentials, client, TranslationCoordinator::default())
+    }
+
+    pub(crate) fn production_with_coordinator(
+        settings: &SettingsRecord,
+        credentials: &HashMap<TranslationProviderId, String>,
+        client: reqwest::Client,
+        coordinator: TranslationCoordinator,
+    ) -> Self {
+        let active_id = settings.active_translation_provider;
+        let config = settings.translation_providers.iter().find(|item| item.provider_id == active_id);
+        let credential = credentials.get(&active_id).cloned();
+        let active: Arc<dyn TranslationProvider> = match (active_id, config) {
+            (TranslationProviderId::LibreTranslate, Some(config)) if config.endpoint.as_deref().is_some_and(|value| !value.trim().is_empty()) => Arc::new(
+                LibreTranslateProvider::new(client, config.endpoint.clone().unwrap(), credential),
+            ),
+            (TranslationProviderId::Baidu, Some(config)) if config.app_id.as_deref().is_some_and(|value| !value.trim().is_empty()) && credential.is_some() => Arc::new(
+                BaiduTranslationProvider::new(client, "https://fanyi-api.baidu.com".into(), config.app_id.clone().unwrap(), credential.unwrap(), Uuid::new_v4().simple().to_string()),
+            ),
+            (TranslationProviderId::Google, Some(config)) if config.project_id.as_deref().is_some_and(|value| !value.trim().is_empty()) && credential.is_some() => Arc::new(
+                GoogleTranslationProvider::new(client, "https://translation.googleapis.com".into(), config.project_id.clone().unwrap(), credential.unwrap()),
+            ),
+            (TranslationProviderId::Microsoft, Some(config)) if credential.is_some() => Arc::new(
+                MicrosoftTranslationProvider::new(client, "https://api.cognitive.microsofttranslator.com".into(), credential.unwrap(), config.region.clone()),
+            ),
+            _ => Arc::new(UnconfiguredTranslationProvider),
+        };
+        Self { active_id, active, coordinator }
+    }
+
+    pub fn from_settings(settings: &SettingsRecord, credentials: HashMap<TranslationProviderId, String>, client: reqwest::Client) -> Self {
+        Self::production(settings, &credentials, client)
+    }
+
+    pub fn for_tests(active_id: TranslationProviderId, active: Arc<dyn TranslationProvider>) -> Self {
+        Self::for_tests_with_coordinator(active_id, active, TranslationCoordinator::default())
+    }
+    pub fn for_tests_with_coordinator(active_id: TranslationProviderId, active: Arc<dyn TranslationProvider>, coordinator: TranslationCoordinator) -> Self {
+        Self { active_id, active, coordinator }
+    }
+    pub fn active_provider_id(&self) -> TranslationProviderId { self.active_id }
+    pub fn active_provider(&self) -> Arc<dyn TranslationProvider> { self.active.clone() }
+    pub(crate) fn coordinator(&self) -> TranslationCoordinator { self.coordinator.clone() }
+    pub(crate) async fn acquire_release(&self, release_id: &str) -> TranslationLease { self.coordinator.acquire(release_id).await }
+}

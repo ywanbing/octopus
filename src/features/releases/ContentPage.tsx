@@ -1,5 +1,9 @@
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { save } from '@tauri-apps/plugin-dialog';
+import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n/I18nProvider';
-import type { ProjectView, ReleaseView } from '../../models/release';
+import { downloadAsset, translateRelease } from '../../lib/commands';
+import type { ProjectView, ReleaseAssetView, ReleaseView } from '../../models/release';
 import { ReleaseNotes } from './ReleaseNotes';
 
 type Props = {
@@ -10,9 +14,54 @@ type Props = {
   onRetry(): void;
 };
 
+type TranslationResultError = { code: 'translation_source_changed' | 'translation_failed' };
+
+function releaseFingerprint(release: ReleaseView | null): string {
+  return release
+    ? `${release.id}\u0000${release.originalBody}\u0000${release.translation.status}\u0000${release.translation.translatedBody ?? ''}`
+    : '';
+}
+
 export function ContentPage({ project, releases, selectedReleaseId, onSelectRelease, onRetry }: Props) {
   const { t, formatDate, formatNumber } = useI18n();
   const selectedRelease = releases.find((release) => release.id === selectedReleaseId) ?? null;
+  const queryClient = useQueryClient();
+  const [showTranslation, setShowTranslation] = useState(false);
+  const [translatedRelease, setTranslatedRelease] = useState<ReleaseView | null>(null);
+  const [translationResultError, setTranslationResultError] = useState<TranslationResultError | null>(null);
+  const selectedReleaseIdRef = useRef(selectedReleaseId);
+  const mutationResultFingerprintRef = useRef<string | null>(null);
+  selectedReleaseIdRef.current = selectedReleaseId;
+  const selectedReleaseFingerprint = releaseFingerprint(selectedRelease);
+
+
+  const translationMutation = useMutation({
+    mutationFn: (releaseId: string) => translateRelease(releaseId),
+    onSuccess: (translated) => {
+      if (selectedReleaseIdRef.current === translated.id) {
+        const translatedBody = translated.translation.status === 'ready' && translated.translation.translatedBody?.trim();
+        mutationResultFingerprintRef.current = releaseFingerprint(translated);
+        setTranslatedRelease(translated);
+        setTranslationResultError(translatedBody ? null : {
+          code: translated.translation.blockedReason === 'source_changed' ? 'translation_source_changed' : 'translation_failed',
+        });
+        setShowTranslation(Boolean(translatedBody));
+      }
+      queryClient.setQueryData<ReleaseView[]>(['releases', translated.projectId], (current) =>
+        current?.map((release) => release.id === translated.id ? translated : release));
+    },
+  });
+  useEffect(() => {
+    if (mutationResultFingerprintRef.current === selectedReleaseFingerprint) {
+      mutationResultFingerprintRef.current = null;
+      return;
+    }
+    mutationResultFingerprintRef.current = null;
+    setShowTranslation(false);
+    setTranslatedRelease(null);
+    setTranslationResultError(null);
+    translationMutation.reset();
+  }, [selectedReleaseFingerprint]);
 
   if (!project) {
     return <section className="content-page content-page--empty" data-testid="content-page">
@@ -29,7 +78,11 @@ export function ContentPage({ project, releases, selectedReleaseId, onSelectRele
         <strong>{project.displayName}</strong>
         <a href={project.repoUrl} target="_blank" rel="noreferrer">{project.repoUrl}</a>
       </div>
-      <span className="project-toolbar__status">{t.syncStatus[project.syncStatus]}</span>
+      <span className="project-toolbar__status">
+        <span className="project-toolbar__status">{t.syncStatus[project.syncStatus]}</span>
+        <span aria-hidden="true"> · </span>
+        <span>{t.lastSynced(project.lastSuccessAt ? formatDate(project.lastSuccessAt) : t.neverSynced)}</span>
+      </span>
       <button type="button" onClick={onRetry}>{t.syncNow}</button>
     </header>
 
@@ -68,17 +121,49 @@ export function ContentPage({ project, releases, selectedReleaseId, onSelectRele
 
       <article className="release-reader" aria-label={t.releaseReader}>
         {selectedRelease
-          ? <ReleaseArticle release={selectedRelease} />
+          ? <ReleaseArticle
+              release={translatedRelease?.id === selectedRelease.id ? translatedRelease : selectedRelease}
+              showTranslation={showTranslation}
+              isTranslating={translationMutation.isPending}
+              translationError={translationMutation.error ?? translationResultError}
+              onShowTranslation={() => setShowTranslation(true)}
+              onShowOriginal={() => setShowTranslation(false)}
+              onTranslate={() => {
+                setShowTranslation(false);
+                setTranslationResultError(null);
+                translationMutation.reset();
+                translationMutation.mutate(selectedRelease.id);
+              }}
+            />
           : <p className="release-reader__empty">{t.readerAfterSync}</p>}
       </article>
     </div>
   </section>;
 }
 
-function ReleaseArticle({ release }: { release: ReleaseView }) {
+function ReleaseArticle({
+  release,
+  showTranslation,
+  isTranslating,
+  translationError,
+  onShowTranslation,
+  onShowOriginal,
+  onTranslate,
+}: {
+  release: ReleaseView;
+  showTranslation: boolean;
+  isTranslating: boolean;
+  translationError: unknown;
+  onShowTranslation(): void;
+  onShowOriginal(): void;
+  onTranslate(): void;
+}) {
   const { t, formatDate, formatNumber } = useI18n();
   const translatedBody = release.translation.status === 'ready' ? release.translation.translatedBody?.trim() : null;
-  const body = translatedBody || release.originalBody.trim();
+  const body = showTranslation && translatedBody ? translatedBody : release.originalBody.trim();
+  const errorCode = typeof translationError === 'object' && translationError !== null && 'code' in translationError
+    ? String(translationError.code).replace(/^translation_/, '')
+    : null;
 
   return <div className="release-document">
     <header className="release-document__header">
@@ -92,21 +177,64 @@ function ReleaseArticle({ release }: { release: ReleaseView }) {
       {release.sourceUrl ? <a href={release.sourceUrl} target="_blank" rel="noreferrer">{t.viewOriginalRelease}</a> : null}
     </header>
 
-    {translatedBody ? null : <div className="release-document__translation-warning" role="alert">{t.translationUnavailable}</div>}
+    {!translatedBody && !translationError ? <div className="release-document__translation-warning" role="alert">{t.translationUnavailable}</div> : null}
+    {translationError ? <div className="release-document__translation-warning" role="alert">
+      {errorCode === 'source_changed' ? t.translationSourceChanged : t.translationFailedRecovery}
+    </div> : null}
+
+    <div className="release-document__translation-controls">
+      {translatedBody
+        ? <button type="button" disabled={isTranslating} onClick={showTranslation ? onShowOriginal : onShowTranslation}>
+            {showTranslation ? t.viewOriginal : t.viewTranslation}
+          </button>
+        : <button type="button" disabled={isTranslating} onClick={onTranslate}>
+            {isTranslating ? t.translatingToChinese : t.translateToChinese}
+          </button>}
+    </div>
 
     <section className="release-section">
-      <h3>{t.originalContent}</h3>
+      <h3>{showTranslation && translatedBody ? t.translatedContent : t.originalContent}</h3>
       {body ? <ReleaseNotes body={body} /> : <p>{t.emptyReleaseNotes}</p>}
     </section>
 
     <section className="release-section">
       <h3>{t.assets}</h3>
       {release.assets.length ? <ul className="release-assets">
-        {release.assets.map((asset) => <li key={asset.id}>
-          <a href={asset.downloadUrl} target="_blank" rel="noreferrer">{asset.name}</a>
-          <span>{asset.sizeBytes == null ? t.unknownSize : `${formatNumber(asset.sizeBytes)} bytes`} · {asset.downloadCount == null ? t.unknownDownloadCount : t.downloadCount(formatNumber(asset.downloadCount))}</span>
-        </li>)}
+        {release.assets.map((asset) => <AssetDownloadRow key={asset.id} asset={asset} formatNumber={formatNumber} />)}
       </ul> : <p>{t.noAssets}</p>}
     </section>
   </div>;
+}
+
+function AssetDownloadRow({ asset, formatNumber }: { asset: ReleaseAssetView; formatNumber(value: number): string }) {
+  const { t } = useI18n();
+  const [downloading, setDownloading] = useState(false);
+  const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const startDownload = async (sourceId: string) => {
+    setDownloading(true);
+    setNotice(null);
+    try {
+      const destination = await save({ defaultPath: asset.name });
+      if (!destination) return;
+      const result = await downloadAsset(asset.id, sourceId, destination);
+      setNotice({ kind: 'success', text: t.downloadSaved(result.path) });
+    } catch {
+      setNotice({ kind: 'error', text: t.downloadFailed });
+    } finally {
+      setDownloading(false);
+    }
+  };
+  return <li aria-label={asset.name}>
+    <div className="release-asset__details">
+      <strong>{asset.name}</strong>
+      <span>{asset.sizeBytes == null ? t.unknownSize : `${formatNumber(asset.sizeBytes)} bytes`} · {asset.downloadCount == null ? t.unknownDownloadCount : t.downloadCount(formatNumber(asset.downloadCount))}</span>
+      {notice ? <span className={`release-asset__notice release-asset__notice--${notice.kind}`} role={notice.kind === 'error' ? 'alert' : 'status'}>{notice.text}</span> : null}
+    </div>
+    <div className="release-asset__sources">
+      {asset.downloadSources.map((source) => {
+        const name = source.kind === 'original' ? t.originalDownloadSource : source.name ?? source.id;
+        return <button key={source.id} type="button" disabled={downloading} aria-label={t.downloadFrom(asset.name, name)} onClick={() => void startDownload(source.id)}>{name}</button>;
+      })}
+    </div>
+  </li>;
 }

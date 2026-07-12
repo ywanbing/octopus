@@ -1,12 +1,33 @@
 // @ts-expect-error -- Vitest runs in Node, while the production TypeScript project intentionally omits Node declarations.
 import { readFileSync } from 'node:fs';
-import { render, screen, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n/I18nProvider';
+import * as commands from '../../lib/commands';
+import { save } from '@tauri-apps/plugin-dialog';
 import type { ProjectView, ReleaseView, SyncStatus } from '../../models/release';
 import { ContentPage } from './ContentPage';
 
+vi.mock('../../lib/commands', () => ({
+  downloadAsset: vi.fn(),
+  translateRelease: vi.fn(),
+}));
+vi.mock('@tauri-apps/plugin-dialog', () => ({ save: vi.fn() }));
+
+const downloadAsset = vi.mocked(commands.downloadAsset);
+const translateRelease = vi.mocked(commands.translateRelease);
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
 const project: ProjectView = {
   id: 'project-octopus',
   groupId: 'desktop-tools',
@@ -18,6 +39,7 @@ const project: ProjectView = {
   syncStatus: 'ready',
   syncMessage: null,
   latestReleaseId: 'release-241',
+  lastSuccessAt: '2026-07-01T08:15:00Z',
 };
 
 const releases: ReleaseView[] = [
@@ -35,10 +57,14 @@ const releases: ReleaseView[] = [
       {
         id: 'asset-windows',
         name: '安装包-ß-x64.zip',
-        downloadUrl: 'https://downloads.example.test/octopus/%E5%AE%89%E8%A3%85%E5%8C%85-%C3%9F-x64.zip',
         contentType: 'application/zip',
         sizeBytes: null,
         downloadCount: null,
+        downloadSources: [
+          { id: 'original', kind: 'original', name: null },
+          { id: 'mirror-fast', kind: 'mirror', name: 'Fast mirror' },
+          { id: 'mirror-archive', kind: 'mirror', name: 'Archive mirror' },
+        ],
       },
     ],
     translation: {
@@ -63,10 +89,10 @@ const releases: ReleaseView[] = [
       {
         id: 'asset-preview',
         name: 'octopus-preview.AppImage',
-        downloadUrl: 'https://downloads.example.test/octopus/octopus-preview.AppImage',
         contentType: 'application/vnd.appimage',
         sizeBytes: 98765432,
         downloadCount: 12345,
+        downloadSources: [{ id: 'original', kind: 'original', name: null }],
       },
     ],
     translation: {
@@ -92,9 +118,17 @@ function renderContentPage(overrides: Partial<ContentPageProps> = {}) {
     onRetry: vi.fn(),
     ...overrides,
   };
-
-  const view = render(<I18nProvider><ContentPage {...props} /></I18nProvider>);
-  return { ...view, props };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  if (props.project) client.setQueryData(['releases', props.project.id], props.releases);
+  const Wrapper = ({ children }: { children: React.ReactNode }) => (
+    <QueryClientProvider client={client}><I18nProvider>{children}</I18nProvider></QueryClientProvider>
+  );
+  const view = render(<ContentPage {...props} />, { wrapper: Wrapper });
+  const rerenderContentPage = (nextOverrides: Partial<ContentPageProps>) => {
+    Object.assign(props, nextOverrides);
+    view.rerender(<ContentPage {...props} />);
+  };
+  return { ...view, client, props, rerenderContentPage };
 }
 
 function useEnglishLocale() {
@@ -117,6 +151,9 @@ function declarationFor(selector: string, property: string) {
 beforeEach(() => {
   localStorage.clear();
   Object.defineProperty(navigator, 'language', { configurable: true, value: 'zh-CN' });
+  translateRelease.mockReset();
+  downloadAsset.mockReset();
+  vi.mocked(save).mockReset();
 });
 
 describe('ContentPage release workspace', () => {
@@ -139,6 +176,17 @@ describe('ContentPage release workspace', () => {
     expect(declarationFor('.project-sync-error span', 'min-width')).toBe('0');
     expect(declarationFor('.project-sync-error span', 'overflow-wrap')).toBe('anywhere');
     expect(declarationFor('.release-document', 'overflow-wrap')).toBe('anywhere');
+  });
+
+  it('keeps approved interactive targets at 44px and wraps long source labels inside their asset row', () => {
+    expect.soft(declarationFor('.release-document__translation-controls button', 'min-height')).toBe('44px');
+    expect.soft(declarationFor('.release-asset__sources button', 'min-height')).toBe('44px');
+    expect.soft(declarationFor('.settings-save', 'min-height')).toBe('44px');
+    expect.soft(declarationFor('.copy-context-menu__item', 'min-height')).toBe('44px');
+    expect.soft(declarationFor('.release-asset__sources', 'min-width')).toBe('0');
+    expect.soft(declarationFor('.release-asset__sources button', 'max-width')).toBe('100%');
+    expect.soft(declarationFor('.release-asset__sources button', 'white-space')).toBe('normal');
+    expect.soft(declarationFor('.release-asset__sources button', 'overflow-wrap')).toBe('anywhere');
   });
 
   it('exposes a named flat timeline region and a named release reader article', () => {
@@ -252,6 +300,21 @@ describe('ContentPage release workspace', () => {
     expect(alert?.nextElementSibling).toBe(workspace);
   });
 
+  it('shows the localized last successful sync time in the project toolbar', () => {
+    renderContentPage();
+    const toolbar = screen.getByRole('region', { name: '项目版本内容' }).querySelector('.project-toolbar');
+    const localizedTime = new Intl.DateTimeFormat('zh-CN').format(new Date(project.lastSuccessAt!));
+
+    expect(toolbar).toHaveTextContent(`最近同步：${localizedTime}`);
+  });
+
+  it('shows the never-synced fallback when no successful sync time exists', () => {
+    renderContentPage({ project: { ...project, syncStatus: 'idle', lastSuccessAt: null } });
+    const toolbar = screen.getByRole('region', { name: '项目版本内容' }).querySelector('.project-toolbar');
+
+    expect(toolbar).toHaveTextContent('最近同步：未同步');
+  });
+
   it.each<[SyncStatus, string]>([
     ['idle', 'Not synced'],
     ['syncing', 'Syncing'],
@@ -267,15 +330,16 @@ describe('ContentPage release workspace', () => {
     expect(screen.getByRole('button', { name: 'Sync now' })).toBeInTheDocument();
   });
 
-  it('shows translated-release, prerelease, and numeric asset chrome', () => {
+  it('shows original content by default even when a matching translation is ready', () => {
     useEnglishLocale();
     renderContentPage({ selectedReleaseId: releases[1].id });
 
     expect(screen.getByText('Prerelease')).toBeInTheDocument();
     expect(screen.getByText('Chinese translation ready')).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: '已翻译预览', level: 3 })).toBeInTheDocument();
-    expect(screen.getByText('实验性渲染器')).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'Original preview' })).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Original preview', level: 3 })).toBeInTheDocument();
+    expect(screen.getByText('Experimental renderer')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: '已翻译预览' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /view translation/i })).toBeInTheDocument();
     expect(screen.getByText('98,765,432 bytes · 12,345 downloads')).toBeInTheDocument();
   });
 
@@ -325,7 +389,341 @@ describe('ContentPage release workspace', () => {
     expect(within(reader).getByText(releases[0].authorName!)).toBeInTheDocument();
     expect(within(reader).getByRole('heading', { name: '修正原文', level: 3 })).toBeInTheDocument();
     expect(within(reader).getByText('Keep café mode intact')).toBeInTheDocument();
-    expect(within(reader).getByRole('link', { name: releases[0].assets[0].name })).toHaveAttribute('href', releases[0].assets[0].downloadUrl);
+    expect(within(reader).getByRole('button', { name: `Download ${releases[0].assets[0].name} from Original` })).toBeInTheDocument();
     expect(within(reader).getByRole('link', { name: 'View original release in browser' })).toHaveAttribute('href', releases[0].sourceUrl);
+  });
+
+  it('translates on first request, updates the release query cache, and displays the returned translation', async () => {
+    useEnglishLocale();
+    const translated: ReleaseView = {
+      ...releases[0],
+      translation: {
+        language: 'zh-CN',
+        providerId: 'google',
+        status: 'ready',
+        blockedReason: null,
+        translatedBody: '### 已翻译修复\n- 保持咖啡模式',
+      },
+    };
+    translateRelease.mockResolvedValue(translated);
+    const { client } = renderContentPage();
+    const user = userEvent.setup();
+
+    expect(screen.getByRole('heading', { name: '修正原文', level: 3 })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /translate to chinese/i }));
+
+    expect(await screen.findByRole('heading', { name: '已翻译修复', level: 3 })).toBeInTheDocument();
+    expect(screen.getByText('保持咖啡模式')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: '修正原文' })).not.toBeInTheDocument();
+    const cached = client.getQueryData<ReleaseView[]>(['releases', project.id]);
+    expect(cached?.find((release) => release.id === translated.id)).toEqual(translated);
+  });
+
+  it('toggles a ready cached translation locally without issuing a translation command', async () => {
+    useEnglishLocale();
+    renderContentPage({ selectedReleaseId: releases[1].id });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole('button', { name: /view translation/i }));
+    expect(screen.getByRole('heading', { name: '已翻译预览', level: 3 })).toBeInTheDocument();
+    expect(translateRelease).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: /view original/i }));
+    expect(screen.getByRole('heading', { name: 'Original preview', level: 3 })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /view translation/i }));
+    expect(screen.getByRole('heading', { name: '已翻译预览', level: 3 })).toBeInTheDocument();
+    expect(translateRelease).not.toHaveBeenCalled();
+  });
+
+  it('resets to original content when selection changes and when the selected release refreshes', async () => {
+    useEnglishLocale();
+    const { rerenderContentPage } = renderContentPage({ selectedReleaseId: releases[1].id });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole('button', { name: /view translation/i }));
+    expect(screen.getByRole('heading', { name: '已翻译预览', level: 3 })).toBeInTheDocument();
+
+    rerenderContentPage({ selectedReleaseId: releases[0].id });
+    expect(screen.getByRole('heading', { name: '修正原文', level: 3 })).toBeInTheDocument();
+
+    const refreshedReady = {
+      ...releases[1],
+      originalBody: '### Refreshed original\n- New source bytes',
+      translation: { ...releases[1].translation, translatedBody: '### Refreshed translation\n- 新译文' },
+    };
+    rerenderContentPage({ releases: [releases[0], refreshedReady], selectedReleaseId: refreshedReady.id });
+    expect(screen.getByRole('heading', { name: 'Refreshed original', level: 3 })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Refreshed translation' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /view translation/i }));
+    expect(screen.getByRole('heading', { name: 'Refreshed translation', level: 3 })).toBeInTheDocument();
+    const refreshedAgain = {
+      ...refreshedReady,
+      originalBody: '### Refreshed again original\n- Latest source bytes',
+      translation: { ...refreshedReady.translation, translatedBody: '### Refreshed again translation\n- 最新译文' },
+    };
+    rerenderContentPage({ releases: [releases[0], refreshedAgain] });
+    expect(screen.getByRole('heading', { name: 'Refreshed again original', level: 3 })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Refreshed again translation' })).not.toBeInTheDocument();
+  });
+
+
+  it('keeps newly selected release B original when release A translation resolves late', async () => {
+    useEnglishLocale();
+    let resolveA!: (release: ReleaseView) => void;
+    translateRelease.mockReturnValue(new Promise<ReleaseView>((resolvePromise) => { resolveA = resolvePromise; }));
+    const { rerenderContentPage } = renderContentPage({ selectedReleaseId: releases[0].id });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole('button', { name: /translate to chinese/i }));
+    rerenderContentPage({ selectedReleaseId: releases[1].id });
+    expect(screen.getByRole('heading', { name: 'Original preview', level: 3 })).toBeInTheDocument();
+
+    resolveA({
+      ...releases[0],
+      translation: {
+        language: 'zh-CN',
+        providerId: 'google',
+        status: 'ready',
+        blockedReason: null,
+        translatedBody: '### Late translation for A\n- Must stay hidden',
+      },
+    });
+
+    await waitFor(() => expect(translateRelease).toHaveBeenCalledOnce());
+    expect(screen.getByRole('heading', { name: 'Original preview', level: 3 })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Late translation for A' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: '已翻译预览' })).not.toBeInTheDocument();
+  });
+  it('keeps original content visible and disables translation controls while translation is pending', async () => {
+    useEnglishLocale();
+    let resolve!: (release: ReleaseView) => void;
+    translateRelease.mockReturnValue(new Promise<ReleaseView>((resolvePromise) => { resolve = resolvePromise; }));
+    renderContentPage();
+    const user = userEvent.setup();
+
+    const translate = screen.getByRole('button', { name: /translate to chinese/i });
+    await user.click(translate);
+
+    expect(translate).toBeDisabled();
+    expect(screen.getByRole('heading', { name: '修正原文', level: 3 })).toBeInTheDocument();
+    resolve(releases[0]);
+    await waitFor(() => expect(translate).toBeEnabled());
+  });
+
+  it.each([
+    {
+      name: 'source changed',
+      rejection: { code: 'source_changed', message: 'Release content changed during translation' },
+      recovery: /release changed.*translate again/i,
+    },
+    {
+      name: 'provider failure',
+      rejection: { code: 'provider_transient', message: 'Translation service is temporarily unavailable' },
+      recovery: /translation.*failed.*try again/i,
+    },
+  ])('keeps original content with nearby recovery text after $name', async ({ rejection, recovery }) => {
+    useEnglishLocale();
+    translateRelease.mockRejectedValue(rejection);
+    renderContentPage();
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole('button', { name: /translate to chinese/i }));
+
+    const reader = screen.getByRole('article', { name: 'Release reader' });
+    const recoveryText = await within(reader).findByText(recovery);
+    expect(recoveryText.closest('[role="alert"]')).not.toBeNull();
+    expect(within(reader).getByRole('heading', { name: '修正原文', level: 3 })).toBeInTheDocument();
+    expect(within(reader).getByRole('button', { name: /translate to chinese/i })).toBeEnabled();
+  });
+
+  it.each([
+    {
+      name: 'blocked after the source changed',
+      status: 'blocked' as const,
+      blockedReason: 'source_changed',
+      recovery: /release changed.*translate again/i,
+    },
+    {
+      name: 'scheduled for a provider retry',
+      status: 'retrying' as const,
+      blockedReason: 'provider_transient',
+      recovery: /translation.*failed.*try again/i,
+    },
+    {
+      name: 'failed at the provider',
+      status: 'failed' as const,
+      blockedReason: 'provider_failed',
+      recovery: /translation.*failed.*try again/i,
+    },
+  ])('treats a resolved $name DTO as a retryable localized failure and caches it', async ({ status, blockedReason, recovery }) => {
+    useEnglishLocale();
+    const returned: ReleaseView = {
+      ...releases[0],
+      translation: {
+        language: 'zh-CN',
+        providerId: 'google',
+        status,
+        blockedReason,
+        translatedBody: null,
+      },
+    };
+    translateRelease.mockResolvedValue(returned);
+    const { client } = renderContentPage();
+
+    await userEvent.setup().click(screen.getByRole('button', { name: /translate to chinese/i }));
+    await waitFor(() => expect(translateRelease).toHaveBeenCalledOnce());
+
+    const reader = screen.getByRole('article', { name: 'Release reader' });
+    expect.soft(within(reader).getByRole('alert')).toHaveTextContent(recovery);
+    expect(within(reader).getByRole('heading', { name: '修正原文', level: 3 })).toBeInTheDocument();
+    expect(within(reader).getByRole('button', { name: /translate to chinese/i })).toBeEnabled();
+    expect(client.getQueryData<ReleaseView[]>(['releases', project.id])?.find((release) => release.id === returned.id)).toEqual(returned);
+  });
+
+  it('clears a translation error and renders the translated release when the action is retried', async () => {
+    useEnglishLocale();
+    const translated: ReleaseView = {
+      ...releases[0],
+      translation: {
+        language: 'zh-CN',
+        providerId: 'google',
+        status: 'ready',
+        blockedReason: null,
+        translatedBody: '### Retry translation\n- Recovery succeeded',
+      },
+    };
+    translateRelease
+      .mockRejectedValueOnce({ code: 'provider_transient', message: 'provider unavailable' })
+      .mockResolvedValueOnce(translated);
+    renderContentPage();
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole('button', { name: /translate to chinese/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/translation.*failed.*try again/i);
+
+    await user.click(screen.getByRole('button', { name: /translate to chinese/i }));
+
+    expect(await screen.findByRole('heading', { name: 'Retry translation', level: 3 })).toBeInTheDocument();
+    expect(screen.getByText('Recovery succeeded')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+  describe('asset downloads', () => {
+    it('renders the original source before mirrors and preserves asset metadata', () => {
+      useEnglishLocale();
+      renderContentPage();
+      const asset = screen.getByRole('listitem', { name: releases[0].assets[0].name });
+      const buttons = within(asset).getAllByRole('button');
+
+      expect(buttons.map((button) => button.textContent)).toEqual(['Original', 'Fast mirror', 'Archive mirror']);
+      expect(within(asset).getByText('Unknown size · Unknown download count')).toBeInTheDocument();
+    });
+
+    it('renders only the original button when an asset has no mirrors', () => {
+      useEnglishLocale();
+      renderContentPage({ selectedReleaseId: releases[1].id });
+      const asset = screen.getByRole('listitem', { name: releases[1].assets[0].name });
+
+      expect(within(asset).getAllByRole('button')).toHaveLength(1);
+      expect(within(asset).getByRole('button', { name: `Download ${releases[1].assets[0].name} from Original` })).toBeInTheDocument();
+    });
+
+    it('does not invoke a download when the system save dialog is cancelled', async () => {
+      useEnglishLocale();
+      vi.mocked(save).mockResolvedValue(null);
+      renderContentPage();
+
+      await userEvent.setup().click(screen.getByRole('button', { name: `Download ${releases[0].assets[0].name} from Original` }));
+
+      expect(save).toHaveBeenCalledWith({ defaultPath: releases[0].assets[0].name });
+      expect(downloadAsset).not.toHaveBeenCalled();
+    });
+    it('shows a recoverable accessible error when the system save dialog rejects without downloading', async () => {
+      useEnglishLocale();
+      vi.mocked(save).mockRejectedValue(new Error('desktop dialog unavailable'));
+      renderContentPage();
+      const asset = screen.getByRole('listitem', { name: releases[0].assets[0].name });
+      const button = within(asset).getByRole('button', { name: /from Original$/ });
+
+      await userEvent.setup().click(button);
+
+      expect(await within(asset).findByText('Download failed. Try again.')).toHaveAttribute('role', 'alert');
+      expect(downloadAsset).not.toHaveBeenCalled();
+      expect(button).toBeEnabled();
+    });
+
+
+    it('passes the selected source id and destination to the download command', async () => {
+      useEnglishLocale();
+      vi.mocked(save).mockResolvedValue('C:\\Users\\octo\\Downloads\\安装包-ß-x64.zip');
+      downloadAsset.mockResolvedValue({ path: 'C:\\Users\\octo\\Downloads\\安装包-ß-x64.zip', bytesWritten: 19 });
+      renderContentPage();
+
+      await userEvent.setup().click(screen.getByRole('button', { name: `Download ${releases[0].assets[0].name} from Fast mirror` }));
+
+      await waitFor(() => expect(downloadAsset).toHaveBeenCalledWith(
+        'asset-windows',
+        'mirror-fast',
+        'C:\\Users\\octo\\Downloads\\安装包-ß-x64.zip',
+      ));
+    });
+
+    it('disables every source for the downloading asset row until persistence completes', async () => {
+      useEnglishLocale();
+      vi.mocked(save).mockResolvedValue('C:\\Downloads\\asset.zip');
+      const pending = deferred<{ path: string; bytesWritten: number }>();
+      downloadAsset.mockReturnValue(pending.promise);
+      renderContentPage();
+      const asset = screen.getByRole('listitem', { name: releases[0].assets[0].name });
+
+      await userEvent.setup().click(within(asset).getByRole('button', { name: /from Fast mirror$/ }));
+
+      await waitFor(() => within(asset).getAllByRole('button').forEach((button) => expect(button).toBeDisabled()));
+      pending.resolve({ path: 'C:\\Downloads\\asset.zip', bytesWritten: 5 });
+      await waitFor(() => within(asset).getAllByRole('button').forEach((button) => expect(button).toBeEnabled()));
+    });
+
+    it('announces the saved path after a successful download', async () => {
+      useEnglishLocale();
+      vi.mocked(save).mockResolvedValue('/home/octo/Downloads/octopus.bin');
+      downloadAsset.mockResolvedValue({ path: '/home/octo/Downloads/octopus.bin', bytesWritten: 4096 });
+      renderContentPage({ selectedReleaseId: releases[1].id });
+
+      await userEvent.setup().click(screen.getByRole('button', { name: `Download ${releases[1].assets[0].name} from Original` }));
+
+      expect(await screen.findByText('Saved to /home/octo/Downloads/octopus.bin')).toHaveAttribute('role', 'status');
+    });
+
+    it('clears a download error and succeeds when the source action is retried', async () => {
+      useEnglishLocale();
+      vi.mocked(save).mockResolvedValue('/home/octo/Downloads/octopus.bin');
+      downloadAsset
+        .mockRejectedValueOnce({ code: 'download_failed', message: 'upstream closed early' })
+        .mockResolvedValueOnce({ path: '/home/octo/Downloads/octopus.bin', bytesWritten: 4096 });
+      renderContentPage({ selectedReleaseId: releases[1].id });
+      const asset = screen.getByRole('listitem', { name: releases[1].assets[0].name });
+      const button = within(asset).getByRole('button', { name: /from Original$/ });
+      const user = userEvent.setup();
+
+      await user.click(button);
+
+      expect(await within(asset).findByText('Download failed. Try again.')).toHaveAttribute('role', 'alert');
+      expect(button).toBeEnabled();
+
+      await user.click(button);
+
+      expect(await within(asset).findByText('Saved to /home/octo/Downloads/octopus.bin')).toHaveAttribute('role', 'status');
+      expect(within(asset).queryByRole('alert')).not.toBeInTheDocument();
+      expect(downloadAsset).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps source and filename in each download button accessible name', () => {
+      useEnglishLocale();
+      renderContentPage();
+
+      expect(screen.getByRole('button', { name: 'Download 安装包-ß-x64.zip from Original' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Download 安装包-ß-x64.zip from Fast mirror' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Download 安装包-ß-x64.zip from Archive mirror' })).toBeInTheDocument();
+    });
   });
 });

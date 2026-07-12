@@ -1,36 +1,38 @@
-# octopus
+# Octopus
 
-#### Description
-用来查看你关注的软件的更新历史
+Octopus is a desktop-first local app for tracking release history of open source software and libraries you care about.
 
-#### Software Architecture
-Software architecture description
+## First release scope
 
-#### Installation
+- Add GitHub or Gitee repositories to local groups.
+- Switch by “group → project”.
+- View release version, publish time, source link, attachments, and original release notes.
+- Store all data locally in SQLite: groups, projects, releases, assets, sync state, and translation placeholders.
+- Chinese translation is a placeholder in this version. The UI always shows the original text and states that Chinese translation is not configured.
 
-1.  xxxx
-2.  xxxx
-3.  xxxx
+## Stack
 
-#### Instructions
+- Tauri 2 desktop shell.
+- React + Vite + TypeScript renderer.
+- Rust backend owns SQLite, GitHub/Gitee providers, sync state, and Tauri commands.
+- The frontend renders UI state and calls commands; it does not connect to SQLite directly.
 
-1.  xxxx
-2.  xxxx
-3.  xxxx
+## Development
 
-#### Contribution
+```bash
+npm install
+npm run test
+npm run build
+npm run tauri dev
+```
 
-1.  Fork the repository
-2.  Create Feat_xxx branch
-3.  Commit your code
-4.  Create Pull Request
+Rust backend tests:
 
+```bash
+cd src-tauri
+cargo test
+```
 
-#### Gitee Feature
+## Boundaries
 
-1.  You can use Readme\_XXX.md to support different languages, such as Readme\_en.md, Readme\_zh.md
-2.  Gitee blog [blog.gitee.com](https://blog.gitee.com)
-3.  Explore open source project [https://gitee.com/explore](https://gitee.com/explore)
-4.  The most valuable open source project [GVP](https://gitee.com/gvp)
-5.  The manual of Gitee [https://gitee.com/help](https://gitee.com/help)
-6.  The most popular members  [https://gitee.com/gitee-stars/](https://gitee.com/gitee-stars/)
+This version does not include accounts, cloud sync, private repositories, npm/PyPI sources, system notifications, tray background mode, real AI/machine translation, or a mobile app. Multi-platform readiness is limited to the React/Rust command boundary, provider abstraction, and responsive CSS.

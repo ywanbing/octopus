@@ -1,0 +1,322 @@
+use httpmock::prelude::*;
+use octopus_lib::db::repository::Repository;
+use octopus_lib::downloads::{download_asset, DownloadError};
+use octopus_lib::network::NetworkClients;
+use octopus_lib::providers::{CanonicalAsset, CanonicalRelease, SourceKind};
+use octopus_lib::settings::{MirrorSetting, SettingsRecord};
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
+
+async fn release_fixture(download_url: String, mirrors: Vec<MirrorSetting>) -> (Repository, NetworkClients, String) {
+    let repo = Repository::new_in_memory().await.unwrap();
+    let group = repo.ensure_default_group().await.unwrap();
+    let project = repo
+        .add_or_move_project(&group.id, SourceKind::Github, "octocat", "octopus")
+        .await
+        .unwrap();
+    let release = CanonicalRelease {
+        source: SourceKind::Github,
+        external_id: "release-external".into(),
+        tag_name: "v1.0.0".into(),
+        title: Some("Release".into()),
+        original_body: "notes".into(),
+        published_at: Some("2026-01-01T00:00:00Z".into()),
+        source_url: None,
+        author_name: None,
+        is_draft: false,
+        is_prerelease: false,
+        metadata_json: "{}".into(),
+        assets: vec![CanonicalAsset {
+            external_id: "asset-external".into(),
+            name: "octopus.bin".into(),
+            download_url,
+            content_type: Some("application/octet-stream".into()),
+            size_bytes: None,
+            download_count: Some(9),
+        }],
+    };
+    let release_id = repo.upsert_release_with_assets(&project.id, &release).await.unwrap();
+    let mut settings = SettingsRecord::default();
+    settings.mirrors = mirrors;
+    repo.save_settings(&settings).await.unwrap();
+    let clients = NetworkClients::build(&settings).unwrap();
+    let asset_id = repo.get_release(&release_id).await.unwrap().assets[0].id.clone();
+    (repo, clients, asset_id)
+}
+
+fn mirror(id: &str, name: &str, template: String, enabled: bool, sort_order: i64) -> MirrorSetting {
+    MirrorSetting { id: id.into(), name: name.into(), url_template: template, enabled, sort_order }
+}
+
+fn code(error: &DownloadError) -> &str { error.code() }
+
+fn entries(path: &Path) -> Vec<PathBuf> {
+    let mut values: Vec<_> = fs::read_dir(path).unwrap().map(|entry| entry.unwrap().path()).collect();
+    values.sort();
+    values
+}
+
+#[test]
+fn desktop_capability_grants_only_save_and_clipboard_write_access() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities/default.json");
+    let contents = fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("missing desktop capability {}: {error}", path.display()));
+    let capability: serde_json::Value = serde_json::from_str(&contents).unwrap();
+
+    assert_eq!(capability["windows"], serde_json::json!(["main"]));
+    assert_eq!(capability["permissions"], serde_json::json!([
+        "core:default",
+        "dialog:allow-save",
+        "clipboard-manager:allow-write-text",
+    ]));
+    assert!(
+        capability["permissions"].as_array().unwrap().iter().all(|permission| {
+            permission.as_str().is_some_and(|permission| !permission.contains("read"))
+        }),
+        "desktop capability must not grant clipboard read access",
+    );
+
+    let manifest = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
+    assert!(manifest.contains("tauri-plugin-clipboard-manager"));
+    let builder = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs")).unwrap();
+    assert!(builder.contains(".plugin(tauri_plugin_clipboard_manager::init())"));
+}
+
+#[tokio::test]
+async fn release_asset_dto_hides_canonical_url_and_orders_original_before_enabled_mirrors() {
+    let (repo, _, asset_id) = release_fixture(
+        "https://canonical.invalid/private-token".into(),
+        vec![
+            mirror("early", "Early mirror", "https://early.invalid/{url}".into(), true, 10),
+            mirror("disabled", "Disabled mirror", "https://disabled.invalid/{url}".into(), false, 0),
+            mirror("late", "Late mirror", "https://late.invalid/{url}".into(), true, 20),
+        ],
+    ).await;
+    let release_id = repo.list_releases(&repo.list_groups().await.unwrap()[0].projects[0].id).await.unwrap()[0].id.clone();
+
+    let asset = repo.get_release(&release_id).await.unwrap().assets.into_iter().find(|asset| asset.id == asset_id).unwrap();
+    let json = serde_json::to_value(&asset).unwrap();
+
+    assert_eq!(json.get("downloadUrl"), None, "canonical URL must remain DB-only");
+    assert_eq!(json["downloadSources"], serde_json::json!([
+        {"id":"original", "kind":"original", "name":null},
+        {"id":"early", "kind":"mirror", "name":"Early mirror"},
+        {"id":"late", "kind":"mirror", "name":"Late mirror"}
+    ]));
+}
+
+#[tokio::test]
+async fn mirror_template_replaces_every_raw_url_placeholder_without_encoding() {
+    let (base_url, request_target) = capturing_server(b"mirror bytes".to_vec());
+    let canonical = "https://downloads.example.test/releases/a%2Fb?q=x%2Fy";
+    let expected_target = format!("/raw/{canonical}/again/{canonical}");
+    let template = format!("{base_url}/raw/{{url}}/again/{{url}}");
+    let (repo, clients, asset_id) = release_fixture(canonical.into(), vec![mirror("raw", "Raw", template, true, 0)]).await;
+    let temp = tempfile::tempdir().unwrap();
+    let destination = temp.path().join("asset.bin");
+
+    let result = download_asset(&repo, &clients, &asset_id, "raw", &destination).await.unwrap();
+
+    assert_eq!(fs::read(&destination).unwrap(), b"mirror bytes");
+    assert_eq!(result.bytes_written, 12);
+    assert_eq!(request_target.await.unwrap(), expected_target);
+}
+
+#[tokio::test]
+async fn original_uses_configured_proxy_while_mirror_is_direct_and_never_falls_back() {
+    let origin = MockServer::start_async().await;
+    let proxy = MockServer::start_async().await;
+    let original_at_origin = origin.mock_async(|when, then| { when.method(GET).path("/asset"); then.status(200).body("origin"); }).await;
+    let original_at_proxy = proxy.mock_async(|when, then| { when.method(GET).path("/asset"); then.status(200).body("proxy"); }).await;
+    let mirror_at_origin = origin.mock_async(|when, then| { when.method(GET).path("/mirror"); then.status(503).body("mirror unavailable"); }).await;
+    let mirror_at_proxy = proxy.mock_async(|when, then| { when.method(GET).path("/mirror"); then.status(200).body("wrong proxied mirror"); }).await;
+    let mut settings = SettingsRecord::default();
+    settings.proxy_url = Some(proxy.base_url());
+    settings.mirrors = vec![mirror("direct", "Direct", format!("{}/mirror?url={{url}}", origin.base_url()), true, 0)];
+    let (repo, _, asset_id) = release_fixture(format!("{}/asset", origin.base_url()), settings.mirrors.clone()).await;
+    let clients = NetworkClients::build(&settings).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+
+    download_asset(&repo, &clients, &asset_id, "original", temp.path().join("original.bin")).await.unwrap();
+    let error = download_asset(&repo, &clients, &asset_id, "direct", temp.path().join("mirror.bin")).await.unwrap_err();
+
+    assert_eq!(fs::read(temp.path().join("original.bin")).unwrap(), b"proxy");
+    assert_eq!(code(&error), "download_failed");
+    original_at_proxy.assert_hits_async(1).await;
+    original_at_origin.assert_hits_async(0).await;
+    mirror_at_origin.assert_hits_async(1).await;
+    mirror_at_proxy.assert_hits_async(0).await;
+}
+
+#[tokio::test]
+async fn unknown_asset_and_source_return_stable_codes_without_creating_files() {
+    let server = MockServer::start_async().await;
+    let (repo, clients, asset_id) = release_fixture(format!("{}/asset", server.base_url()), vec![]).await;
+    let temp = tempfile::tempdir().unwrap();
+
+    let missing_asset = download_asset(&repo, &clients, "missing", "original", temp.path().join("a.bin")).await.unwrap_err();
+    let missing_source = download_asset(&repo, &clients, &asset_id, "missing", temp.path().join("b.bin")).await.unwrap_err();
+
+    assert_eq!(code(&missing_asset), "asset_not_found");
+    assert_eq!(code(&missing_source), "mirror_not_found");
+    assert!(entries(temp.path()).is_empty());
+}
+
+#[tokio::test]
+async fn http_failure_removes_only_its_own_part_file() {
+    let server = MockServer::start_async().await;
+    server.mock_async(|when, then| { when.method(GET).path("/broken"); then.status(502).body("partial-looking error"); }).await;
+    let (repo, clients, asset_id) = release_fixture(format!("{}/broken", server.base_url()), vec![]).await;
+    let temp = tempfile::tempdir().unwrap();
+    let unrelated = temp.path().join("keep.part");
+    fs::write(&unrelated, b"another download").unwrap();
+
+    let error = download_asset(&repo, &clients, &asset_id, "original", temp.path().join("target.bin")).await.unwrap_err();
+
+    assert_eq!(code(&error), "download_failed");
+    assert_eq!(fs::read(&unrelated).unwrap(), b"another download");
+    assert_eq!(entries(temp.path()), vec![unrelated]);
+}
+
+#[tokio::test]
+async fn successful_download_reports_exact_path_bytes_and_file_contents() {
+    let server = MockServer::start_async().await;
+    let payload = b"\0octopus\xffbinary\r\n";
+    server.mock_async(|when, then| { when.method(GET).path("/binary"); then.status(200).body(payload.as_slice()); }).await;
+    let (repo, clients, asset_id) = release_fixture(format!("{}/binary", server.base_url()), vec![]).await;
+    let temp = tempfile::tempdir().unwrap();
+    let destination = temp.path().join("下载.bin");
+
+    let result = download_asset(&repo, &clients, &asset_id, "original", &destination).await.unwrap();
+
+    assert_eq!(Path::new(&result.path), destination);
+    assert_eq!(result.bytes_written, payload.len() as u64);
+    assert_eq!(fs::read(&destination).unwrap(), payload);
+    assert_eq!(entries(temp.path()), vec![destination]);
+}
+
+#[tokio::test]
+async fn streams_large_chunked_response_without_truncation() {
+    let payload: Vec<u8> = (0..(5 * 1024 * 1024 + 137)).map(|index| (index % 251) as u8).collect();
+    let (url, first_chunk_written, release) = pausing_chunked_server(payload.clone());
+    let (repo, clients, asset_id) = release_fixture(url, vec![]).await;
+    let temp = tempfile::tempdir().unwrap();
+    let destination = temp.path().join("large.bin");
+    let task = tokio::spawn(async move { download_asset(&repo, &clients, &asset_id, "original", &destination).await });
+    first_chunk_written.await.unwrap();
+    release.send(()).unwrap();
+    let result = task.await.unwrap().unwrap();
+
+    assert_eq!(result.bytes_written, payload.len() as u64);
+    assert_eq!(fs::read(&result.path).unwrap(), payload);
+}
+
+#[tokio::test]
+async fn existing_destination_is_unchanged_and_returns_destination_exists() {
+    let server = MockServer::start_async().await;
+    let hit = server.mock_async(|when, then| { when.method(GET).path("/new"); then.status(200).body("new bytes"); }).await;
+    let (repo, clients, asset_id) = release_fixture(format!("{}/new", server.base_url()), vec![]).await;
+    let temp = tempfile::tempdir().unwrap();
+    let destination = temp.path().join("asset.bin");
+    fs::write(&destination, b"valuable existing bytes").unwrap();
+
+    let error = download_asset(&repo, &clients, &asset_id, "original", &destination).await.unwrap_err();
+
+    assert_eq!(code(&error), "destination_exists");
+    assert_eq!(fs::read(&destination).unwrap(), b"valuable existing bytes");
+    hit.assert_hits_async(0).await;
+}
+
+#[tokio::test]
+async fn concurrent_same_target_downloads_never_corrupt_target_or_delete_the_other_part() {
+    let payload = vec![0x5a; 256 * 1024];
+    let server = MockServer::start_async().await;
+    server.mock_async(|when, then| { when.method(GET).path("/race"); then.status(200).body(payload.clone()); }).await;
+    let (repo, clients, asset_id) = release_fixture(format!("{}/race", server.base_url()), vec![]).await;
+    let temp = tempfile::tempdir().unwrap();
+    let destination = temp.path().join("asset.bin");
+
+    let first = download_asset(&repo, &clients, &asset_id, "original", &destination);
+    let second = download_asset(&repo, &clients, &asset_id, "original", &destination);
+    let (a, b) = tokio::join!(first, second);
+
+    assert_eq!([a.is_ok(), b.is_ok()].into_iter().filter(|ok| *ok).count(), 1);
+    let error = if let Err(error) = a { error } else { b.unwrap_err() };
+    assert_eq!(code(&error), "destination_exists");
+    assert_eq!(fs::read(&destination).unwrap(), payload);
+    assert_eq!(entries(temp.path()), vec![destination]);
+}
+
+#[tokio::test]
+async fn destination_created_before_eof_wins_persist_noclobber_race() {
+    let payload = b"streamed download loses race".to_vec();
+    let (url, first_chunk_written, release_eof) = pausing_chunked_server(payload);
+    let (repo, clients, asset_id) = release_fixture(url, vec![]).await;
+    let temp = tempfile::tempdir().unwrap();
+    let destination = temp.path().join("asset.bin");
+    let raced_destination = destination.clone();
+    let task = tokio::spawn(async move { download_asset(&repo, &clients, &asset_id, "original", &raced_destination).await });
+
+    first_chunk_written.await.unwrap();
+    fs::write(&destination, b"racer file must survive").unwrap();
+    release_eof.send(()).unwrap();
+    let error = task.await.unwrap().unwrap_err();
+
+    assert_eq!(code(&error), "destination_exists");
+    assert_eq!(fs::read(&destination).unwrap(), b"racer file must survive");
+    assert_eq!(entries(temp.path()), vec![destination]);
+}
+
+fn pausing_chunked_server(payload: Vec<u8>) -> (String, tokio::sync::oneshot::Receiver<()>, mpsc::Sender<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (release_tx, release_rx) = mpsc::channel();
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        read_request(&mut socket);
+        let midpoint = payload.len() / 2;
+        socket.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").unwrap();
+        write!(socket, "{:x}\r\n", midpoint).unwrap();
+        socket.write_all(&payload[..midpoint]).unwrap();
+        socket.write_all(b"\r\n").unwrap();
+        socket.flush().unwrap();
+        ready_tx.send(()).unwrap();
+        release_rx.recv().unwrap();
+        write!(socket, "{:x}\r\n", payload.len() - midpoint).unwrap();
+        socket.write_all(&payload[midpoint..]).unwrap();
+        socket.write_all(b"\r\n0\r\n\r\n").unwrap();
+    });
+    (format!("http://{address}/chunked"), ready_rx, release_tx)
+}
+fn capturing_server(payload: Vec<u8>) -> (String, tokio::sync::oneshot::Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (target_tx, target_rx) = tokio::sync::oneshot::channel();
+    thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let request = read_request(&mut socket);
+        let first_line = request.lines().next().unwrap();
+        let target = first_line.split_whitespace().nth(1).unwrap().to_owned();
+        target_tx.send(target).unwrap();
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", payload.len()).unwrap();
+        socket.write_all(&payload).unwrap();
+    });
+    (format!("http://{address}"), target_rx)
+}
+
+fn read_request(socket: &mut std::net::TcpStream) -> String {
+    let mut request = Vec::new();
+    let mut buffer = [0_u8; 1024];
+    while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+        let count = socket.read(&mut buffer).unwrap();
+        if count == 0 { break; }
+        request.extend_from_slice(&buffer[..count]);
+    }
+    String::from_utf8(request).unwrap()
+}
+

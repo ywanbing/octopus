@@ -16,6 +16,7 @@ const createdProject: ProjectView = {
   repoUrl: 'https://github.com/octocat/hello-world',
   syncStatus: 'idle',
   syncMessage: null,
+  lastSuccessAt: null,
   latestReleaseId: null,
 };
 
@@ -62,16 +63,46 @@ it('shows a parsed Gitee URL hint', async () => {
   expect(screen.getByText('已识别：Gitee oschina/gitee')).toBeInTheDocument();
 });
 
-it('submits parsed repository details before manual owner and repo fallback', async () => {
+it('synchronizes visible repository fields from each recognized URL and preserves the last valid values', async () => {
+  const user = userEvent.setup();
+  renderDialog();
+  const repositoryUrl = screen.getByLabelText('仓库地址');
+  const source = screen.getByLabelText('来源').closest('.ant-select');
+  const owner = screen.getByLabelText('Owner');
+  const repo = screen.getByLabelText('Repo');
+
+  await user.type(repositoryUrl, 'https://github.com/octocat/hello-world.git');
+  expect.soft(source).toHaveTextContent('GitHub');
+  expect.soft(owner).toHaveValue('octocat');
+  expect.soft(repo).toHaveValue('hello-world');
+
+  await user.clear(repositoryUrl);
+  await user.type(repositoryUrl, 'https://gitee.com/oschina/gitee.git');
+  expect.soft(source).toHaveTextContent('Gitee');
+  expect.soft(owner).toHaveValue('oschina');
+  expect.soft(repo).toHaveValue('gitee');
+
+  await user.clear(repositoryUrl);
+  await user.type(repositoryUrl, 'https://example.com/not/a-repository');
+  expect.soft(source).toHaveTextContent('Gitee');
+  expect.soft(owner).toHaveValue('oschina');
+  expect.soft(repo).toHaveValue('gitee');
+  expect(screen.queryByText(/已识别：/)).not.toBeInTheDocument();
+});
+
+it('submits trimmed manual edits after repository URL synchronization', async () => {
+  const user = userEvent.setup();
   const onSubmit = vi.fn().mockResolvedValue(createdProject);
   renderDialog({ onSubmit });
 
-  await userEvent.type(screen.getByLabelText('仓库地址'), 'https://gitee.com/oschina/gitee.git');
-  await userEvent.type(screen.getByLabelText('Owner'), 'manual-owner');
-  await userEvent.type(screen.getByLabelText('Repo'), 'manual-repo');
-  await userEvent.click(screen.getByRole('button', { name: '添加并同步' }));
+  await user.type(screen.getByLabelText('仓库地址'), 'https://gitee.com/oschina/gitee.git');
+  await user.clear(screen.getByLabelText('Owner'));
+  await user.type(screen.getByLabelText('Owner'), '  manual-owner  ');
+  await user.clear(screen.getByLabelText('Repo'));
+  await user.type(screen.getByLabelText('Repo'), '  manual-repo  ');
+  await user.click(screen.getByRole('button', { name: '添加并同步' }));
 
-  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith('default', 'gitee', 'oschina', 'gitee'));
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith('default', 'gitee', 'manual-owner', 'manual-repo'));
 });
 
 it('renders all Chinese dialog chrome and preserves raw technical labels', () => {

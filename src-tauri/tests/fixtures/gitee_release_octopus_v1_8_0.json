@@ -1,0 +1,23 @@
+{
+  "url": "https://gitee.com/api/v5/repos/mindspore/mindspore/releases/991122",
+  "html_url": "https://gitee.com/mindspore/mindspore/releases/tag/v1.8.0",
+  "id": 991122,
+  "tag_name": "v1.8.0",
+  "target_commitish": "master",
+  "name": "八爪鱼 v1.8.0",
+  "body": "### 新增\n- 支持 Gitee Release\n- 保留原始发布说明\n",
+  "prerelease": true,
+  "created_at": "2026-06-28T10:12:13+08:00",
+  "published_at": "2026-06-28T10:20:00+08:00",
+  "author": { "login": "mindspore", "name": "MindSpore" },
+  "assets": [
+    {
+      "id": 501,
+      "name": "octopus-1.8.0-windows.zip",
+      "content_type": "application/zip",
+      "size": 10485760,
+      "download_count": 7,
+      "browser_download_url": "https://gitee.com/mindspore/mindspore/releases/download/v1.8.0/octopus-1.8.0-windows.zip"
+    }
+  ]
+}

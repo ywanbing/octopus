@@ -11,8 +11,8 @@ const groups: GroupView[] = [
     name: '默认',
     sortOrder: 0,
     projects: [
-      { id: 'github', groupId: 'default', source: 'github', owner: 'cli', repo: 'cli', displayName: 'cli/cli', repoUrl: 'https://github.com/cli/cli', syncStatus: 'ready', syncMessage: null, latestReleaseId: null },
-      { id: 'gitee', groupId: 'default', source: 'gitee', owner: 'mindspore', repo: 'mindspore', displayName: 'mindspore/mindspore', repoUrl: 'https://gitee.com/mindspore/mindspore', syncStatus: 'retrying', syncMessage: 'rate limited', latestReleaseId: null },
+      { id: 'github', groupId: 'default', source: 'github', owner: 'cli', repo: 'cli', displayName: 'cli/cli', repoUrl: 'https://github.com/cli/cli', syncStatus: 'ready', syncMessage: null, lastSuccessAt: null, latestReleaseId: null },
+      { id: 'gitee', groupId: 'default', source: 'gitee', owner: 'mindspore', repo: 'mindspore', displayName: 'mindspore/mindspore', repoUrl: 'https://gitee.com/mindspore/mindspore', syncStatus: 'retrying', syncMessage: 'rate limited', lastSuccessAt: null, latestReleaseId: null },
     ],
   },
   { id: 'desktop', name: 'Desktop Tools', sortOrder: 1, projects: [] },
@@ -44,7 +44,7 @@ describe('Sidebar', () => {
     const navigation = screen.getByRole('navigation', { name: '项目导航' });
     expect(navigation).toHaveClass('project-navigation');
     expect(within(navigation).getByText('工作区')).toBeInTheDocument();
-    expect(within(navigation).getByText('项目')).toBeInTheDocument();
+    expect(within(navigation).queryByRole('heading', { name: '项目' })).not.toBeInTheDocument();
     expect(within(navigation).getByRole('heading', { name: '默认' })).toBeInTheDocument();
     expect(within(navigation).getByRole('heading', { name: 'Desktop Tools' })).toBeInTheDocument();
     expect(within(navigation).getByText('该分组暂无项目')).toBeInTheDocument();
@@ -84,7 +84,7 @@ describe('Sidebar', () => {
 
     const navigation = screen.getByRole('navigation', { name: 'Project navigation' });
     expect(within(navigation).getByText('Workspace')).toBeInTheDocument();
-    expect(within(navigation).getByText('Projects')).toBeInTheDocument();
+    expect(within(navigation).queryByRole('heading', { name: 'Projects' })).not.toBeInTheDocument();
     expect(within(navigation).getByRole('button', { name: 'Add project' })).toBeInTheDocument();
     expect(within(navigation).getByRole('button', { name: 'New group' })).toBeInTheDocument();
     expect(within(navigation).getByRole('heading', { name: 'Default' })).toBeInTheDocument();

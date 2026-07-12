@@ -40,4 +40,13 @@ describe('localization messages', () => {
     expect(messages.en.versionCount('1,234')).toBe('1,234 versions');
     expect(messages.en.recognizedRepository('GitHub', 'octopus/repo')).toBe('Recognized: GitHub octopus/repo');
   });
+
+  it('preserves API, provider, Owner, and Repo terminology in localized settings and repository labels', () => {
+    expect.soft(messages['zh-CN'].providerCredential('libretranslate')).toContain('LibreTranslate API');
+    expect.soft(messages['zh-CN'].providerCredential('google')).toContain('Google API');
+    expect.soft(messages['zh-CN'].repositoryHelp).toContain('Owner');
+    expect.soft(messages['zh-CN'].repositoryHelp).toContain('Repo');
+    expect.soft(messages['zh-CN'].chooseGroupAndRepository).toContain('Owner');
+    expect.soft(messages['zh-CN'].chooseGroupAndRepository).toContain('Repo');
+  });
 });

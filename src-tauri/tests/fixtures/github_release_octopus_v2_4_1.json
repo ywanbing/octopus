@@ -1,0 +1,27 @@
+{
+  "url": "https://api.github.com/repos/octocat/octopus/releases/198754",
+  "html_url": "https://github.com/octocat/octopus/releases/tag/v2.4.1",
+  "id": 198754,
+  "tag_name": "v2.4.1",
+  "target_commitish": "main",
+  "name": "Octopus 2.4.1",
+  "body": "### Fixed\n- Windows tray refresh\n- Preserve original release notes\n",
+  "draft": false,
+  "prerelease": false,
+  "created_at": "2026-06-29T21:00:00Z",
+  "published_at": "2026-06-30T08:15:00Z",
+  "author": { "login": "octocat", "id": 1 },
+  "assets": [
+    {
+      "id": 88001,
+      "name": "octopus-2.4.1-x64.msi",
+      "label": "Windows installer",
+      "content_type": "application/x-msi",
+      "size": 18253619,
+      "download_count": 42,
+      "browser_download_url": "https://github.com/octocat/octopus/releases/download/v2.4.1/octopus-2.4.1-x64.msi",
+      "created_at": "2026-06-30T08:16:00Z",
+      "updated_at": "2026-06-30T08:16:00Z"
+    }
+  ]
+}

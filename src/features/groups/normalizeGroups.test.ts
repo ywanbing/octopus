@@ -12,6 +12,7 @@ const project = (id: string, groupId: string): ProjectView => ({
   repoUrl: `https://github.com/octopus/${id}`,
   syncStatus: 'ready',
   syncMessage: null,
+  lastSuccessAt: null,
   latestReleaseId: null,
 });
 

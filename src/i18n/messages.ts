@@ -14,11 +14,42 @@ export type MessageDictionary = {
   defaultGroup: string;
   releases: string;
   syncNow: string;
+  neverSynced: string;
   language: string;
   languageDescription: string;
   languageSystem: string;
   languageChinese: string;
   languageEnglish: string;
+  loadingSettings: string;
+  settingsLoadFailed: string;
+  settingsSaveFailed: string;
+  networkSettings: string;
+  proxyUrl: string;
+  proxyUrlInvalid: string;
+  mirrorDirectConnection: string;
+  downloadMirrors: string;
+  mirrorName(index: number): string;
+  mirrorUrlTemplate(index: number): string;
+  mirrorEnabled(index: number): string;
+  addMirror: string;
+  removeMirror(index: number): string;
+  moveMirrorUp(index: number): string;
+  moveMirrorDown(index: number): string;
+  translationSettings: string;
+  activeTranslationProvider: string;
+  providerEndpoint(provider: string): string;
+  providerAppId(provider: string): string;
+  providerProjectId(provider: string): string;
+  providerRegion(provider: string): string;
+  providerCredential(provider: string): string;
+  providerFieldRequired: string;
+  credentialConfigured: string;
+  credentialMissing: string;
+  credentialUnavailable: string;
+  clearSavedCredential(provider: string): string;
+  saveSettings: string;
+  savingSettings: string;
+  settingsSaved: string;
   projectNavigation: string;
   emptyGroup: string;
   projectReleaseContent: string;
@@ -33,6 +64,8 @@ export type MessageDictionary = {
   releasesLoadFailed: string;
   releasesLoadFailedDescription: string;
   retry: string;
+  copy: string;
+  copyFailed: string;
   releaseTimeline: string;
   releaseReader: string;
   noReleases: string;
@@ -44,6 +77,13 @@ export type MessageDictionary = {
   translationReady: string;
   translationNotConfigured: string;
   translationUnavailable: string;
+  translateToChinese: string;
+  translatingToChinese: string;
+  viewTranslation: string;
+  viewOriginal: string;
+  translatedContent: string;
+  translationSourceChanged: string;
+  translationFailedRecovery: string;
   releaseNotes: string;
   viewOriginalRelease: string;
   originalContent: string;
@@ -52,6 +92,10 @@ export type MessageDictionary = {
   unknownDownloadCount: string;
   noAssets: string;
   emptyReleaseNotes: string;
+  originalDownloadSource: string;
+  downloadFailed: string;
+  downloadFrom(filename: string, source: string): string;
+  downloadSaved(path: string): string;
   addProjectLoading: string;
   group: string;
   source: string;
@@ -66,6 +110,7 @@ export type MessageDictionary = {
   groupAlreadyExists: string;
   confirm: string;
   syncStatus: Record<SyncStatus, string>;
+  lastSynced(value: string): string;
   versionCount(value: string): string;
   recognizedRepository(source: string, repository: string): string;
   downloadCount(value: string): string;
@@ -83,11 +128,42 @@ export const messages: Record<Locale, MessageDictionary> = {
     defaultGroup: '默认',
     releases: 'Release',
     syncNow: '立即同步',
+    neverSynced: '未同步',
     language: '语言',
     languageDescription: '选择 Octopus 的界面语言',
     languageSystem: '系统默认',
     languageChinese: '中文',
     languageEnglish: 'English',
+    loadingSettings: '正在加载设置',
+    settingsLoadFailed: '无法加载设置',
+    settingsSaveFailed: '无法保存设置，请重试。',
+    networkSettings: '网络',
+    proxyUrl: '代理地址',
+    proxyUrlInvalid: '代理地址必须是 http 或 https URL，且不能包含用户名或密码。',
+    mirrorDirectConnection: '镜像始终直接连接，即使配置了代理。',
+    downloadMirrors: '下载镜像',
+    mirrorName: (index) => `镜像 ${index} 名称`,
+    mirrorUrlTemplate: (index) => `镜像 ${index} URL 模板`,
+    mirrorEnabled: (index) => `启用镜像 ${index}`,
+    addMirror: '添加镜像',
+    removeMirror: (index) => `删除镜像 ${index}`,
+    moveMirrorUp: (index) => `上移镜像 ${index}`,
+    moveMirrorDown: (index) => `下移镜像 ${index}`,
+    translationSettings: '翻译',
+    activeTranslationProvider: '当前翻译服务',
+    providerEndpoint: (provider) => `${provider} 服务地址`,
+    providerAppId: (provider) => `${provider} App ID`,
+    providerProjectId: (provider) => `${provider} 项目 ID`,
+    providerRegion: (provider) => `${provider} 区域`,
+    providerCredential: (provider) => provider === 'libretranslate' ? 'LibreTranslate API 密钥' : provider === 'baidu' ? 'Baidu 密钥' : provider === 'google' ? 'Google API 密钥' : 'Microsoft 订阅密钥',
+    providerFieldRequired: '此字段为必填项。',
+    credentialConfigured: '凭据已配置',
+    credentialMissing: '凭据未配置',
+    credentialUnavailable: '无法读取凭据状态',
+    clearSavedCredential: (provider) => `清除已保存的 ${provider} 凭据`,
+    saveSettings: '保存设置',
+    savingSettings: '正在保存设置',
+    settingsSaved: '设置已保存',
     projectNavigation: '项目导航',
     emptyGroup: '该分组暂无项目',
     projectReleaseContent: '项目版本内容',
@@ -102,6 +178,8 @@ export const messages: Record<Locale, MessageDictionary> = {
     releasesLoadFailed: '版本加载失败',
     releasesLoadFailedDescription: '无法读取项目版本，请重试。',
     retry: '重试',
+    copy: '复制',
+    copyFailed: '复制失败，请重试。',
     releaseTimeline: 'Release timeline',
     releaseReader: 'Release reader',
     noReleases: '没有找到 Release 或 Tag',
@@ -114,6 +192,13 @@ export const messages: Record<Locale, MessageDictionary> = {
     translationNotConfigured: '中文未配置',
     translationUnavailable: '中文翻译未配置，当前显示原文更新内容。',
     releaseNotes: 'Release notes',
+    translateToChinese: '翻译为中文',
+    translatingToChinese: '正在翻译为中文',
+    viewTranslation: '查看译文',
+    viewOriginal: '查看原文',
+    translatedContent: '中文译文',
+    translationSourceChanged: 'Release 已更改，请重新翻译。',
+    translationFailedRecovery: '翻译失败，请重试。',
     viewOriginalRelease: '在浏览器中查看原始发布页',
     originalContent: '原始更新内容',
     assets: '附件',
@@ -121,12 +206,16 @@ export const messages: Record<Locale, MessageDictionary> = {
     unknownDownloadCount: '下载数未知',
     noAssets: '没有附件',
     emptyReleaseNotes: '该版本没有发布说明',
+    originalDownloadSource: '原始地址',
+    downloadFailed: '下载失败，请重试。',
+    downloadFrom: (filename, source) => `从 ${source} 下载 ${filename}`,
+    downloadSaved: (path) => `已保存到 ${path}`,
     addProjectLoading: '正在创建默认分组，请稍候再添加项目。',
     group: '分组',
     source: '来源',
     repositoryUrl: '仓库地址',
     repositoryHelp: '可粘贴 GitHub/Gitee 仓库地址，或手动填写 Owner 与 Repo。',
-    chooseGroupAndRepository: '请选择分组并填写仓库 owner/repo',
+    chooseGroupAndRepository: '请选择分组并填写仓库 Owner/Repo',
     addFailed: '添加失败',
     cancel: '取消',
     addAndSync: '添加并同步',
@@ -142,6 +231,7 @@ export const messages: Record<Locale, MessageDictionary> = {
       failed: '同步失败',
       idle: '未同步',
     },
+    lastSynced: (value) => `最近同步：${value}`,
     versionCount: (value) => `${value} 个版本`,
     recognizedRepository: (source, repository) => `已识别：${source} ${repository}`,
     downloadCount: (value) => `${value} 次下载`,
@@ -157,11 +247,42 @@ export const messages: Record<Locale, MessageDictionary> = {
     defaultGroup: 'Default',
     releases: 'Releases',
     syncNow: 'Sync now',
+    neverSynced: 'Never',
     language: 'Language',
     languageDescription: 'Choose the Octopus interface language',
     languageSystem: 'System default',
     languageChinese: '中文',
     languageEnglish: 'English',
+    loadingSettings: 'Loading settings',
+    settingsLoadFailed: 'Could not load settings',
+    settingsSaveFailed: 'Could not save settings. Try again.',
+    networkSettings: 'Network',
+    proxyUrl: 'Proxy URL',
+    proxyUrlInvalid: 'Proxy URL must use http or https and cannot include a username or password.',
+    mirrorDirectConnection: 'Mirrors always connect directly, even when a proxy is configured.',
+    downloadMirrors: 'Download mirrors',
+    mirrorName: (index) => `Mirror ${index} name`,
+    mirrorUrlTemplate: (index) => `Mirror ${index} URL template`,
+    mirrorEnabled: (index) => `Enable mirror ${index}`,
+    addMirror: 'Add mirror',
+    removeMirror: (index) => `Remove mirror ${index}`,
+    moveMirrorUp: (index) => `Move mirror ${index} up`,
+    moveMirrorDown: (index) => `Move mirror ${index} down`,
+    translationSettings: 'Translation',
+    activeTranslationProvider: 'Active translation provider',
+    providerEndpoint: (provider) => `${provider} endpoint`,
+    providerAppId: (provider) => `${provider} app ID`,
+    providerProjectId: (provider) => `${provider} project ID`,
+    providerRegion: (provider) => `${provider} region`,
+    providerCredential: (provider) => provider === 'libretranslate' ? 'LibreTranslate API key' : provider === 'baidu' ? 'Baidu secret' : provider === 'google' ? 'Google API key' : 'Microsoft subscription key',
+    providerFieldRequired: 'This field is required.',
+    credentialConfigured: 'Credential configured',
+    credentialMissing: 'Credential missing',
+    credentialUnavailable: 'Credential status unavailable',
+    clearSavedCredential: (provider) => `Clear saved ${provider} credential`,
+    saveSettings: 'Save settings',
+    savingSettings: 'Saving settings',
+    settingsSaved: 'Settings saved',
     projectNavigation: 'Project navigation',
     emptyGroup: 'No projects in this group',
     projectReleaseContent: 'Project release content',
@@ -176,6 +297,8 @@ export const messages: Record<Locale, MessageDictionary> = {
     releasesLoadFailed: 'Could not load releases',
     releasesLoadFailedDescription: 'Could not read project releases. Please try again.',
     retry: 'Retry',
+    copy: 'Copy',
+    copyFailed: 'Copy failed. Try again.',
     releaseTimeline: 'Release timeline',
     releaseReader: 'Release reader',
     noReleases: 'No releases or tags found',
@@ -187,6 +310,13 @@ export const messages: Record<Locale, MessageDictionary> = {
     translationReady: 'Chinese translation ready',
     translationNotConfigured: 'Chinese translation not configured',
     translationUnavailable: 'Chinese translation is not configured. Showing the original release content.',
+    translateToChinese: 'Translate to Chinese',
+    translatingToChinese: 'Translating to Chinese',
+    viewTranslation: 'View translation',
+    viewOriginal: 'View original',
+    translatedContent: 'Chinese translation',
+    translationSourceChanged: 'The release changed. Translate again.',
+    translationFailedRecovery: 'Translation failed. Please try again.',
     releaseNotes: 'Release notes',
     viewOriginalRelease: 'View original release in browser',
     originalContent: 'Original release content',
@@ -195,6 +325,10 @@ export const messages: Record<Locale, MessageDictionary> = {
     unknownDownloadCount: 'Unknown download count',
     noAssets: 'No assets',
     emptyReleaseNotes: 'This release has no notes.',
+    originalDownloadSource: 'Original',
+    downloadFailed: 'Download failed. Try again.',
+    downloadFrom: (filename, source) => `Download ${filename} from ${source}`,
+    downloadSaved: (path) => `Saved to ${path}`,
     addProjectLoading: 'Creating the default group. Please wait before adding a project.',
     group: 'Group',
     source: 'Source',
@@ -216,6 +350,7 @@ export const messages: Record<Locale, MessageDictionary> = {
       failed: 'Sync failed',
       idle: 'Not synced',
     },
+    lastSynced: (value) => `Last synced: ${value}`,
     versionCount: (value) => `${value} versions`,
     recognizedRepository: (source, repository) => `Recognized: ${source} ${repository}`,
     downloadCount: (value) => `${value} downloads`,

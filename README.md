@@ -1,37 +1,38 @@
-# octopus
+# Octopus
 
-#### 介绍
-用来查看你关注的软件的更新历史
+Octopus 是桌面优先的开源软件版本更新记录应用，用来查看你关注的软件和开源库的更新历史。
 
-#### 软件架构
-软件架构说明
+## 第一版能力
 
+- 添加 GitHub 或 Gitee 项目到本地分组。
+- 按“分组 → 项目”切换关注的软件。
+- 查看版本号、发布时间、来源链接、附件列表和原始发布说明。
+- 数据全部保存到本机 SQLite：分组、项目、release、附件、同步状态和翻译占位都在本地。
+- 中文翻译第一版只保留状态和数据结构；界面始终显示原文，并提示“中文翻译未配置”。
 
-#### 安装教程
+## 技术栈
 
-1.  xxxx
-2.  xxxx
-3.  xxxx
+- Tauri 2 桌面壳。
+- React + Vite + TypeScript 渲染器。
+- Rust 后端负责 SQLite、GitHub/Gitee provider、同步状态和 Tauri commands。
+- 前端只负责界面状态和调用 commands，不直连数据库。
 
-#### 使用说明
+## 开发命令
 
-1.  xxxx
-2.  xxxx
-3.  xxxx
+```bash
+npm install
+npm run test
+npm run build
+npm run tauri dev
+```
 
-#### 参与贡献
+Rust 后端测试：
 
-1.  Fork 本仓库
-2.  新建 Feat_xxx 分支
-3.  提交代码
-4.  新建 Pull Request
+```bash
+cd src-tauri
+cargo test
+```
 
+## 当前边界
 
-#### 特技
-
-1.  使用 Readme\_XXX.md 来支持不同的语言，例如 Readme\_en.md, Readme\_zh.md
-2.  Gitee 官方博客 [blog.gitee.com](https://blog.gitee.com)
-3.  你可以 [https://gitee.com/explore](https://gitee.com/explore) 这个地址来了解 Gitee 上的优秀开源项目
-4.  [GVP](https://gitee.com/gvp) 全称是 Gitee 最有价值开源项目，是综合评定出的优秀开源项目
-5.  Gitee 官方提供的使用手册 [https://gitee.com/help](https://gitee.com/help)
-6.  Gitee 封面人物是一档用来展示 Gitee 会员风采的栏目 [https://gitee.com/gitee-stars/](https://gitee.com/gitee-stars/)
+第一版不支持账号同步、云同步、私有仓库、npm/PyPI、系统通知、后台托盘、真实 AI/机器翻译或移动端项目。多端预留只体现在 React UI 与 Rust command API 分离、provider 抽象和响应式 CSS。
