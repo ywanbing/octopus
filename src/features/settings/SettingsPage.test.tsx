@@ -141,6 +141,30 @@ describe('SettingsPage categorized settings', () => {
     expect(mirrors).toHaveFocus();
   });
 
+  it.each([
+    { action: 'save and switch' as const },
+    { action: 'discard changes' as const },
+  ])('focuses the target category after $action closes the dirty-category dialog', async ({ action }) => {
+    getSettings.mockResolvedValue(loadedSettings);
+    saveNetworkSettings.mockResolvedValue({ ...loadedSettings, proxyUrl: 'https://canonical.example' });
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Network');
+    const proxy = screen.getByRole('textbox', { name: /proxy url/i });
+    await user.clear(proxy);
+    await user.type(proxy, 'https://edited.example');
+    const target = await categoryButton('Download sources');
+    await user.click(target);
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: new RegExp(action, 'i') }));
+
+    expect(await screen.findByRole('heading', { name: 'Download sources' })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await waitFor(() => expect(target).toHaveFocus());
+    expect(document.body).not.toHaveFocus();
+  });
+
+
   it('discards only the dirty category, restores its canonical value, and switches', async () => {
     getSettings.mockResolvedValue(loadedSettings);
     renderSettings();
@@ -473,6 +497,33 @@ describe('SettingsPage categorized settings', () => {
     const request = saveTranslationSettings.mock.calls[0][0];
     const baidu = request.translationProviders.find((provider) => provider.providerId === 'baidu');
     expect(baidu).toMatchObject({ credential: null, clearCredential: true });
+  });
+
+  it('keeps a newer credential-clear cancellation dirty after the pending save returns canonical missing', async () => {
+    const initial = { ...loadedSettings, activeTranslationProvider: 'libretranslate' as const };
+    const pending = deferred<Settings>();
+    getSettings.mockResolvedValue(initial);
+    saveTranslationSettings.mockReturnValue(pending.promise);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    const clear = screen.getByRole('checkbox', { name: /clear saved baidu credential/i });
+    await user.click(clear);
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
+    await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
+
+    await user.click(clear);
+    expect(clear).not.toBeChecked();
+    pending.resolve({
+      ...initial,
+      translationProviders: initial.translationProviders.map((provider) =>
+        provider.providerId === 'baidu' ? { ...provider, credentialStatus: 'missing' as const } : provider),
+    });
+    await waitFor(() => expect(screen.queryByText('Saving settings')).not.toBeInTheDocument());
+
+    await user.click(await categoryButton('Network'));
+    expect(screen.getByRole('dialog', { name: /save translation settings/i })).toBeInTheDocument();
   });
 
   it.each([

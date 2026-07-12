@@ -129,10 +129,12 @@ export function SettingsPage() {
         ? { status: 'saved', errorMessage: null }
         : { status: 'idle', errorMessage: null },
     }));
-    if (target && unchanged) setActiveCategory(target);
     if (target) {
+      const trigger = pendingTrigger.current;
+      if (unchanged) setActiveCategory(target);
       setPendingCategory(null);
       pendingTrigger.current = null;
+      window.setTimeout(() => trigger?.focus(), 0);
     }
   };
 
@@ -200,15 +202,18 @@ export function SettingsPage() {
 
   const discardAndSwitch = () => {
     if (!pendingCategory || !draftRef.current || !baselineRef.current) return;
+    const target = pendingCategory;
+    const trigger = pendingTrigger.current;
     const next = resetCategoryDraft(activeCategory, draftRef.current, baselineRef.current);
     draftRef.current = next;
     setDraft(next);
     if (activeCategory !== 'general') {
       setSaveStates((current) => ({ ...current, [activeCategory]: { status: 'idle', errorMessage: null } }));
     }
-    setActiveCategory(pendingCategory);
+    setActiveCategory(target);
     setPendingCategory(null);
     pendingTrigger.current = null;
+    window.setTimeout(() => trigger?.focus(), 0);
   };
 
   const categoryErrors: Partial<Record<PersistedSettingsCategory, string | null>> = {

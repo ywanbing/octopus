@@ -36,3 +36,20 @@
 - 状态隔离：三个持久化分类分别维护 `status/errorMessage`，面板与导航只读取对应分类记录。
 - 切换：干净分类立即切换；脏分类支持保存、放弃、取消；保存失败保留草稿并停留原分类；若保存期间继续编辑，成功后不自动切换。
 - 切除：应用、Tauri 与测试调用方均不再定义或调用旧整体保存符号，没有别名、shim 或废弃导出。
+
+## Important 评审回归测试（RED）
+
+- 命令：`npm test -- src/features/settings/SettingsPage.test.tsx src/features/settings/settingsDraft.test.ts`
+- 结果：`SettingsPage.test.tsx` 的 31 个测试中仅新增的 3 个 case 失败；`settingsDraft.test.ts` 全部通过。两个文件原有的 63 个测试保持绿色，无无关失败。
+- 凭据清除竞态：`keeps a newer credential-clear cancellation dirty after the pending save returns canonical missing` 在 `expect(screen.getByRole('dialog', { name: /save translation settings/i })).toBeInTheDocument()` 失败；实际直接切换到 Network，说明 pending 期间取消清除的较新意图被 canonical `missing` 响应折叠进 clean baseline。
+- 焦点恢复（保存并切换）：`focuses the target category after 'save and switch' closes the dirty-category dialog` 在 `await waitFor(() => expect(target).toHaveFocus())` 失败；期望焦点位于已激活的 Download sources 分类按钮，实际焦点位于 `document.body`。
+- 焦点恢复（放弃更改）：`focuses the target category after 'discard changes' closes the dirty-category dialog` 在同一 `toHaveFocus()` 断言失败；期望焦点位于已激活的 Download sources 分类按钮，实际焦点位于 `document.body`。测试同时保留 `expect(document.body).not.toHaveFocus()`，用于修复后明确约束焦点不得回落到 body。
+
+## Important 评审回归修复（GREEN）
+
+- 凭据对账：以提交快照为边界比较 `credential` 与 `clearCredential`；pending 期间产生的新凭据控制意图保留原草稿状态，与最新 canonical baseline 分离，因此仍为 dirty，且不构造或回填任何 secret。
+- 焦点归属：保存并切换、放弃、取消与 Escape 均由 `SettingsPage` 捕获并恢复尝试切换的分类按钮；关闭前保留按钮引用，渲染完成后显式聚焦，并关闭 Ant Modal 自带的 trigger 恢复，避免多焦点所有者竞态及 `body` 回退。
+- 自审：其他 pending 文本、provider 与镜像编辑仍按提交快照逐字段保留；保存期间 revision 改变时保持当前分类；取消与 Escape 共用同一关闭和焦点恢复路径。
+- 测试：`npm test -- src/features/settings/SettingsPage.test.tsx src/features/settings/settingsDraft.test.ts`，结果 `2 passed`、`66 passed (66)`。
+- 构建：`npm run build`，`tsc` 与 Vite 构建成功；仅保留既有的大 chunk 警告。
+- 提交信息：`修复：保持凭据意图并恢复分类焦点`。

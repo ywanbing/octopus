@@ -187,13 +187,17 @@ export function reconcileCategorySaveSuccess(
       );
       if (!submittedProvider || !canonicalProvider) return currentProvider;
       const credentialWasSubmitted = Boolean(submittedProvider.credential.trim()) || submittedProvider.clearCredential;
+      const credentialIntentChanged = currentProvider.credential !== submittedProvider.credential
+        || currentProvider.clearCredential !== submittedProvider.clearCredential;
       return {
         ...canonicalProvider,
         endpoint: currentProvider.endpoint === submittedProvider.endpoint ? canonicalProvider.endpoint : currentProvider.endpoint,
         appId: currentProvider.appId === submittedProvider.appId ? canonicalProvider.appId : currentProvider.appId,
         projectId: currentProvider.projectId === submittedProvider.projectId ? canonicalProvider.projectId : currentProvider.projectId,
         region: currentProvider.region === submittedProvider.region ? canonicalProvider.region : currentProvider.region,
-        credentialStatus: credentialWasSubmitted ? canonicalProvider.credentialStatus : currentProvider.credentialStatus,
+        credentialStatus: credentialIntentChanged
+          ? currentProvider.credentialStatus
+          : credentialWasSubmitted ? canonicalProvider.credentialStatus : currentProvider.credentialStatus,
         credential: currentProvider.credential === submittedProvider.credential
           ? canonicalProvider.credential
           : currentProvider.credential,

@@ -29,6 +29,7 @@ export function UnsavedSettingsDialog({ current, target, saving, onSaveAndSwitch
 
   return <Modal
     open
+    focusTriggerAfterClose={false}
     title={t.unsavedCategoryTitle(labels[current])}
     closable={!saving}
     maskClosable={!saving}
