@@ -776,6 +776,31 @@ describe('ContentPage release workspace', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
     });
 
+    it.each(['resolve', 'reject'] as const)('does not update or schedule timers after an unmounted pending download %s', async (settlement) => {
+      vi.useFakeTimers();
+      useEnglishLocale();
+      const pending = deferred<DownloadTask>();
+      startDownload.mockReturnValue(pending.promise);
+      const view = renderContentPage();
+      const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const asset = screen.getByRole('listitem', { name: releases[0].assets[0].name });
+
+      fireEvent.click(within(asset).getByRole('button', { name: /from Original$/ }));
+      expect(within(asset).getByText('Adding to downloads…')).toBeInTheDocument();
+      view.unmount();
+
+      await act(async () => {
+        if (settlement === 'resolve') pending.resolve(downloadTask('asset-windows', 'original'));
+        else pending.reject(new Error('download creation failed'));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(setTimeoutSpy.mock.calls.filter((call) => call[1] === 3_000)).toHaveLength(0);
+      expect(consoleError).not.toHaveBeenCalled();
+    });
+
     it('keeps successful creation notice timeouts independent between assets', async () => {
       vi.useFakeTimers();
       useEnglishLocale();

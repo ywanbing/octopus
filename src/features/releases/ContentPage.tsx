@@ -235,8 +235,16 @@ function AssetDownloadRow({ asset, formatNumber }: { asset: ReleaseAssetView; fo
   const [notice, setNotice] = useState<{ kind: 'pending' | 'success' | 'error'; text: string } | null>(null);
   const queryClient = useQueryClient();
   const successNoticeTimer = useRef<number | null>(null);
-  useEffect(() => () => {
-    if (successNoticeTimer.current !== null) window.clearTimeout(successNoticeTimer.current);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (successNoticeTimer.current !== null) {
+        window.clearTimeout(successNoticeTimer.current);
+        successNoticeTimer.current = null;
+      }
+    };
   }, []);
   const startDownload = async (sourceId: string) => {
     if (successNoticeTimer.current !== null) {
@@ -247,15 +255,16 @@ function AssetDownloadRow({ asset, formatNumber }: { asset: ReleaseAssetView; fo
     setNotice({ kind: 'pending', text: t.downloadStarting });
     try {
       await cacheDownloadCommandResult(queryClient, startDownloadCommand(asset.id, sourceId));
+      if (!mounted.current) return;
       setNotice({ kind: 'success', text: t.downloadQueued });
       successNoticeTimer.current = window.setTimeout(() => {
         successNoticeTimer.current = null;
-        setNotice((current) => current?.kind === 'success' ? null : current);
+        if (mounted.current) setNotice((current) => current?.kind === 'success' ? null : current);
       }, DOWNLOAD_SUCCESS_NOTICE_MS);
     } catch {
-      setNotice({ kind: 'error', text: t.downloadFailed });
+      if (mounted.current) setNotice({ kind: 'error', text: t.downloadFailed });
     } finally {
-      setCreating(false);
+      if (mounted.current) setCreating(false);
     }
   };
   return <li aria-label={asset.name}>
