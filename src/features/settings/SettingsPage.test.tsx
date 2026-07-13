@@ -1,3 +1,5 @@
+// @ts-expect-error -- Vitest runs in Node, while the production TypeScript project intentionally omits Node declarations.
+import { readFileSync } from 'node:fs';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent, { type UserEvent } from '@testing-library/user-event';
@@ -29,6 +31,21 @@ const loadedSettings = {
     { providerId: 'microsoft', endpoint: null, appId: null, projectId: null, region: 'eastasia', credentialStatus: 'missing' },
   ],
 } satisfies Settings;
+
+const stylesCss = readFileSync('src/styles.css', 'utf8') as string;
+
+function declarationFor(selector: string, property: string) {
+  const ruleStart = stylesCss.indexOf(`\n${selector} {`);
+  const declarationStart = stylesCss.indexOf('{', ruleStart) + 1;
+  const declarationEnd = stylesCss.indexOf('}', declarationStart);
+  if (ruleStart < 0 || declarationStart === 0 || declarationEnd < 0) throw new Error(`Missing CSS rule for ${selector}`);
+
+  const declaration = stylesCss.slice(declarationStart, declarationEnd)
+    .split(';')
+    .map((part: string) => part.trim())
+    .find((part: string) => part.startsWith(`${property}:`));
+  return declaration?.slice(property.length + 1).trim() ?? '';
+}
 
 const getSettings = vi.mocked(commands.getSettings);
 const saveNetworkSettings = vi.mocked(commands.saveNetworkSettings);
@@ -92,6 +109,17 @@ beforeEach(() => {
 });
 
 describe('SettingsPage categorized settings', () => {
+  it('centers the fixed-width settings content and gives System default more room', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    localStorage.setItem('octopus.locale', 'en');
+    renderSettings();
+
+    expect(await screen.findByRole('radio', { name: 'System default' })).toBeInTheDocument();
+    expect(declarationFor('.settings-detail', 'justify-items')).toBe('center');
+    expect(declarationFor('.settings-panel,\n.settings-feedback', 'width')).toBe('min(760px, 100%)');
+    expect(declarationFor('.settings-section--language .ant-radio-wrapper', 'flex')).toBe('1');
+    expect(declarationFor('.settings-section--language .ant-radio-wrapper:first-child', 'flex-grow')).toBe('1.5');
+  });
   it('shows four settings categories without a duplicate application title', async () => {
     getSettings.mockResolvedValue(loadedSettings);
     renderSettings();

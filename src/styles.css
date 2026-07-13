@@ -1020,6 +1020,7 @@ select:focus-visible,
   min-height: 0;
   display: grid;
   align-content: start;
+  justify-items: center;
   gap: 20px;
   padding: 24px;
   overflow-y: auto;
@@ -1114,6 +1115,10 @@ select:focus-visible,
   color: var(--text-soft);
   font-size: 11px;
   white-space: nowrap;
+}
+
+.settings-section--language .ant-radio-wrapper:first-child {
+  flex-grow: 1.5;
 }
 
 .settings-section--language .ant-radio-wrapper + .ant-radio-wrapper {
