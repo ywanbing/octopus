@@ -4,8 +4,9 @@ use octopus_lib::db::repository::Repository;
 use octopus_lib::runtime::RuntimeServices;
 use octopus_lib::settings::credentials::{CredentialError, CredentialStore};
 use octopus_lib::settings::{
-    save_mirror_settings, save_network_settings, save_translation_settings, CredentialStatus,
-    MirrorSetting, MirrorSettingInput, SaveMirrorSettingsRequest, SaveNetworkSettingsRequest,
+    save_download_settings, save_mirror_settings, save_network_settings,
+    save_translation_settings, CredentialStatus, MirrorSetting, MirrorSettingInput,
+    SaveDownloadSettingsRequest, SaveMirrorSettingsRequest, SaveNetworkSettingsRequest,
     SaveTranslationSettingsRequest, SettingsError, SettingsRecord, SettingsView,
     TranslationProviderId, TranslationProviderInput, TranslationProviderRecord,
 };
@@ -26,6 +27,8 @@ async fn migration_0002_creates_singleton_defaults_and_four_provider_rows() {
 
     assert_eq!(settings.proxy_url, None);
     assert!(settings.mirrors.is_empty());
+    assert_eq!(settings.download_directory, None);
+    assert_eq!(sqlite_download_directory(&path).await, None);
     assert_eq!(
         settings.active_translation_provider,
         TranslationProviderId::LibreTranslate
@@ -87,6 +90,23 @@ async fn settings_survive_closing_and_reopening_a_file_database_with_mirror_orde
         vec!["Second", "First"]
     );
 }
+
+#[tokio::test]
+async fn download_directory_survives_persisting_and_reopening_a_file_database() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("octopus.sqlite");
+    let mut expected = SettingsRecord::default();
+    expected.download_directory = Some("D:/Octopus Downloads".into());
+
+    {
+        let repo = Repository::new_file(&path).await.unwrap();
+        repo.persist_settings(&expected).await.unwrap();
+    }
+
+    let reopened = Repository::new_file(&path).await.unwrap();
+    assert_record_matches(&reopened.get_settings().await.unwrap(), &expected);
+}
+
 
 #[tokio::test]
 async fn network_save_changes_only_proxy_and_returns_complete_view() {
@@ -210,6 +230,43 @@ async fn translation_save_changes_only_translation_and_preserves_network() {
         ],
     );
 }
+
+#[tokio::test]
+async fn download_save_changes_only_directory_and_returns_complete_view() {
+    let harness = Harness::new().await;
+    harness.store.seed(TranslationProviderId::Google, "download-google-secret");
+    let initial = record(
+        Some("http://proxy.example:8080"),
+        vec![mirror("m1", "Primary", "https://mirror.example/{url}", true, 0)],
+        TranslationProviderId::LibreTranslate,
+    );
+    install_record(&harness, &initial).await;
+
+    let view = harness
+        .save_download(SaveDownloadSettingsRequest {
+            download_directory: "D:/Selected Downloads".into(),
+        })
+        .await
+        .unwrap();
+    let saved = harness.repo.get_settings().await.unwrap();
+
+    assert_eq!(saved.download_directory.as_deref(), Some("D:/Selected Downloads"));
+    assert_eq!(saved.proxy_url, initial.proxy_url);
+    assert_eq!(saved.mirrors, initial.mirrors);
+    assert_eq!(saved.active_translation_provider, initial.active_translation_provider);
+    assert_eq!(saved.translation_providers, initial.translation_providers);
+    assert_canonical_view(
+        &view,
+        &saved,
+        [
+            (TranslationProviderId::LibreTranslate, CredentialStatus::Missing),
+            (TranslationProviderId::Baidu, CredentialStatus::Missing),
+            (TranslationProviderId::Google, CredentialStatus::Configured),
+            (TranslationProviderId::Microsoft, CredentialStatus::Missing),
+        ],
+    );
+}
+
 
 #[tokio::test]
 async fn mirror_download_clients_bypass_the_configured_canonical_proxy() {
@@ -722,6 +779,14 @@ impl Harness {
             .await
     }
 
+    async fn save_download(
+        &self,
+        request: SaveDownloadSettingsRequest,
+    ) -> Result<SettingsView, SettingsError> {
+        save_download_settings(&self.repo, &self.runtime, &self.store, &self.save_lock, request)
+            .await
+    }
+
     async fn runtime_snapshot(&self) -> RuntimeRouting {
         let (proxy_url, mirrors, active_provider) = self.runtime.read().await.routing_snapshot();
         (
@@ -875,6 +940,7 @@ fn record(
 ) -> SettingsRecord {
     SettingsRecord {
         proxy_url: proxy_url.map(str::to_owned),
+        download_directory: Some("C:/Octopus Downloads".into()),
         mirrors,
         active_translation_provider,
         translation_providers: provider_records(),
@@ -977,6 +1043,7 @@ fn assert_canonical_view(
     expected_statuses: [(TranslationProviderId, CredentialStatus); 4],
 ) {
     assert_eq!(actual.proxy_url, expected.proxy_url);
+    assert_eq!(actual.download_directory, expected.download_directory);
     assert_eq!(actual.mirrors, expected.mirrors);
     assert_eq!(actual.active_translation_provider, expected.active_translation_provider);
     assert_eq!(
@@ -1013,6 +1080,7 @@ fn assert_canonical_view(
 
 fn assert_record_matches(actual: &SettingsRecord, expected: &SettingsRecord) {
     assert_eq!(actual.proxy_url, expected.proxy_url);
+    assert_eq!(actual.download_directory, expected.download_directory);
     assert_eq!(actual.active_translation_provider, expected.active_translation_provider);
     assert_eq!(actual.mirrors.len(), expected.mirrors.len());
     for (actual, expected) in actual.mirrors.iter().zip(&expected.mirrors) {
@@ -1057,4 +1125,15 @@ async fn sqlite_singleton_row_count(path: &std::path::Path) -> i64 {
         .await
         .unwrap()
         .get("count")
+}
+
+async fn sqlite_download_directory(path: &std::path::Path) -> Option<String> {
+    let mut connection = SqliteConnection::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    sqlx::query("SELECT download_directory FROM app_settings WHERE id=1")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap()
+        .get("download_directory")
 }

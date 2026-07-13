@@ -47,10 +47,10 @@ impl TranslationProviderRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SettingsRecord { pub proxy_url: Option<String>, pub mirrors: Vec<MirrorSetting>, pub active_translation_provider: TranslationProviderId, pub translation_providers: Vec<TranslationProviderRecord> }
+pub struct SettingsRecord { pub proxy_url: Option<String>, pub download_directory: Option<String>, pub mirrors: Vec<MirrorSetting>, pub active_translation_provider: TranslationProviderId, pub translation_providers: Vec<TranslationProviderRecord> }
 
 impl Default for SettingsRecord {
-    fn default() -> Self { Self { proxy_url: None, mirrors: Vec::new(), active_translation_provider: TranslationProviderId::LibreTranslate, translation_providers: TranslationProviderId::ALL.into_iter().map(TranslationProviderRecord::default_for).collect() } }
+    fn default() -> Self { Self { proxy_url: None, download_directory: None, mirrors: Vec::new(), active_translation_provider: TranslationProviderId::LibreTranslate, translation_providers: TranslationProviderId::ALL.into_iter().map(TranslationProviderRecord::default_for).collect() } }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -61,6 +61,10 @@ pub struct TranslationProviderInput { pub provider_id: TranslationProviderId, pu
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveNetworkSettingsRequest { pub proxy_url: Option<String> }
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveDownloadSettingsRequest { pub download_directory: String }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,7 +88,7 @@ pub struct TranslationProviderView { pub provider_id: TranslationProviderId, pub
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SettingsView { pub proxy_url: Option<String>, pub mirrors: Vec<MirrorSetting>, pub active_translation_provider: TranslationProviderId, pub translation_providers: Vec<TranslationProviderView> }
+pub struct SettingsView { pub proxy_url: Option<String>, pub download_directory: Option<String>, pub mirrors: Vec<MirrorSetting>, pub active_translation_provider: TranslationProviderId, pub translation_providers: Vec<TranslationProviderView> }
 
 #[derive(Debug, thiserror::Error)]
 pub enum SettingsError {
@@ -128,6 +132,20 @@ pub async fn save_network_settings<S: CredentialStore + ?Sized>(
     record.proxy_url = validate_proxy_url(request.proxy_url.as_deref()).map_err(SettingsError::InvalidSettings)?;
     persist_settings_candidate(repo, runtime, store, record, HashMap::new()).await
 }
+
+pub async fn save_download_settings<S: CredentialStore + ?Sized>(
+    repo: &Repository,
+    runtime: &Arc<RwLock<RuntimeServices>>,
+    store: &Arc<S>,
+    save_lock: &Arc<Mutex<()>>,
+    request: SaveDownloadSettingsRequest,
+) -> Result<SettingsView, SettingsError> {
+    let _guard = save_lock.lock().await;
+    let mut record = repo.get_settings().await.map_err(|_| SettingsError::SettingsSaveFailed)?;
+    record.download_directory = normalized(Some(request.download_directory));
+    persist_settings_candidate(repo, runtime, store, record, HashMap::new()).await
+}
+
 
 pub async fn save_mirror_settings<S: CredentialStore + ?Sized>(
     repo: &Repository,
@@ -305,6 +323,7 @@ fn normalized(value: Option<String>) -> Option<String> { value.map(|value| value
 fn view_from(record: &SettingsRecord, snapshots: &HashMap<TranslationProviderId, CredentialSnapshot>) -> SettingsView {
     SettingsView {
         proxy_url: record.proxy_url.clone(),
+        download_directory: record.download_directory.clone(),
         mirrors: record.mirrors.clone(),
         active_translation_provider: record.active_translation_provider,
         translation_providers: record.translation_providers.iter().map(|provider| TranslationProviderView {
