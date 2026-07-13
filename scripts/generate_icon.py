@@ -79,9 +79,10 @@ def png_payload(image: Image.Image) -> bytes:
 
 
 def write_ico(path: Path, frames: dict[int, Image.Image]) -> None:
-    sizes = tuple(sorted(frames))
-    if sizes != SIZES:
-        raise ValueError(f'expected sizes {SIZES}, got {sizes}')
+    available_sizes = tuple(sorted(frames))
+    if available_sizes != SIZES:
+        raise ValueError(f'expected sizes {SIZES}, got {available_sizes}')
+    sizes = (available_sizes[-1], *available_sizes[:-1])
     payloads = [png_payload(frames[size]) for size in sizes]
     offset = 6 + 16 * len(sizes)
     entries = []

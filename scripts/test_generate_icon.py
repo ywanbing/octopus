@@ -1,5 +1,6 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import struct
 import unittest
 
 from PIL import Image
@@ -39,6 +40,18 @@ class IconGeneratorTests(unittest.TestCase):
                     with self.subTest(size=size):
                         embedded = icon.ico.getimage((size, size)).convert('RGBA')
                         self.assertEqual(list(embedded.getdata()), list(render_frame(size).getdata()))
+
+    def test_generated_ico_places_256_frame_first_for_tauri_window_icon(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'icon.ico'
+            generate(path)
+
+            payload = path.read_bytes()
+            _, _, count = struct.unpack_from('<HHH', payload)
+            width, height = struct.unpack_from('<BB', payload, 6)
+
+            self.assertEqual(count, len(SIZES))
+            self.assertEqual((width, height), (0, 0))
 
 
 if __name__ == '__main__':
