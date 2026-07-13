@@ -81,7 +81,7 @@ async fn download_asset(asset_id: String, source_id: String, destination: String
 
 #[tauri::command]
 async fn get_settings(state: tauri::State<'_, AppState>) -> Result<settings::SettingsView, CommandError> {
-    settings::get_settings(&state.repo, &state.credential_store).await.map_err(Into::into)
+    settings::get_settings(&state.repo, &state.credential_store, &state.settings_save_lock).await.map_err(Into::into)
 }
 
 

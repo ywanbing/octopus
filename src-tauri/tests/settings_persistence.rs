@@ -4,16 +4,24 @@ use octopus_lib::db::repository::Repository;
 use octopus_lib::runtime::RuntimeServices;
 use octopus_lib::settings::credentials::{CredentialError, CredentialKey, CredentialStore};
 use octopus_lib::settings::{
-    save_mirror_settings, save_network_settings, save_translation_settings, CredentialStatus,
-    MirrorSetting, MirrorSettingInput, SaveMirrorSettingsRequest, SaveNetworkSettingsRequest,
-    SaveTranslationSettingsRequest, SettingsError, SettingsRecord, SettingsView, TranslationMode,
-    TranslationProviderId, TranslationProviderInput, TranslationProviderRecord,
+    get_settings, save_mirror_settings, save_network_settings, save_translation_settings, AiHeaderInput,
+    AiProfileInput, CredentialStatus, MirrorSetting, MirrorSettingInput,
+    SaveMirrorSettingsRequest, SaveNetworkSettingsRequest, SaveTranslationSettingsRequest,
+    SettingsError, SettingsRecord, SettingsView, TranslationMode, TranslationProviderId,
+    TranslationProviderInput, TranslationProviderRecord,
 };
+use octopus_lib::translation::provider::TranslationRequest;
 use sqlx::{Connection, Row, SqliteConnection};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 use tokio::sync::{oneshot, Mutex as AsyncMutex, RwLock};
+
+const PROFILE_ONE_ID: &str = "11111111-1111-4111-8111-111111111111";
+const PROFILE_TWO_ID: &str = "22222222-2222-4222-8222-222222222222";
+const HEADER_ONE_ID: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const HEADER_TWO_ID: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
 #[tokio::test]
 async fn migration_0002_creates_singleton_defaults_and_four_provider_rows() {
@@ -186,6 +194,9 @@ async fn translation_save_changes_only_translation_and_preserves_network() {
 
     let view = harness
         .save_translation(SaveTranslationSettingsRequest {
+            translation_mode: TranslationMode::Provider,
+            active_ai_profile_id: None,
+            ai_profiles: Vec::new(),
             active_translation_provider: TranslationProviderId::Baidu,
             translation_providers: providers,
         })
@@ -198,7 +209,7 @@ async fn translation_save_changes_only_translation_and_preserves_network() {
     assert_eq!(saved.active_translation_provider, TranslationProviderId::Baidu);
     assert_eq!(view.proxy_url, initial.proxy_url);
     assert_eq!(view.mirrors, initial.mirrors);
-    assert_eq!(harness.store.value(TranslationProviderId::Baidu).as_deref(), Some("secret"));
+    assert_eq!(harness.store.value(&CredentialKey::Provider(TranslationProviderId::Baidu)).as_deref(), Some("secret"));
     assert_canonical_view(
         &view,
         &saved,
@@ -209,6 +220,356 @@ async fn translation_save_changes_only_translation_and_preserves_network() {
             (TranslationProviderId::Microsoft, CredentialStatus::Missing),
         ],
     );
+}
+
+#[tokio::test]
+async fn ai_translation_save_round_trips_secret_statuses_without_plaintext() {
+    let harness = Harness::new().await;
+    let request = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
+
+    let view = harness.save_translation(request).await.unwrap();
+    let stored = harness.repo.get_settings().await.unwrap();
+
+    assert_eq!(stored.translation_mode, TranslationMode::Ai);
+    assert_eq!(stored.active_ai_profile_id.as_deref(), Some(PROFILE_ONE_ID));
+    assert_eq!(stored.ai_profiles[0].name, "Primary AI");
+    assert_eq!(stored.ai_profiles[0].base_url, "https://api.example.com/v1");
+    assert_eq!(stored.ai_profiles[0].model, "gpt-4.1-mini");
+    assert_eq!(view.ai_profiles[0].api_key_status, CredentialStatus::Configured);
+    assert_eq!(view.ai_profiles[0].headers[0].value_status, CredentialStatus::Configured);
+    assert_eq!(
+        harness
+            .store
+            .value(&CredentialKey::AiApiKey(PROFILE_ONE_ID.into()))
+            .as_deref(),
+        Some("ai-secret")
+    );
+    assert_eq!(
+        harness
+            .store
+            .value(&CredentialKey::AiHeaderValue {
+                profile_id: PROFILE_ONE_ID.into(),
+                header_id: HEADER_ONE_ID.into(),
+            })
+            .as_deref(),
+        Some("header-secret")
+    );
+    let response = serde_json::to_string(&view).unwrap();
+    assert!(!response.contains("ai-secret"));
+    assert!(!response.contains("header-secret"));
+}
+
+#[tokio::test]
+async fn ai_translation_validation_rejects_invalid_profiles_headers_and_active_selection_atomically() {
+    let mut cases = Vec::new();
+
+    let mut request = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
+    let mut duplicate = request.ai_profiles[0].clone();
+    duplicate.id = PROFILE_TWO_ID.into();
+    duplicate.name = "Primary AI ".into();
+    request.ai_profiles.push(duplicate);
+    cases.push(("duplicate profile name", request));
+
+    let mut request = ai_translation_request("not-a-uuid", HEADER_ONE_ID);
+    request.active_ai_profile_id = Some("not-a-uuid".into());
+    cases.push(("invalid profile ID", request));
+
+    let request = ai_translation_request(PROFILE_ONE_ID, "not-a-uuid");
+    cases.push(("invalid header ID", request));
+
+    for (case, base_url) in [
+        ("invalid URL", "not a URL"),
+        ("unsupported URL scheme", "ftp://api.example.com/v1"),
+        ("URL username", "https://user@api.example.com/v1"),
+        ("URL password", "https://user:secret@api.example.com/v1"),
+    ] {
+        let mut request = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
+        request.ai_profiles[0].base_url = base_url.into();
+        cases.push((case, request));
+    }
+
+    let mut request = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
+    request.ai_profiles[0].headers[0].name = "bad header".into();
+    cases.push(("invalid header name", request));
+
+    let mut request = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
+    request.ai_profiles[0].headers[0].value = Some("bad\nvalue".into());
+    cases.push(("invalid header value", request));
+
+    let mut request = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
+    request.ai_profiles[0].headers.push(AiHeaderInput {
+        id: HEADER_TWO_ID.into(),
+        name: "x-workspace".into(),
+        value: Some("duplicate".into()),
+        clear_value: false,
+    });
+    cases.push(("duplicate header name", request));
+
+    for protected in ["Host", "Content-Length", "Content-Type"] {
+        let mut request = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
+        request.ai_profiles[0].headers[0].name = protected.into();
+        cases.push((protected, request));
+    }
+
+    let mut request = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
+    request.active_ai_profile_id = None;
+    cases.push(("AI mode without an active profile", request));
+
+    let mut request = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
+    request.active_ai_profile_id = Some(PROFILE_TWO_ID.into());
+    cases.push(("AI mode with an unknown active profile", request));
+
+    for (case, request) in cases {
+        let harness = Harness::new().await;
+        let before = harness.repo.get_settings().await.unwrap();
+        let before_runtime = harness.runtime_snapshot().await;
+
+        let error = harness.save_translation(request).await.expect_err(case);
+
+        assert_eq!(error.code(), "invalid_settings", "{case}: {error}");
+        assert_record_matches(&harness.repo.get_settings().await.unwrap(), &before);
+        assert_eq!(harness.runtime_snapshot().await, before_runtime, "{case}");
+    }
+}
+
+#[tokio::test]
+async fn switching_to_provider_mode_allows_clearing_the_active_ai_profile() {
+    let harness = Harness::new().await;
+    harness
+        .save_translation(ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID))
+        .await
+        .unwrap();
+    let mut request = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
+    request.translation_mode = TranslationMode::Provider;
+    request.active_ai_profile_id = None;
+    request.ai_profiles[0].api_key = None;
+    request.ai_profiles[0].headers[0].value = None;
+
+    let view = harness.save_translation(request).await.unwrap();
+
+    assert_eq!(view.translation_mode, TranslationMode::Provider);
+    assert_eq!(view.active_ai_profile_id, None);
+    assert_eq!(view.ai_profiles[0].api_key_status, CredentialStatus::Configured);
+    assert_eq!(harness.runtime_snapshot().await.2, "libretranslate");
+}
+
+#[tokio::test]
+async fn deleting_an_ai_profile_removes_all_of_its_credentials() {
+    let harness = Harness::new().await;
+    harness
+        .save_translation(ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID))
+        .await
+        .unwrap();
+    let request = traditional_translation_request(
+        TranslationProviderId::LibreTranslate,
+        provider_inputs(),
+    );
+
+    let view = harness.save_translation(request).await.unwrap();
+
+    assert!(view.ai_profiles.is_empty());
+    assert_eq!(
+        harness.store.value(&CredentialKey::AiApiKey(PROFILE_ONE_ID.into())),
+        None
+    );
+    assert_eq!(
+        harness.store.value(&CredentialKey::AiHeaderValue {
+            profile_id: PROFILE_ONE_ID.into(),
+            header_id: HEADER_ONE_ID.into(),
+        }),
+        None
+    );
+}
+
+#[tokio::test]
+async fn ai_credential_store_failure_compensates_prior_changes_and_keeps_db_and_runtime_old() {
+    let harness = Harness::new().await;
+    harness
+        .save_translation(ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID))
+        .await
+        .unwrap();
+    let before = harness.repo.get_settings().await.unwrap();
+    let before_runtime = harness.runtime_snapshot().await;
+    harness.store.fail_on_operation(3);
+
+    let error = harness
+        .save_translation(ai_translation_request(PROFILE_TWO_ID, HEADER_TWO_ID))
+        .await
+        .expect_err("the injected credential failure must reject the AI save");
+
+    assert_eq!(error.code(), "settings_save_failed");
+    assert_eq!(harness.store.operation_count(), 6);
+    assert_ai_secrets_restored_after_failed_replacement(&harness);
+    assert_record_matches(&harness.repo.get_settings().await.unwrap(), &before);
+    assert_eq!(harness.runtime_snapshot().await, before_runtime);
+}
+
+#[tokio::test]
+async fn mutating_credential_error_restores_attempted_and_prior_keys_db_and_live_runtime() {
+    let server = MockServer::start_async().await;
+    let credentialed_request = server
+        .mock_async(|when, then| {
+            when.method("POST")
+                .path("/v1/chat/completions")
+                .header("authorization", "Bearer ai-secret")
+                .header("x-workspace", "header-secret");
+            then.status(200).json_body(serde_json::json!({
+                "choices": [{ "message": { "content": "restored runtime" } }]
+            }));
+        })
+        .await;
+    let harness = Harness::new().await;
+    let mut initial_request = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
+    initial_request.ai_profiles[0].base_url = format!("{}/v1", server.base_url());
+    harness.save_translation(initial_request).await.unwrap();
+    let before = harness.repo.get_settings().await.unwrap();
+    harness.store.fail_after_change_on_operation(3);
+
+    let error = harness
+        .save_translation(ai_translation_request(PROFILE_TWO_ID, HEADER_TWO_ID))
+        .await
+        .expect_err("a mutation that reports an error must reject the save");
+
+    assert_eq!(error.code(), "settings_save_failed");
+    assert_eq!(harness.store.operation_count(), 6);
+    assert_ai_secrets_restored_after_failed_replacement(&harness);
+    assert_record_matches(&harness.repo.get_settings().await.unwrap(), &before);
+    let provider = { harness.runtime.read().await.translation_registry().active_provider() };
+    let result = provider
+        .translate(TranslationRequest {
+            target_language: "zh-CN",
+            title: None,
+            body: "release notes",
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.translated_body, "restored runtime");
+    credentialed_request.assert_async().await;
+}
+
+#[tokio::test]
+async fn attempted_key_restoration_failure_reports_rollback_failed_and_restores_prior_keys() {
+    let harness = Harness::new().await;
+    harness
+        .save_translation(ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID))
+        .await
+        .unwrap();
+    let before = harness.repo.get_settings().await.unwrap();
+    let before_runtime = harness.runtime_snapshot().await;
+    harness
+        .store
+        .fail_after_change_and_restoration_on_operations(3, 4);
+
+    let error = harness
+        .save_translation(ai_translation_request(PROFILE_TWO_ID, HEADER_TWO_ID))
+        .await
+        .expect_err("failed restoration of the attempted key must reject the save");
+
+    assert_eq!(error.code(), "settings_rollback_failed");
+    assert_eq!(harness.store.operation_count(), 6, "all prior keys must still be restored");
+    assert_eq!(
+        harness
+            .store
+            .value(&CredentialKey::AiApiKey(PROFILE_ONE_ID.into()))
+            .as_deref(),
+        Some("ai-secret")
+    );
+    assert_eq!(
+        harness
+            .store
+            .value(&CredentialKey::AiHeaderValue {
+                profile_id: PROFILE_ONE_ID.into(),
+                header_id: HEADER_ONE_ID.into(),
+            })
+            .as_deref(),
+        Some("header-secret")
+    );
+    assert_eq!(
+        harness
+            .store
+            .value(&CredentialKey::AiApiKey(PROFILE_TWO_ID.into()))
+            .as_deref(),
+        Some("ai-secret"),
+        "the injected restoration failure leaves only the attempted key unrestored"
+    );
+    assert_record_matches(&harness.repo.get_settings().await.unwrap(), &before);
+    assert_eq!(harness.runtime_snapshot().await, before_runtime);
+}
+
+#[tokio::test]
+async fn ai_database_failure_compensates_all_credentials_and_keeps_old_runtime() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("octopus.sqlite");
+    let repo = Repository::new_file(&path).await.unwrap();
+    let harness = Harness {
+        runtime: runtime(&repo).await,
+        repo,
+        store: Arc::new(MemoryCredentialStore::default()),
+        save_lock: Arc::new(AsyncMutex::new(())),
+    };
+    harness
+        .save_translation(ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID))
+        .await
+        .unwrap();
+    let before = harness.repo.get_settings().await.unwrap();
+    let before_runtime = harness.runtime_snapshot().await;
+    let mut connection = SqliteConnection::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER fail_ai_settings_save BEFORE UPDATE ON app_settings BEGIN SELECT RAISE(FAIL, 'injected AI settings save failure'); END",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    harness.store.reset_operation_count();
+
+    let error = harness
+        .save_translation(ai_translation_request(PROFILE_TWO_ID, HEADER_TWO_ID))
+        .await
+        .expect_err("the injected database failure must reject the AI save");
+
+    assert_eq!(error.code(), "settings_save_failed");
+    assert_eq!(harness.store.operation_count(), 8);
+    assert_ai_secrets_restored_after_failed_replacement(&harness);
+    assert_record_matches(&harness.repo.get_settings().await.unwrap(), &before);
+    assert_eq!(harness.runtime_snapshot().await, before_runtime);
+}
+
+#[tokio::test]
+async fn ai_translation_secrets_never_reach_sqlite_or_settings_response() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("octopus.sqlite");
+    let repo = Repository::new_file(&path).await.unwrap();
+    let harness = Harness {
+        runtime: runtime(&repo).await,
+        repo,
+        store: Arc::new(MemoryCredentialStore::default()),
+        save_lock: Arc::new(AsyncMutex::new(())),
+    };
+
+    let view = harness
+        .save_translation(ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID))
+        .await
+        .unwrap();
+
+    let response = serde_json::to_string(&view).unwrap();
+    assert!(!response.contains("ai-secret"));
+    assert!(!response.contains("header-secret"));
+    drop(harness);
+    for entry in std::fs::read_dir(temp.path()).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() {
+            let bytes = std::fs::read(entry.path()).unwrap();
+            for secret in ["ai-secret", "header-secret"] {
+                assert!(
+                    !bytes.windows(secret.len()).any(|window| window == secret.as_bytes()),
+                    "AI credential leaked into {}",
+                    entry.path().display()
+                );
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -383,6 +744,9 @@ async fn credentials_are_returned_only_as_status_and_never_written_to_sqlite() {
         &store,
         &lock,
         SaveTranslationSettingsRequest {
+            translation_mode: TranslationMode::Provider,
+            active_ai_profile_id: None,
+            ai_profiles: Vec::new(),
             active_translation_provider: TranslationProviderId::Baidu,
             translation_providers: providers,
         },
@@ -435,15 +799,18 @@ async fn failure_on_nth_credential_operation_compensates_prior_changes_and_keeps
 
     harness
         .save_translation(SaveTranslationSettingsRequest {
+            translation_mode: TranslationMode::Provider,
+            active_ai_profile_id: None,
+            ai_profiles: Vec::new(),
             active_translation_provider: TranslationProviderId::Baidu,
             translation_providers: providers,
         })
         .await
         .unwrap_err();
 
-    assert_eq!(harness.store.value(TranslationProviderId::Baidu).as_deref(), Some("old-baidu"));
-    assert_eq!(harness.store.value(TranslationProviderId::Google).as_deref(), Some("old-google"));
-    assert_eq!(harness.store.value(TranslationProviderId::Microsoft), None);
+    assert_eq!(harness.store.value(&CredentialKey::Provider(TranslationProviderId::Baidu)).as_deref(), Some("old-baidu"));
+    assert_eq!(harness.store.value(&CredentialKey::Provider(TranslationProviderId::Google)).as_deref(), Some("old-google"));
+    assert_eq!(harness.store.value(&CredentialKey::Provider(TranslationProviderId::Microsoft)), None);
     assert_record_matches(&harness.repo.get_settings().await.unwrap(), &before);
     assert_eq!(harness.runtime_snapshot().await, before_runtime);
 }
@@ -484,6 +851,9 @@ async fn translation_database_failure_compensates_credential_and_keeps_db_and_ru
 
     let error = harness
         .save_translation(SaveTranslationSettingsRequest {
+            translation_mode: TranslationMode::Provider,
+            active_ai_profile_id: None,
+            ai_profiles: Vec::new(),
             active_translation_provider: TranslationProviderId::Baidu,
             translation_providers: providers,
         })
@@ -496,7 +866,7 @@ async fn translation_database_failure_compensates_credential_and_keeps_db_and_ru
         2,
         "the credential mutation and its compensation must both run"
     );
-    assert_eq!(harness.store.value(TranslationProviderId::Baidu).as_deref(), Some("old-baidu"));
+    assert_eq!(harness.store.value(&CredentialKey::Provider(TranslationProviderId::Baidu)).as_deref(), Some("old-baidu"));
     assert_record_matches(&harness.repo.get_settings().await.unwrap(), &before);
     assert_eq!(harness.runtime_snapshot().await, before_runtime);
 }
@@ -514,24 +884,27 @@ async fn rollback_continues_compensating_earlier_credentials_after_one_compensat
 
     harness
         .save_translation(SaveTranslationSettingsRequest {
+            translation_mode: TranslationMode::Provider,
+            active_ai_profile_id: None,
+            ai_profiles: Vec::new(),
             active_translation_provider: TranslationProviderId::LibreTranslate,
             translation_providers: providers,
         })
         .await
         .unwrap_err();
 
-    assert_eq!(harness.store.operation_count(), 5, "all compensations must be attempted");
+    assert_eq!(harness.store.operation_count(), 6, "all compensations must be attempted");
     assert_eq!(
-        harness.store.value(TranslationProviderId::Baidu).as_deref(),
+        harness.store.value(&CredentialKey::Provider(TranslationProviderId::Baidu)).as_deref(),
         Some("old-baidu"),
-        "Baidu compensation runs even after the preceding Google compensation fails"
+        "Baidu compensation runs even after the attempted-key compensation fails"
     );
     assert_eq!(
-        harness.store.value(TranslationProviderId::Google),
-        None,
-        "the injected failure prevents only Google's own compensation"
+        harness.store.value(&CredentialKey::Provider(TranslationProviderId::Google)).as_deref(),
+        Some("old-google"),
+        "Google compensation runs even after the attempted-key compensation fails"
     );
-    assert_eq!(harness.store.value(TranslationProviderId::Microsoft), None);
+    assert_eq!(harness.store.value(&CredentialKey::Provider(TranslationProviderId::Microsoft)), None);
 }
 
 #[tokio::test]
@@ -548,6 +921,9 @@ async fn all_category_saves_share_one_lock_and_merge_concurrent_updates() {
         tokio::spawn(async move {
             harness
                 .save_translation(SaveTranslationSettingsRequest {
+                    translation_mode: TranslationMode::Provider,
+                    active_ai_profile_id: None,
+                    ai_profiles: Vec::new(),
                     active_translation_provider: TranslationProviderId::Baidu,
                     translation_providers: providers,
                 })
@@ -593,8 +969,102 @@ async fn all_category_saves_share_one_lock_and_merge_concurrent_updates() {
     assert_eq!(saved.proxy_url.as_deref(), Some("http://merged-proxy.example:8080"));
     assert_eq!(saved.mirrors[0].name, "Merged");
     assert_eq!(saved.active_translation_provider, TranslationProviderId::Baidu);
-    assert_eq!(harness.store.value(TranslationProviderId::Baidu).as_deref(), Some("shared-lock-secret"));
+    assert_eq!(harness.store.value(&CredentialKey::Provider(TranslationProviderId::Baidu)).as_deref(), Some("shared-lock-secret"));
     assert_eq!(harness.runtime_snapshot().await, routing_snapshot(&saved));
+}
+
+#[tokio::test]
+async fn get_settings_waits_for_paused_credential_mutation_and_returns_committed_view() {
+    let harness = Harness::new().await;
+    harness
+        .save_translation(ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID))
+        .await
+        .unwrap();
+    let (mutation_paused, resume_mutation) = harness.store.pause_on_operation(2);
+    let save = {
+        let harness = harness.clone();
+        tokio::spawn(async move {
+            harness
+                .save_translation(ai_translation_request(PROFILE_TWO_ID, HEADER_TWO_ID))
+                .await
+        })
+    };
+    mutation_paused.await.unwrap();
+    let mut read = {
+        let harness = harness.clone();
+        tokio::spawn(async move { harness.get_settings().await })
+    };
+
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut read)
+            .await
+            .is_err(),
+        "the reader must wait while credential changes are uncommitted"
+    );
+    resume_mutation.send(()).unwrap();
+
+    let committed = save.await.unwrap().unwrap();
+    let observed = read.await.unwrap().unwrap();
+    assert_eq!(observed, committed);
+    assert_eq!(observed.active_ai_profile_id.as_deref(), Some(PROFILE_TWO_ID));
+    assert_eq!(observed.ai_profiles[0].api_key_status, CredentialStatus::Configured);
+    assert_eq!(observed.ai_profiles[0].headers[0].value_status, CredentialStatus::Configured);
+}
+
+#[tokio::test]
+async fn get_settings_waits_for_failed_save_rollback_and_returns_old_view() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("octopus.sqlite");
+    let repo = Repository::new_file(&path).await.unwrap();
+    let harness = Harness {
+        runtime: runtime(&repo).await,
+        repo,
+        store: Arc::new(MemoryCredentialStore::default()),
+        save_lock: Arc::new(AsyncMutex::new(())),
+    };
+    let old_view = harness
+        .save_translation(ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID))
+        .await
+        .unwrap();
+    let mut connection = SqliteConnection::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER fail_concurrent_settings_save BEFORE UPDATE ON app_settings BEGIN SELECT RAISE(FAIL, 'injected concurrent settings save failure'); END",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    let (mutation_paused, resume_mutation) = harness.store.pause_on_operation(2);
+    let save = {
+        let harness = harness.clone();
+        tokio::spawn(async move {
+            harness
+                .save_translation(ai_translation_request(PROFILE_TWO_ID, HEADER_TWO_ID))
+                .await
+        })
+    };
+    mutation_paused.await.unwrap();
+    let mut read = {
+        let harness = harness.clone();
+        tokio::spawn(async move { harness.get_settings().await })
+    };
+
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut read)
+            .await
+            .is_err(),
+        "the reader must wait until failed-save compensation finishes"
+    );
+    resume_mutation.send(()).unwrap();
+
+    let error = save.await.unwrap().expect_err("the database trigger must reject the save");
+    assert_eq!(error.code(), "settings_save_failed");
+    let observed = read.await.unwrap().unwrap();
+    assert_eq!(observed, old_view);
+    assert_eq!(observed.active_ai_profile_id.as_deref(), Some(PROFILE_ONE_ID));
+    assert_eq!(observed.ai_profiles[0].api_key_status, CredentialStatus::Configured);
+    assert_eq!(observed.ai_profiles[0].headers[0].value_status, CredentialStatus::Configured);
 }
 
 #[tokio::test]
@@ -618,6 +1088,9 @@ async fn unavailable_keyring_still_allows_each_noncredential_category_save() {
         Some("https://libre.internal".into());
     let response = harness
         .save_translation(SaveTranslationSettingsRequest {
+            translation_mode: TranslationMode::Provider,
+            active_ai_profile_id: None,
+            ai_profiles: Vec::new(),
             active_translation_provider: TranslationProviderId::LibreTranslate,
             translation_providers: providers,
         })
@@ -664,6 +1137,9 @@ async fn unavailable_keyring_rejects_translation_credential_changes_and_activati
 
         let error = harness
             .save_translation(SaveTranslationSettingsRequest {
+                translation_mode: TranslationMode::Provider,
+                active_ai_profile_id: None,
+                ai_profiles: Vec::new(),
                 active_translation_provider: active,
                 translation_providers: providers,
             })
@@ -674,6 +1150,49 @@ async fn unavailable_keyring_rejects_translation_credential_changes_and_activati
         assert_record_matches(&harness.repo.get_settings().await.unwrap(), &before);
         assert_eq!(harness.runtime_snapshot().await, before_runtime, "{case}");
     }
+}
+
+#[tokio::test]
+async fn unavailable_active_ai_credentials_reject_runtime_rebuild_and_preserve_live_headers() {
+    let server = MockServer::start_async().await;
+    let credentialed_request = server
+        .mock_async(|when, then| {
+            when.method("POST")
+                .path("/v1/chat/completions")
+                .header("authorization", "Bearer ai-secret")
+                .header("x-workspace", "header-secret");
+            then.status(200).json_body(serde_json::json!({
+                "choices": [{ "message": { "content": "old runtime" } }]
+            }));
+        })
+        .await;
+    let harness = Harness::new().await;
+    let mut initial_request = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
+    initial_request.ai_profiles[0].base_url = format!("{}/v1", server.base_url());
+    harness.save_translation(initial_request).await.unwrap();
+    let before = harness.repo.get_settings().await.unwrap();
+    harness.store.set_unavailable(true);
+
+    let error = harness
+        .save_network(SaveNetworkSettingsRequest {
+            proxy_url: Some("http://new-proxy.example:8080".into()),
+        })
+        .await
+        .expect_err("an incomplete active AI credential snapshot must reject a runtime rebuild");
+
+    assert_eq!(error.code(), "credential_store_unavailable");
+    assert_record_matches(&harness.repo.get_settings().await.unwrap(), &before);
+    let provider = { harness.runtime.read().await.translation_registry().active_provider() };
+    let result = provider
+        .translate(TranslationRequest {
+            target_language: "zh-CN",
+            title: None,
+            body: "release notes",
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.translated_body, "old runtime");
+    credentialed_request.assert_async().await;
 }
 
 #[derive(Clone)]
@@ -720,6 +1239,10 @@ impl Harness {
     ) -> Result<SettingsView, SettingsError> {
         save_translation_settings(&self.repo, &self.runtime, &self.store, &self.save_lock, request)
             .await
+    }
+
+    async fn get_settings(&self) -> Result<SettingsView, SettingsError> {
+        get_settings(&self.repo, &self.store, &self.save_lock).await
     }
 
     async fn runtime_snapshot(&self) -> RuntimeRouting {
@@ -770,6 +1293,8 @@ struct MemoryCredentialStore {
     operation: AtomicUsize,
     fail_on: AtomicUsize,
     second_fail_on: AtomicUsize,
+    fail_after_change_on: AtomicUsize,
+    pause_on: AtomicUsize,
     pause: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
 }
 
@@ -781,14 +1306,16 @@ impl MemoryCredentialStore {
         }
     }
 
+    fn set_unavailable(&self, unavailable: bool) {
+        self.unavailable.store(unavailable, Ordering::SeqCst);
+    }
+
     fn seed(&self, provider: TranslationProviderId, value: &str) {
         lock_unpoisoned(&self.values).insert(CredentialKey::Provider(provider), value.into());
     }
 
-    fn value(&self, provider: TranslationProviderId) -> Option<String> {
-        lock_unpoisoned(&self.values)
-            .get(&CredentialKey::Provider(provider))
-            .cloned()
+    fn value(&self, key: &CredentialKey) -> Option<String> {
+        lock_unpoisoned(&self.values).get(key).cloned()
     }
 
     fn fail_on_operation(&self, operation: usize) {
@@ -802,18 +1329,52 @@ impl MemoryCredentialStore {
         self.second_fail_on.store(second, Ordering::SeqCst);
     }
 
+    fn fail_after_change_on_operation(&self, operation: usize) {
+        self.operation.store(0, Ordering::SeqCst);
+        self.fail_on.store(0, Ordering::SeqCst);
+        self.second_fail_on.store(0, Ordering::SeqCst);
+        self.fail_after_change_on.store(operation, Ordering::SeqCst);
+    }
+
+    fn fail_after_change_and_restoration_on_operations(
+        &self,
+        change_operation: usize,
+        restoration_operation: usize,
+    ) {
+        self.operation.store(0, Ordering::SeqCst);
+        self.fail_on.store(restoration_operation, Ordering::SeqCst);
+        self.second_fail_on.store(0, Ordering::SeqCst);
+        self.fail_after_change_on
+            .store(change_operation, Ordering::SeqCst);
+    }
+
     fn operation_count(&self) -> usize {
         self.operation.load(Ordering::SeqCst)
     }
 
+    fn reset_operation_count(&self) {
+        self.operation.store(0, Ordering::SeqCst);
+    }
+
     fn pause_next_change(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let operation = self.operation.load(Ordering::SeqCst) + 1;
+        self.install_pause(operation)
+    }
+
+    fn pause_on_operation(&self, operation: usize) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        self.operation.store(0, Ordering::SeqCst);
+        self.install_pause(operation)
+    }
+
+    fn install_pause(&self, operation: usize) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
         let (entered_sender, entered_receiver) = oneshot::channel();
         let (resume_sender, resume_receiver) = oneshot::channel();
+        self.pause_on.store(operation, Ordering::SeqCst);
         *lock_unpoisoned(&self.pause) = Some((entered_sender, resume_receiver));
         (entered_receiver, resume_sender)
     }
 
-    async fn before_change(&self) -> Result<(), CredentialError> {
+    async fn before_change(&self) -> Result<usize, CredentialError> {
         if self.unavailable.load(Ordering::SeqCst) {
             return Err(CredentialError::Unavailable);
         }
@@ -825,10 +1386,21 @@ impl MemoryCredentialStore {
                 "injected failure on operation {operation}"
             )));
         }
-        let pause = lock_unpoisoned(&self.pause).take();
-        if let Some((entered_sender, resume_receiver)) = pause {
-            entered_sender.send(()).unwrap();
-            resume_receiver.await.unwrap();
+        if operation == self.pause_on.load(Ordering::SeqCst) {
+            let pause = lock_unpoisoned(&self.pause).take();
+            if let Some((entered_sender, resume_receiver)) = pause {
+                entered_sender.send(()).unwrap();
+                resume_receiver.await.unwrap();
+            }
+        }
+        Ok(operation)
+    }
+
+    fn after_change(&self, operation: usize) -> Result<(), CredentialError> {
+        if operation == self.fail_after_change_on.load(Ordering::SeqCst) {
+            return Err(CredentialError::Operation(format!(
+                "injected post-mutation failure on operation {operation}"
+            )));
         }
         Ok(())
     }
@@ -844,15 +1416,15 @@ impl CredentialStore for MemoryCredentialStore {
     }
 
     async fn set(&self, key: &CredentialKey, value: &str) -> Result<(), CredentialError> {
-        self.before_change().await?;
+        let operation = self.before_change().await?;
         lock_unpoisoned(&self.values).insert(key.clone(), value.into());
-        Ok(())
+        self.after_change(operation)
     }
 
     async fn delete(&self, key: &CredentialKey) -> Result<(), CredentialError> {
-        self.before_change().await?;
+        let operation = self.before_change().await?;
         lock_unpoisoned(&self.values).remove(key);
-        Ok(())
+        self.after_change(operation)
     }
 }
 
@@ -861,6 +1433,73 @@ fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     }
+}
+
+fn traditional_translation_request(
+    active_translation_provider: TranslationProviderId,
+    translation_providers: Vec<TranslationProviderInput>,
+) -> SaveTranslationSettingsRequest {
+    SaveTranslationSettingsRequest {
+        translation_mode: TranslationMode::Provider,
+        active_ai_profile_id: None,
+        ai_profiles: Vec::new(),
+        active_translation_provider,
+        translation_providers,
+    }
+}
+
+fn ai_translation_request(profile_id: &str, header_id: &str) -> SaveTranslationSettingsRequest {
+    SaveTranslationSettingsRequest {
+        translation_mode: TranslationMode::Ai,
+        active_ai_profile_id: Some(profile_id.into()),
+        ai_profiles: vec![AiProfileInput {
+            id: profile_id.into(),
+            name: " Primary AI ".into(),
+            base_url: " https://api.example.com/v1/ ".into(),
+            model: " gpt-4.1-mini ".into(),
+            api_key: Some("ai-secret".into()),
+            clear_api_key: false,
+            headers: vec![AiHeaderInput {
+                id: header_id.into(),
+                name: " X-Workspace ".into(),
+                value: Some("header-secret".into()),
+                clear_value: false,
+            }],
+        }],
+        active_translation_provider: TranslationProviderId::LibreTranslate,
+        translation_providers: provider_inputs(),
+    }
+}
+
+fn assert_ai_secrets_restored_after_failed_replacement(harness: &Harness) {
+    assert_eq!(
+        harness
+            .store
+            .value(&CredentialKey::AiApiKey(PROFILE_ONE_ID.into()))
+            .as_deref(),
+        Some("ai-secret")
+    );
+    assert_eq!(
+        harness
+            .store
+            .value(&CredentialKey::AiHeaderValue {
+                profile_id: PROFILE_ONE_ID.into(),
+                header_id: HEADER_ONE_ID.into(),
+            })
+            .as_deref(),
+        Some("header-secret")
+    );
+    assert_eq!(
+        harness.store.value(&CredentialKey::AiApiKey(PROFILE_TWO_ID.into())),
+        None
+    );
+    assert_eq!(
+        harness.store.value(&CredentialKey::AiHeaderValue {
+            profile_id: PROFILE_TWO_ID.into(),
+            header_id: HEADER_TWO_ID.into(),
+        }),
+        None
+    );
 }
 
 fn record(
@@ -1011,6 +1650,9 @@ fn assert_canonical_view(
 
 fn assert_record_matches(actual: &SettingsRecord, expected: &SettingsRecord) {
     assert_eq!(actual.proxy_url, expected.proxy_url);
+    assert_eq!(actual.translation_mode, expected.translation_mode);
+    assert_eq!(actual.active_ai_profile_id, expected.active_ai_profile_id);
+    assert_eq!(actual.ai_profiles, expected.ai_profiles);
     assert_eq!(actual.active_translation_provider, expected.active_translation_provider);
     assert_eq!(actual.mirrors.len(), expected.mirrors.len());
     for (actual, expected) in actual.mirrors.iter().zip(&expected.mirrors) {
