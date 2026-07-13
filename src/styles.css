@@ -1355,6 +1355,14 @@ select:focus-visible,
   font-size: 11px;
 }
 
+.download-task__notice {
+  padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--warning);
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: 11px;
+}
+
 .download-task__meta {
   min-width: 0;
   display: grid;

@@ -305,6 +305,48 @@ describe('DownloadPage', () => {
     await waitFor(() => expect(screen.queryByText(/当前速度/)).not.toBeInTheDocument());
   });
 
+  it('shows a retained range restart notice on the active task', async () => {
+    renderPage([task('downloading', {
+      id: 'range-restarted',
+      fileName: 'range-restarted.zip',
+      errorCode: 'range_restarted',
+      errorMessage: 'server ignored Range; download restarted from zero',
+    })]);
+
+    const article = await screen.findByRole('article', { name: 'range-restarted.zip' });
+    expect(within(article).getByText('服务器不支持断点续传，下载已从头重新开始。')).toBeInTheDocument();
+  });
+
+  it('announces bounded progress during a continuous event stream without postponing forever', async () => {
+    vi.useFakeTimers();
+    try {
+      const initial = task('downloading', {
+        id: 'announced-progress',
+        fileName: 'announced-progress.zip',
+        bytesWritten: 0,
+        totalBytes: 100,
+      });
+      const { client } = renderPage([initial]);
+      await act(async () => {});
+      const announcer = screen.getByRole('status', { name: '下载状态更新' });
+
+      for (let step = 1; step <= 6; step += 1) {
+        act(() => {
+          client.setQueryData(downloadsQueryKey, [{
+            ...initial,
+            bytesWritten: step * 10,
+            updatedAt: `2026-07-13T10:00:0${step}.000Z`,
+          }]);
+          vi.advanceTimersByTime(200);
+        });
+      }
+
+      expect(announcer).toHaveTextContent('50%');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('disables only the task whose command is pending', async () => {
     const first = task('downloading', { id: 'first', fileName: 'first.zip' });
     const second = task('downloading', { id: 'second', fileName: 'second.zip' });

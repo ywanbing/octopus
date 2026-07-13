@@ -92,6 +92,9 @@ export function DownloadPage({ onNavigateSettings }: Props) {
   const [actionErrors, setActionErrors] = useState(() => new Map<string, string>());
   const [announcement, setAnnouncement] = useState('');
   const speedStateByTask = useRef(new Map<string, TaskSpeedState>());
+  const pendingAnnouncement = useRef('');
+  const announcementTimer = useRef<number | null>(null);
+  const lastAnnouncementAt = useRef<number | null>(null);
 
   const numberFormatter = useMemo(() => new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }), [locale]);
   const formatBytes = (bytes: number) => {
@@ -140,11 +143,33 @@ export function DownloadPage({ onNavigateSettings }: Props) {
 
   const totalSpeed = tasks.reduce((total, task) => total + (speedState.speeds.get(task.id) ?? 0), 0);
   const hasDownloadingTasks = tasks.some((task) => task.status === 'downloading');
-  const announcementSummary = tasks.map((task) => `${task.fileName}：${t.downloadStatus[task.status]}`).join('；');
+  const announcementSummary = tasks.map((task) => {
+    const status = `${task.fileName}：${t.downloadStatus[task.status]}`;
+    if (task.status !== 'downloading') return status;
+    const percent = percentComplete(task);
+    const progress = percent === null ? formatBytes(task.bytesWritten) : `${formatNumber(percent)}%`;
+    return `${status}，${progress}`;
+  }).join('；');
   useEffect(() => {
-    const timer = window.setTimeout(() => setAnnouncement(announcementSummary), 400);
-    return () => window.clearTimeout(timer);
+    pendingAnnouncement.current = announcementSummary;
+    const publish = () => {
+      setAnnouncement(pendingAnnouncement.current);
+      lastAnnouncementAt.current = Date.now();
+      announcementTimer.current = null;
+    };
+    const elapsed = lastAnnouncementAt.current === null
+      ? Number.POSITIVE_INFINITY
+      : Date.now() - lastAnnouncementAt.current;
+    if (elapsed >= 400) {
+      if (announcementTimer.current !== null) window.clearTimeout(announcementTimer.current);
+      publish();
+    } else if (announcementTimer.current === null) {
+      announcementTimer.current = window.setTimeout(publish, 400 - elapsed);
+    }
   }, [announcementSummary]);
+  useEffect(() => () => {
+    if (announcementTimer.current !== null) window.clearTimeout(announcementTimer.current);
+  }, []);
 
   const clearActionError = (taskId: string) => setActionErrors((current) => {
     if (!current.has(taskId)) return current;
@@ -306,6 +331,9 @@ export function DownloadPage({ onNavigateSettings }: Props) {
               <span className="download-task__progress-text">{progressWithSpeed}</span>
             </div>}
 
+            {task.errorCode === 'range_restarted' && (task.status === 'downloading' || task.status === 'paused') && (
+              <div className="download-task__notice" role="note">{t.downloadRangeRestarted}</div>
+            )}
             {task.status === 'failed' && <div className="download-task__error" role="alert">
               <strong>{task.errorMessage || t.downloadStatus.failed}</strong>
               <span>{t.downloadErrorRecovery}</span>

@@ -1,8 +1,6 @@
 #![cfg(debug_assertions)]
 
-use octopus_lib::db::models::{
-    DownloadFailure, DownloadStatus, DownloadTaskView, NewDownloadTask,
-};
+use octopus_lib::db::models::{DownloadFailure, DownloadStatus, DownloadTaskView, NewDownloadTask};
 use octopus_lib::db::repository::Repository;
 use octopus_lib::download_manager::{DownloadManager, DownloadNotifier, SystemClock};
 use octopus_lib::network::NetworkClients;
@@ -29,7 +27,8 @@ const MIRROR_TEMPLATE: &str = "http://127.0.0.1:18765/mirror/{url}";
 const COMPLETED_TASK_ID: &str = "11111111-1111-4111-8111-111111111111";
 const FAILED_TASK_ID: &str = "22222222-2222-4222-8222-222222222222";
 const INTERRUPTED_TASK_ID: &str = "33333333-3333-4333-8333-333333333333";
-const MIRROR_URL: &str = "http://127.0.0.1:18765/mirror/http://127.0.0.1:18765/original/fixture.bin";
+const MIRROR_URL: &str =
+    "http://127.0.0.1:18765/mirror/http://127.0.0.1:18765/original/fixture.bin";
 const COMPLETED_PAYLOAD: &[u8] = b"deterministic fixture!!!";
 
 #[derive(Default)]
@@ -69,7 +68,10 @@ fn fixture_directory_rejects_missing_empty_and_inexact_basename() {
     let cases = [
         (None, "missing environment variable"),
         (Some(PathBuf::new()), "empty path"),
-        (Some(parent.path().join("octopus-ui-fixture-copy")), "inexact basename"),
+        (
+            Some(parent.path().join("octopus-ui-fixture-copy")),
+            "inexact basename",
+        ),
     ];
 
     for (value, case) in cases {
@@ -92,14 +94,20 @@ fn fixture_directory_rejects_a_linked_root_without_deleting_target_files() {
     let sentinel = target.join("octopus.sqlite");
     fs::write(&sentinel, b"real user data").unwrap();
     if let Err(error) = create_directory_link(&target, &linked_root) {
-        if matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported) {
+        if matches!(
+            error.kind(),
+            io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
+        ) {
             return;
         }
         panic!("failed to create fixture-root link: {error}");
     }
     env::set_var(FIXTURE_DIR_ENV, &linked_root);
 
-    assert!(fixture_directory().is_err(), "accepted a linked fixture root");
+    assert!(
+        fixture_directory().is_err(),
+        "accepted a linked fixture root"
+    );
     assert_eq!(fs::read(sentinel).unwrap(), b"real user data");
 }
 #[test]
@@ -156,7 +164,10 @@ fn reset_rejects_a_managed_reparse_entry_without_touching_its_target() {
     let sentinel = target.join("outside.sqlite");
     fs::write(&sentinel, b"outside fixture data").unwrap();
     if let Err(error) = create_directory_link(&target, &fixture.join("octopus.sqlite")) {
-        if matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported) {
+        if matches!(
+            error.kind(),
+            io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
+        ) {
             return;
         }
         panic!("failed to create managed reparse entry: {error}");
@@ -165,7 +176,6 @@ fn reset_rejects_a_managed_reparse_entry_without_touching_its_target() {
     assert!(reset_fixture_directory(&fixture).is_err());
     assert_eq!(fs::read(sentinel).unwrap(), b"outside fixture data");
 }
-
 
 #[cfg(unix)]
 fn create_directory_link(target: &Path, link: &Path) -> io::Result<()> {
@@ -225,7 +235,11 @@ async fn reset_and_seed_ui_fixture_is_safe_and_deterministic() {
             panic!("failed to create nested safety sentinel: {error}");
         }
     });
-    fs::write(nested.join("nested.txt"), b"must not be recursively deleted").unwrap();
+    fs::write(
+        nested.join("nested.txt"),
+        b"must not be recursively deleted",
+    )
+    .unwrap();
 
     for pass in 1..=2 {
         create_stale_whitelisted_files(&directory);
@@ -267,7 +281,10 @@ fn validate_fixture_root(path: &Path) -> io::Result<()> {
     if fixture_root_is_linked(&metadata) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("fixture directory must not be a linked or reparse root: {}", path.display()),
+            format!(
+                "fixture directory must not be a linked or reparse root: {}",
+                path.display()
+            ),
         ));
     }
     if !metadata.is_dir() {
@@ -345,6 +362,8 @@ fn is_strict_private_task_file(name: &str) -> bool {
     [
         ".octopus-cleanup",
         ".octopus-cleanup-linked",
+        ".octopus-cleanup-moved",
+        ".octopus-cleanup-moved-quarantined",
         ".octopus-cleanup-quarantined",
         ".octopus-cleanup-rollback",
         ".octopus-cleanup-completed",
@@ -380,7 +399,6 @@ fn remove_fixture_file(path: PathBuf) -> io::Result<()> {
     unreachable!()
 }
 
-
 fn create_stale_whitelisted_files(directory: &Path) {
     let part = format!(".fixture.bin.{INTERRUPTED_TASK_ID}.octopus-part");
     for name in [
@@ -393,6 +411,8 @@ fn create_stale_whitelisted_files(directory: &Path) {
         part.clone(),
         format!("{part}.octopus-cleanup"),
         format!("{part}.octopus-cleanup-linked"),
+        format!("{part}.octopus-cleanup-moved"),
+        format!("{part}.octopus-cleanup-moved-quarantined"),
         format!("{part}.octopus-cleanup-quarantined"),
         format!("{part}.octopus-cleanup-rollback"),
         format!("{part}.octopus-cleanup-completed"),
@@ -406,7 +426,11 @@ fn create_stale_whitelisted_files(directory: &Path) {
     fs::write(directory.join("visible.octopus-part"), b"preserve").unwrap();
     fs::write(directory.join(".octopus-part"), b"preserve").unwrap();
     fs::write(directory.join(".fixture.octopus-part.bak"), b"preserve").unwrap();
-    fs::write(directory.join(".fixture.bin.not-a-uuid.octopus-part"), b"preserve").unwrap();
+    fs::write(
+        directory.join(".fixture.bin.not-a-uuid.octopus-part"),
+        b"preserve",
+    )
+    .unwrap();
 }
 
 fn assert_cleanup_was_surgical(directory: &Path, sentinel: &Path, nested: &Path) {
@@ -421,6 +445,8 @@ fn assert_cleanup_was_surgical(directory: &Path, sentinel: &Path, nested: &Path)
         part.clone(),
         format!("{part}.octopus-cleanup"),
         format!("{part}.octopus-cleanup-linked"),
+        format!("{part}.octopus-cleanup-moved"),
+        format!("{part}.octopus-cleanup-moved-quarantined"),
         format!("{part}.octopus-cleanup-quarantined"),
         format!("{part}.octopus-cleanup-rollback"),
         format!("{part}.octopus-cleanup-completed"),
@@ -642,7 +668,10 @@ async fn seed_fixture(directory: &Path) {
     );
     let recovered = manager.recover_interrupted().await.unwrap();
     assert_eq!(
-        recovered.iter().map(|task| task.id.as_str()).collect::<Vec<_>>(),
+        recovered
+            .iter()
+            .map(|task| task.id.as_str())
+            .collect::<Vec<_>>(),
         vec![INTERRUPTED_TASK_ID]
     );
     assert!(!interrupted_temporary.exists());
@@ -657,7 +686,10 @@ async fn assert_fixture(directory: &Path, pass: usize) {
     assert_eq!(groups.len(), 1, "seed pass {pass}");
     assert_eq!(groups[0].projects.len(), 1, "seed pass {pass}");
     let project = &groups[0].projects[0];
-    assert_eq!((project.owner.as_str(), project.repo.as_str()), ("fixture", "octopus"));
+    assert_eq!(
+        (project.owner.as_str(), project.repo.as_str()),
+        ("fixture", "octopus")
+    );
     assert_eq!(project.sync_status, "ready");
     assert_eq!(
         project.last_success_at.as_deref(),
@@ -702,7 +734,10 @@ async fn assert_fixture(directory: &Path, pass: usize) {
     let tasks = repo.list_download_tasks().await.unwrap();
     assert_eq!(tasks.len(), 3, "seed pass {pass}");
 
-    let completed = tasks.iter().find(|task| task.id == COMPLETED_TASK_ID).unwrap();
+    let completed = tasks
+        .iter()
+        .find(|task| task.id == COMPLETED_TASK_ID)
+        .unwrap();
     assert_eq!(completed.status, DownloadStatus::Completed);
     assert_eq!(completed.source_id, "original");
     assert_eq!(completed.source_kind, "original");
@@ -710,7 +745,10 @@ async fn assert_fixture(directory: &Path, pass: usize) {
     assert_eq!(completed.resolved_url, ASSET_URL);
     assert_eq!(completed.bytes_written, 24);
     assert_eq!(completed.total_bytes, Some(24));
-    assert_eq!(fs::read(&completed.destination_path).unwrap(), COMPLETED_PAYLOAD);
+    assert_eq!(
+        fs::read(&completed.destination_path).unwrap(),
+        COMPLETED_PAYLOAD
+    );
 
     let failed = tasks.iter().find(|task| task.id == FAILED_TASK_ID).unwrap();
     assert_eq!(failed.status, DownloadStatus::Failed);

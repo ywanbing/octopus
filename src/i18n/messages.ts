@@ -25,6 +25,7 @@ export type MessageDictionary = {
   retryDownload: string;
   openTaskFolder: string;
   downloadErrorRecovery: string;
+  downloadRangeRestarted: string;
   downloadActionFailed: string;
   loadingDownloads: string;
   downloadListLoadFailed: string;
@@ -204,6 +205,7 @@ export const messages: Record<Locale, MessageDictionary> = {
     retryDownload: '重新下载',
     openTaskFolder: '打开文件夹',
     downloadErrorRecovery: '请重新下载，或在项目页选择其他下载源。',
+    downloadRangeRestarted: '服务器不支持断点续传，下载已从头重新开始。',
     downloadActionFailed: '下载操作失败，请重试。',
     loadingDownloads: '正在加载下载任务',
     downloadListLoadFailed: '下载任务加载失败',
@@ -386,6 +388,7 @@ export const messages: Record<Locale, MessageDictionary> = {
     retryDownload: 'Download again',
     openTaskFolder: 'Open folder',
     downloadErrorRecovery: 'Download again, or choose another source from the project page.',
+    downloadRangeRestarted: 'The server does not support resuming, so the download restarted from the beginning.',
     downloadActionFailed: 'The download action failed. Try again.',
     loadingDownloads: 'Loading downloads',
     downloadListLoadFailed: 'Could not load downloads',

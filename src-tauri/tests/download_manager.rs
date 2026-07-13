@@ -1,31 +1,32 @@
 use async_trait::async_trait;
-use octopus_lib::db::models::{
-    DownloadFailure, DownloadStatus, DownloadTaskView, NewDownloadTask,
-};
+use octopus_lib::db::models::{DownloadFailure, DownloadStatus, DownloadTaskView, NewDownloadTask};
 use octopus_lib::db::repository::{Repository, RepositoryError};
+use octopus_lib::download_manager::{
+    Clock, DownloadFileOps, DownloadManager, DownloadManagerError, DownloadNotifier,
+};
 use octopus_lib::downloads::create_download_task;
-use octopus_lib::download_manager::{Clock, DownloadFileOps, DownloadManager, DownloadManagerError, DownloadNotifier};
 use octopus_lib::network::NetworkClients;
 use octopus_lib::providers::{CanonicalAsset, CanonicalRelease, SourceKind};
+use octopus_lib::resolve_download_folder;
 use octopus_lib::settings::SettingsRecord;
 use sqlx::{Connection, SqliteConnection};
 use std::collections::{HashMap, HashSet};
-use octopus_lib::resolve_download_folder;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex as StdMutex};
 use std::thread;
 use std::time::Duration;
 use tokio::sync::{Notify, RwLock};
-#[cfg(windows)]
-use std::process::Command;
 #[test]
 fn tauri_contract_exposes_snapshot_commands_and_controlled_folder_opening() {
-    let source = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs")).unwrap();
+    let source =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs")).unwrap();
 
     assert!(source.contains("const DOWNLOAD_CHANGED_EVENT: &str = \"download://changed\";"));
     assert!(source.contains("app.emit(DOWNLOAD_CHANGED_EVENT, task)"));
@@ -37,7 +38,10 @@ fn tauri_contract_exposes_snapshot_commands_and_controlled_folder_opening() {
         "async fn cancel_download(",
         "async fn retry_download(",
     ] {
-        assert!(source.contains(signature), "missing snapshot command {signature}");
+        assert!(
+            source.contains(signature),
+            "missing snapshot command {signature}"
+        );
     }
     assert!(source.contains("Result<DownloadTaskView, CommandError>"));
     assert!(source.contains("Result<Vec<DownloadTaskView>, CommandError>"));
@@ -52,7 +56,7 @@ fn tauri_contract_exposes_snapshot_commands_and_controlled_folder_opening() {
         .filter(|character| !character.is_whitespace())
         .collect::<String>();
     assert_eq!(
-        open_parameters,
+        open_parameters.trim_end_matches(','),
         "task_id:Option<String>,app:tauri::AppHandle,state:tauri::State<'_,AppState>",
         "frontend command must not accept any arbitrary path parameter"
     );
@@ -70,9 +74,15 @@ fn tauri_contract_exposes_snapshot_commands_and_controlled_folder_opening() {
     ] {
         assert!(handler.contains(command), "handler missing {command}");
     }
-    assert!(!handler.contains("download_asset"), "legacy handler must be removed");
     assert!(
-        source.matches("let _command_guard = state.settings_command_lock.lock().await;").count() >= 4,
+        !handler.contains("download_asset"),
+        "legacy handler must be removed"
+    );
+    assert!(
+        source
+            .matches("let _command_guard = state.settings_command_lock.lock().await;")
+            .count()
+            >= 4,
         "settings saves must serialize runtime and manager-client publication"
     );
     assert!(
@@ -82,9 +92,11 @@ fn tauri_contract_exposes_snapshot_commands_and_controlled_folder_opening() {
 
     let recovery = source.find("recover_interrupted().await").unwrap();
     let managed = source.find("app.manage(AppState").unwrap();
-    assert!(recovery < managed, "recovery must finish before AppState is managed");
+    assert!(
+        recovery < managed,
+        "recovery must finish before AppState is managed"
+    );
 }
-
 
 #[tokio::test]
 async fn manager_uses_runtime_fallback_until_a_custom_directory_is_saved() {
@@ -109,7 +121,10 @@ async fn manager_uses_runtime_fallback_until_a_custom_directory_is_saved() {
         Arc::new(StepClock::new(0, 0)),
         None,
     );
-    let unavailable = unavailable_manager.create(&asset_id, "original").await.unwrap_err();
+    let unavailable = unavailable_manager
+        .create(&asset_id, "original")
+        .await
+        .unwrap_err();
     assert_eq!(unavailable.code(), "download_directory_unavailable");
     assert_eq!(repo.get_settings().await.unwrap().download_directory, None);
 
@@ -129,13 +144,20 @@ async fn manager_uses_runtime_fallback_until_a_custom_directory_is_saved() {
         Path::new(&custom_task.destination_path).parent(),
         Some(expected_custom.as_path())
     );
-    let custom_without_fallback = unavailable_manager.create(&asset_id, "original").await.unwrap();
+    let custom_without_fallback = unavailable_manager
+        .create(&asset_id, "original")
+        .await
+        .unwrap();
     assert_eq!(
         Path::new(&custom_without_fallback.destination_path).parent(),
         Some(expected_custom.as_path())
     );
     assert_eq!(
-        repo.get_settings().await.unwrap().download_directory.as_deref(),
+        repo.get_settings()
+            .await
+            .unwrap()
+            .download_directory
+            .as_deref(),
         expected_custom.to_str()
     );
 }
@@ -149,7 +171,9 @@ async fn open_download_folder_allows_only_default_or_completed_task_parent() {
     let expected_completed = fs::canonicalize(completed_directory.path()).unwrap();
 
     assert_eq!(
-        resolve_download_folder(&repo, Some(expected_default.as_path()), None).await.unwrap(),
+        resolve_download_folder(&repo, Some(expected_default.as_path()), None)
+            .await
+            .unwrap(),
         expected_default
     );
 
@@ -158,29 +182,49 @@ async fn open_download_folder_allows_only_default_or_completed_task_parent() {
     let invalid_default = resolve_download_folder(&repo, Some(&ordinary_file), None)
         .await
         .unwrap_err();
-    assert_eq!(serde_json::to_value(invalid_default).unwrap()["code"], "invalid_download_directory");
+    assert_eq!(
+        serde_json::to_value(invalid_default).unwrap()["code"],
+        "invalid_download_directory"
+    );
 
     let mut settings = repo.get_settings().await.unwrap();
     settings.download_directory = Some(expected_completed.to_string_lossy().into_owned());
     repo.persist_settings(&settings).await.unwrap();
     assert_eq!(
-        resolve_download_folder(&repo, Some(expected_default.as_path()), None).await.unwrap(),
+        resolve_download_folder(&repo, Some(expected_default.as_path()), None)
+            .await
+            .unwrap(),
         expected_completed
     );
 
     let unknown = resolve_download_folder(&repo, Some(expected_default.as_path()), Some("missing"))
         .await
         .unwrap_err();
-    assert_eq!(serde_json::to_value(unknown).unwrap()["code"], "download_not_found");
+    assert_eq!(
+        serde_json::to_value(unknown).unwrap()["code"],
+        "download_not_found"
+    );
 
     let mut input = new_task("folder", "original");
-    input.destination_path = completed_directory.path().join("folder.zip").to_string_lossy().into_owned();
-    input.temporary_path = completed_directory.path().join(".folder.part").to_string_lossy().into_owned();
+    input.destination_path = completed_directory
+        .path()
+        .join("folder.zip")
+        .to_string_lossy()
+        .into_owned();
+    input.temporary_path = completed_directory
+        .path()
+        .join(".folder.part")
+        .to_string_lossy()
+        .into_owned();
     let queued = repo.insert_download_task(&input).await.unwrap();
-    let incomplete = resolve_download_folder(&repo, Some(expected_default.as_path()), Some(&queued.id))
-        .await
-        .unwrap_err();
-    assert_eq!(serde_json::to_value(incomplete).unwrap()["code"], "download_not_completed");
+    let incomplete =
+        resolve_download_folder(&repo, Some(expected_default.as_path()), Some(&queued.id))
+            .await
+            .unwrap_err();
+    assert_eq!(
+        serde_json::to_value(incomplete).unwrap()["code"],
+        "download_not_completed"
+    );
 
     repo.mark_download_started(&queued.id, None).await.unwrap();
     repo.update_download_status(&queued.id, DownloadStatus::Completed, None)
@@ -197,9 +241,14 @@ async fn open_download_folder_allows_only_default_or_completed_task_parent() {
     fs::write(&parent_file, b"sentinel").unwrap();
     let mut invalid_parent = new_task("invalid-parent", "original");
     invalid_parent.destination_path = parent_file.join("asset.zip").to_string_lossy().into_owned();
-    invalid_parent.temporary_path = parent_file.join(".asset.part").to_string_lossy().into_owned();
+    invalid_parent.temporary_path = parent_file
+        .join(".asset.part")
+        .to_string_lossy()
+        .into_owned();
     let invalid_parent = repo.insert_download_task(&invalid_parent).await.unwrap();
-    repo.mark_download_started(&invalid_parent.id, None).await.unwrap();
+    repo.mark_download_started(&invalid_parent.id, None)
+        .await
+        .unwrap();
     repo.update_download_status(&invalid_parent.id, DownloadStatus::Completed, None)
         .await
         .unwrap();
@@ -210,7 +259,10 @@ async fn open_download_folder_allows_only_default_or_completed_task_parent() {
     )
     .await
     .unwrap_err();
-    assert_eq!(serde_json::to_value(invalid_parent).unwrap()["code"], "invalid_download_directory");
+    assert_eq!(
+        serde_json::to_value(invalid_parent).unwrap()["code"],
+        "invalid_download_directory"
+    );
 }
 
 #[tokio::test]
@@ -220,9 +272,15 @@ async fn create_task_reserves_incrementing_final_names_and_unique_hidden_parts()
     let asset_id = reservation_fixture(&repo, directory.path(), "octopus.zip").await;
     let expected_directory = fs::canonicalize(directory.path()).unwrap();
 
-    let first = create_download_task(&repo, &asset_id, "original").await.unwrap();
-    let second = create_download_task(&repo, &asset_id, "original").await.unwrap();
-    let third = create_download_task(&repo, &asset_id, "original").await.unwrap();
+    let first = create_download_task(&repo, &asset_id, "original")
+        .await
+        .unwrap();
+    let second = create_download_task(&repo, &asset_id, "original")
+        .await
+        .unwrap();
+    let third = create_download_task(&repo, &asset_id, "original")
+        .await
+        .unwrap();
 
     assert_eq!(first.file_name, "octopus.zip");
     assert_eq!(second.file_name, "octopus (1).zip");
@@ -252,7 +310,9 @@ async fn create_task_ignores_part_reserved_for_a_longer_prefixed_name() {
     ));
     fs::write(&unrelated, b"other task").unwrap();
 
-    let task = create_download_task(&repo, &asset_id, "original").await.unwrap();
+    let task = create_download_task(&repo, &asset_id, "original")
+        .await
+        .unwrap();
 
     assert_eq!(task.file_name, "octopus.zip");
     assert_eq!(fs::read(unrelated).unwrap(), b"other task");
@@ -276,7 +336,10 @@ async fn create_task_concurrently_reserves_unique_names_without_clobbering() {
     for join in joins {
         tasks.push(join.await.unwrap().unwrap());
     }
-    let final_names = tasks.iter().map(|task| task.file_name.clone()).collect::<HashSet<_>>();
+    let final_names = tasks
+        .iter()
+        .map(|task| task.file_name.clone())
+        .collect::<HashSet<_>>();
     let temporary_paths = tasks
         .iter()
         .map(|task| task.temporary_path.clone())
@@ -284,8 +347,12 @@ async fn create_task_concurrently_reserves_unique_names_without_clobbering() {
 
     assert_eq!(final_names.len(), tasks.len());
     assert_eq!(temporary_paths.len(), tasks.len());
-    assert!(tasks.iter().all(|task| Path::new(&task.temporary_path).is_file()));
-    assert!(tasks.iter().all(|task| !Path::new(&task.destination_path).exists()));
+    assert!(tasks
+        .iter()
+        .all(|task| Path::new(&task.temporary_path).is_file()));
+    assert!(tasks
+        .iter()
+        .all(|task| !Path::new(&task.destination_path).exists()));
 }
 
 #[tokio::test]
@@ -302,13 +369,26 @@ async fn create_task_sanitizes_untrusted_asset_names_inside_the_default_director
         let asset_id = reservation_fixture(&repo, directory.path(), asset_name).await;
         let expected_directory = fs::canonicalize(directory.path()).unwrap();
 
-        let task = create_download_task(&repo, &asset_id, "original").await.unwrap();
+        let task = create_download_task(&repo, &asset_id, "original")
+            .await
+            .unwrap();
         let destination = PathBuf::from(&task.destination_path);
         let temporary = PathBuf::from(&task.temporary_path);
 
-        assert_eq!(destination.parent(), Some(expected_directory.as_path()), "source name: {asset_name}");
-        assert_eq!(temporary.parent(), Some(expected_directory.as_path()), "source name: {asset_name}");
-        assert!(!task.file_name.contains(['/', '\\']), "source name: {asset_name}");
+        assert_eq!(
+            destination.parent(),
+            Some(expected_directory.as_path()),
+            "source name: {asset_name}"
+        );
+        assert_eq!(
+            temporary.parent(),
+            Some(expected_directory.as_path()),
+            "source name: {asset_name}"
+        );
+        assert!(
+            !task.file_name.contains(['/', '\\']),
+            "source name: {asset_name}"
+        );
         assert!(!task.file_name.contains(".."), "source name: {asset_name}");
         assert_eq!(Path::new(&task.file_name).components().count(), 1);
         assert!(temporary.is_file());
@@ -326,7 +406,9 @@ async fn create_task_rejects_missing_and_non_directory_defaults_without_artifact
         let repo = Repository::new_in_memory().await.unwrap();
         let asset_id = reservation_fixture(&repo, invalid, "octopus.zip").await;
 
-        let error = create_download_task(&repo, &asset_id, "original").await.unwrap_err();
+        let error = create_download_task(&repo, &asset_id, "original")
+            .await
+            .unwrap_err();
 
         assert_eq!(error.code(), "invalid_download_directory");
         assert!(repo.list_download_tasks().await.unwrap().is_empty());
@@ -343,7 +425,9 @@ async fn create_task_rejects_an_existing_unwritable_default_directory() {
     let asset_id = reservation_fixture(&repo, directory.path(), "octopus.zip").await;
     let denied = WindowsWriteDeniedDirectory::new(directory.path());
 
-    let error = create_download_task(&repo, &asset_id, "original").await.unwrap_err();
+    let error = create_download_task(&repo, &asset_id, "original")
+        .await
+        .unwrap_err();
 
     denied.restore();
     assert_eq!(error.code(), "invalid_download_directory");
@@ -362,9 +446,14 @@ async fn create_task_removes_its_reserved_part_when_database_insert_fails() {
     let mut connection = SqliteConnection::connect(&format!("sqlite:{}", database.display()))
         .await
         .unwrap();
-    sqlx::query("DROP TABLE download_tasks").execute(&mut connection).await.unwrap();
+    sqlx::query("DROP TABLE download_tasks")
+        .execute(&mut connection)
+        .await
+        .unwrap();
 
-    let error = create_download_task(&repo, &asset_id, "original").await.unwrap_err();
+    let error = create_download_task(&repo, &asset_id, "original")
+        .await
+        .unwrap_err();
 
     assert_eq!(error.code(), "download_failed");
     assert!(fs::read_dir(directory).unwrap().next().is_none());
@@ -373,8 +462,14 @@ async fn create_task_removes_its_reserved_part_when_database_insert_fails() {
 #[tokio::test]
 async fn repository_inserts_and_lists_complete_snapshots_newest_first() {
     let repo = Repository::new_in_memory().await.unwrap();
-    let first = repo.insert_download_task(&new_task("first", "original")).await.unwrap();
-    let second = repo.insert_download_task(&new_task("second", "mirror")).await.unwrap();
+    let first = repo
+        .insert_download_task(&new_task("first", "original"))
+        .await
+        .unwrap();
+    let second = repo
+        .insert_download_task(&new_task("second", "mirror"))
+        .await
+        .unwrap();
 
     let listed = repo.list_download_tasks().await.unwrap();
     assert_eq!(listed.len(), 2);
@@ -399,8 +494,14 @@ async fn repository_inserts_and_lists_complete_snapshots_newest_first() {
 #[tokio::test]
 async fn repository_progress_updates_preserve_immutable_snapshot_and_enforce_state() {
     let repo = Repository::new_in_memory().await.unwrap();
-    let inserted = repo.insert_download_task(&new_task("progress", "mirror")).await.unwrap();
-    let started = repo.mark_download_started(&inserted.id, Some(2_000)).await.unwrap();
+    let inserted = repo
+        .insert_download_task(&new_task("progress", "mirror"))
+        .await
+        .unwrap();
+    let started = repo
+        .mark_download_started(&inserted.id, Some(2_000))
+        .await
+        .unwrap();
     let progressed = repo
         .update_download_progress(&inserted.id, 750, Some(2_500))
         .await
@@ -433,8 +534,13 @@ async fn repository_progress_updates_preserve_immutable_snapshot_and_enforce_sta
 #[tokio::test]
 async fn repository_terminal_updates_store_completion_and_failure_details() {
     let repo = Repository::new_in_memory().await.unwrap();
-    let completed = repo.insert_download_task(&new_task("completed", "original")).await.unwrap();
-    repo.mark_download_started(&completed.id, Some(10)).await.unwrap();
+    let completed = repo
+        .insert_download_task(&new_task("completed", "original"))
+        .await
+        .unwrap();
+    repo.mark_download_started(&completed.id, Some(10))
+        .await
+        .unwrap();
     let completed = repo
         .update_download_status(&completed.id, DownloadStatus::Completed, None)
         .await
@@ -444,7 +550,10 @@ async fn repository_terminal_updates_store_completion_and_failure_details() {
     assert_eq!(completed.error_message, None);
     assert!(completed.completed_at.is_some());
 
-    let failed = repo.insert_download_task(&new_task("failed", "mirror")).await.unwrap();
+    let failed = repo
+        .insert_download_task(&new_task("failed", "mirror"))
+        .await
+        .unwrap();
     repo.mark_download_started(&failed.id, None).await.unwrap();
     let failed = repo
         .update_download_status(
@@ -462,7 +571,10 @@ async fn repository_terminal_updates_store_completion_and_failure_details() {
     assert_eq!(failed.error_message.as_deref(), Some("request timed out"));
     assert!(failed.completed_at.is_some());
 
-    let queued = repo.insert_download_task(&new_task("queued", "original")).await.unwrap();
+    let queued = repo
+        .insert_download_task(&new_task("queued", "original"))
+        .await
+        .unwrap();
     let error = repo
         .update_download_status(&queued.id, DownloadStatus::Completed, None)
         .await
@@ -479,38 +591,69 @@ async fn repository_terminal_updates_store_completion_and_failure_details() {
 #[tokio::test]
 async fn repository_interrupts_only_active_tasks_and_preserves_progress() {
     let repo = Repository::new_in_memory().await.unwrap();
-    let queued = repo.insert_download_task(&new_task("queued", "original")).await.unwrap();
+    let queued = repo
+        .insert_download_task(&new_task("queued", "original"))
+        .await
+        .unwrap();
 
-    let downloading = repo.insert_download_task(&new_task("downloading", "mirror")).await.unwrap();
-    repo.mark_download_started(&downloading.id, Some(1_000)).await.unwrap();
-    repo.update_download_progress(&downloading.id, 400, None).await.unwrap();
+    let downloading = repo
+        .insert_download_task(&new_task("downloading", "mirror"))
+        .await
+        .unwrap();
+    repo.mark_download_started(&downloading.id, Some(1_000))
+        .await
+        .unwrap();
+    repo.update_download_progress(&downloading.id, 400, None)
+        .await
+        .unwrap();
 
-    let paused = repo.insert_download_task(&new_task("paused", "original")).await.unwrap();
-    repo.mark_download_started(&paused.id, Some(2_000)).await.unwrap();
-    repo.update_download_progress(&paused.id, 900, None).await.unwrap();
+    let paused = repo
+        .insert_download_task(&new_task("paused", "original"))
+        .await
+        .unwrap();
+    repo.mark_download_started(&paused.id, Some(2_000))
+        .await
+        .unwrap();
+    repo.update_download_progress(&paused.id, 900, None)
+        .await
+        .unwrap();
     repo.update_download_status(&paused.id, DownloadStatus::Paused, None)
         .await
         .unwrap();
 
-    let completed = repo.insert_download_task(&new_task("completed-terminal", "original")).await.unwrap();
-    repo.mark_download_started(&completed.id, None).await.unwrap();
+    let completed = repo
+        .insert_download_task(&new_task("completed-terminal", "original"))
+        .await
+        .unwrap();
+    repo.mark_download_started(&completed.id, None)
+        .await
+        .unwrap();
     let completed = repo
         .update_download_status(&completed.id, DownloadStatus::Completed, None)
         .await
         .unwrap();
 
-    let failed = repo.insert_download_task(&new_task("failed-terminal", "mirror")).await.unwrap();
+    let failed = repo
+        .insert_download_task(&new_task("failed-terminal", "mirror"))
+        .await
+        .unwrap();
     repo.mark_download_started(&failed.id, None).await.unwrap();
     let failed = repo
         .update_download_status(
             &failed.id,
             DownloadStatus::Failed,
-            Some(DownloadFailure { code: "disk_full".into(), message: "disk is full".into() }),
+            Some(DownloadFailure {
+                code: "disk_full".into(),
+                message: "disk is full".into(),
+            }),
         )
         .await
         .unwrap();
 
-    let canceled = repo.insert_download_task(&new_task("canceled-terminal", "original")).await.unwrap();
+    let canceled = repo
+        .insert_download_task(&new_task("canceled-terminal", "original"))
+        .await
+        .unwrap();
     let canceled = repo
         .update_download_status(&canceled.id, DownloadStatus::Canceled, None)
         .await
@@ -522,9 +665,18 @@ async fn repository_interrupts_only_active_tasks_and_preserves_progress() {
         .map(|task| (task.id.as_str(), task))
         .collect::<HashMap<_, _>>();
     assert_eq!(by_id.len(), 3);
-    assert_eq!(by_id[queued.id.as_str()].status, DownloadStatus::Interrupted);
-    assert_eq!(by_id[downloading.id.as_str()].status, DownloadStatus::Interrupted);
-    assert_eq!(by_id[paused.id.as_str()].status, DownloadStatus::Interrupted);
+    assert_eq!(
+        by_id[queued.id.as_str()].status,
+        DownloadStatus::Interrupted
+    );
+    assert_eq!(
+        by_id[downloading.id.as_str()].status,
+        DownloadStatus::Interrupted
+    );
+    assert_eq!(
+        by_id[paused.id.as_str()].status,
+        DownloadStatus::Interrupted
+    );
     assert_eq!(by_id[downloading.id.as_str()].bytes_written, 400);
     assert_eq!(by_id[paused.id.as_str()].bytes_written, 900);
     assert_eq!(
@@ -563,7 +715,9 @@ async fn repository_snapshot_survives_project_deletion_without_foreign_keys() {
         .upsert_release_with_assets(&project.id, &original_release)
         .await
         .unwrap();
-    let asset_id = repo.get_release(&release_id).await.unwrap().assets[0].id.clone();
+    let asset_id = repo.get_release(&release_id).await.unwrap().assets[0]
+        .id
+        .clone();
     let mut task = new_task("historical", "original");
     task.asset_id = asset_id.clone();
     let inserted = repo.insert_download_task(&task).await.unwrap();
@@ -611,7 +765,10 @@ impl WindowsWriteDeniedDirectory {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        Self { path: path.to_owned(), restored: false }
+        Self {
+            path: path.to_owned(),
+            restored: false,
+        }
     }
 
     fn restore(mut self) {
@@ -669,11 +826,16 @@ async fn reservation_fixture(repo: &Repository, directory: &Path, asset_name: &s
             download_count: Some(0),
         }],
     };
-    let release_id = repo.upsert_release_with_assets(&project.id, &release).await.unwrap();
+    let release_id = repo
+        .upsert_release_with_assets(&project.id, &release)
+        .await
+        .unwrap();
     let mut settings = SettingsRecord::default();
     settings.download_directory = Some(directory.to_string_lossy().into_owned());
     repo.persist_settings(&settings).await.unwrap();
-    repo.get_release(&release_id).await.unwrap().assets[0].id.clone()
+    repo.get_release(&release_id).await.unwrap().assets[0]
+        .id
+        .clone()
 }
 
 fn new_task(name: &str, source_kind: &str) -> NewDownloadTask {
@@ -682,7 +844,11 @@ fn new_task(name: &str, source_kind: &str) -> NewDownloadTask {
         project_name: "owner/repo".into(),
         release_tag: "v1.0.0".into(),
         file_name: format!("{name}.zip"),
-        source_id: if source_kind == "original" { "original".into() } else { "mirror-one".into() },
+        source_id: if source_kind == "original" {
+            "original".into()
+        } else {
+            "mirror-one".into()
+        },
         source_kind: source_kind.into(),
         source_name: (source_kind == "mirror").then(|| "Mirror One".into()),
         resolved_url: format!("https://downloads.example/{name}.zip"),
@@ -786,6 +952,121 @@ async fn worker_returns_queued_then_downloads_and_completes_without_frontend_lif
 }
 
 #[tokio::test]
+async fn completion_falls_back_to_atomic_move_when_hard_links_are_unsupported() {
+    let payload = Arc::new(b"download-on-filesystem-without-hard-links".to_vec());
+    let response_payload = payload.clone();
+    let server = LocalHttpServer::start(move |_request, mut stream| {
+        write_response(
+            &mut stream,
+            "200 OK",
+            &[("Content-Length", response_payload.len().to_string())],
+            &[response_payload.as_slice()],
+            Duration::ZERO,
+        );
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let (_unused, repo, _notifier, asset_id) = manager_fixture(
+        &server.url("/no-hard-links"),
+        directory.path(),
+        Arc::new(StepClock::new(0, 250)),
+    )
+    .await;
+    let settings = repo.get_settings().await.unwrap();
+    let file_ops = Arc::new(FaultingFileOps::default());
+    file_ops.reject_hard_links();
+    let manager = DownloadManager::new_with_file_ops(
+        repo.clone(),
+        Arc::new(RwLock::new(NetworkClients::build(&settings).unwrap())),
+        Arc::new(RecordingNotifier::default()),
+        Arc::new(StepClock::new(0, 250)),
+        Some(directory.path().to_path_buf()),
+        file_ops,
+    );
+
+    let queued = manager.create(&asset_id, "original").await.unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let terminal = loop {
+        let task: DownloadTaskView = repo.get_download_task(&queued.id).await.unwrap().into();
+        if matches!(
+            task.status,
+            DownloadStatus::Completed | DownloadStatus::Failed
+        ) {
+            break task;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for terminal status: {task:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+
+    assert_eq!(
+        terminal.status,
+        DownloadStatus::Completed,
+        "unexpected failure: {:?}",
+        terminal.error_message
+    );
+    assert_eq!(fs::read(&terminal.destination_path).unwrap(), *payload);
+    assert!(!Path::new(&terminal.temporary_path).exists());
+}
+
+#[tokio::test]
+async fn move_fallback_never_claims_or_deletes_a_destination_replaced_after_publish() {
+    let payload = Arc::new(b"owned-download".to_vec());
+    let response_payload = payload.clone();
+    let server = LocalHttpServer::start(move |_request, mut stream| {
+        write_response(
+            &mut stream,
+            "200 OK",
+            &[("Content-Length", response_payload.len().to_string())],
+            &[response_payload.as_slice()],
+            Duration::ZERO,
+        );
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let (_unused, repo, _notifier, asset_id) = manager_fixture(
+        &server.url("/move-replaced"),
+        directory.path(),
+        Arc::new(StepClock::new(0, 250)),
+    )
+    .await;
+    let settings = repo.get_settings().await.unwrap();
+    let external_contents = b"external-file-must-survive".to_vec();
+    let destination = directory.path().join("manager.bin");
+    let file_ops = Arc::new(FaultingFileOps::default());
+    file_ops.reject_hard_links();
+    file_ops.replace_destination_after_rename(external_contents.clone());
+    let manager = DownloadManager::new_with_file_ops(
+        repo.clone(),
+        Arc::new(RwLock::new(NetworkClients::build(&settings).unwrap())),
+        Arc::new(RecordingNotifier::default()),
+        Arc::new(StepClock::new(0, 250)),
+        Some(directory.path().to_path_buf()),
+        file_ops,
+    );
+
+    let queued = manager.create(&asset_id, "original").await.unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let terminal = loop {
+        let task: DownloadTaskView = repo.get_download_task(&queued.id).await.unwrap().into();
+        if matches!(
+            task.status,
+            DownloadStatus::Completed | DownloadStatus::Failed
+        ) {
+            break task;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for terminal status: {task:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+
+    assert_eq!(terminal.status, DownloadStatus::Failed);
+    assert_eq!(fs::read(destination).unwrap(), external_contents);
+}
+
+#[tokio::test]
 async fn workers_for_different_tasks_run_concurrently() {
     let active = Arc::new(AtomicUsize::new(0));
     let maximum = Arc::new(AtomicUsize::new(0));
@@ -853,10 +1134,17 @@ async fn worker_throttles_progress_and_keeps_unknown_content_length_none() {
     assert_eq!(completed.bytes_written, 64);
     assert_eq!(completed.total_bytes, None);
     let progress = notifier.downloading(&queued.id);
-    assert!(progress.iter().all(|snapshot| snapshot.total_bytes.is_none()));
-    assert!(progress.iter().any(|snapshot| snapshot.bytes_written > 0 && snapshot.bytes_written < 64));
+    assert!(progress
+        .iter()
+        .all(|snapshot| snapshot.total_bytes.is_none()));
+    assert!(progress
+        .iter()
+        .any(|snapshot| snapshot.bytes_written > 0 && snapshot.bytes_written < 64));
     assert_eq!(progress.last().unwrap().bytes_written, 64);
-    assert!(progress.len() <= 4, "progress was not throttled: {progress:?}");
+    assert!(
+        progress.len() <= 4,
+        "progress was not throttled: {progress:?}"
+    );
     assert!(
         progress
             .iter()
@@ -899,15 +1187,25 @@ async fn pause_stops_the_response_and_preserves_exact_part_progress() {
     assert!(paused_len >= 2 * 1_024 && paused_len < payload.len() as u64);
     assert!(!Path::new(&task.destination_path).exists());
     tokio::time::sleep(Duration::from_millis(80)).await;
-    assert_eq!(fs::metadata(&task.temporary_path).unwrap().len(), paused_len);
-    assert_eq!(notifier.statuses(&task.id).last(), Some(&DownloadStatus::Paused));
+    assert_eq!(
+        fs::metadata(&task.temporary_path).unwrap().len(),
+        paused_len
+    );
+    assert_eq!(
+        notifier.statuses(&task.id).last(),
+        Some(&DownloadStatus::Paused)
+    );
     let stored: DownloadTaskView = repo.get_download_task(&task.id).await.unwrap().into();
     assert_eq!(stored, paused);
 }
 
 #[tokio::test]
 async fn resume_sends_exact_range_and_appends_only_a_valid_206_response() {
-    let payload = Arc::new((0..64 * 1_024).map(|index| (index % 251) as u8).collect::<Vec<_>>());
+    let payload = Arc::new(
+        (0..64 * 1_024)
+            .map(|index| (index % 251) as u8)
+            .collect::<Vec<_>>(),
+    );
     let requests = Arc::new(StdMutex::new(Vec::<Option<String>>::new()));
     let payload_for_server = payload.clone();
     let requests_for_server = requests.clone();
@@ -932,7 +1230,11 @@ async fn resume_sends_exact_range_and_appends_only_a_valid_206_response() {
                     (&"Content-Length", remaining.len().to_string()),
                     (
                         &"Content-Range",
-                        format!("bytes {offset}-{}/{}", payload_for_server.len() - 1, payload_for_server.len()),
+                        format!(
+                            "bytes {offset}-{}/{}",
+                            payload_for_server.len() - 1,
+                            payload_for_server.len()
+                        ),
                     ),
                 ],
                 &[remaining],
@@ -970,7 +1272,10 @@ async fn resume_sends_exact_range_and_appends_only_a_valid_206_response() {
     let requests = requests
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    assert_eq!(requests.as_slice(), &[None, Some(format!("bytes={}-", paused.bytes_written))]);
+    assert_eq!(
+        requests.as_slice(),
+        &[None, Some(format!("bytes={}-", paused.bytes_written))]
+    );
 }
 
 #[tokio::test]
@@ -991,7 +1296,11 @@ async fn resume_restarts_safely_with_a_visible_hint_when_server_ignores_range() 
             "200 OK",
             &[(&"Content-Length", payload_for_server.len().to_string())],
             &chunks,
-            if range.is_some() { Duration::ZERO } else { Duration::from_millis(8) },
+            if range.is_some() {
+                Duration::ZERO
+            } else {
+                Duration::from_millis(8)
+            },
         );
     });
     let directory = tempfile::tempdir().unwrap();
@@ -1018,7 +1327,10 @@ async fn resume_restarts_safely_with_a_visible_hint_when_server_ignores_range() 
     let ranges = ranges
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    assert_eq!(ranges.as_slice(), &[None, Some(format!("bytes={}-", paused.bytes_written))]);
+    assert_eq!(
+        ranges.as_slice(),
+        &[None, Some(format!("bytes={}-", paused.bytes_written))]
+    );
 }
 
 #[tokio::test]
@@ -1049,7 +1361,11 @@ async fn resume_rejects_mismatched_content_range_without_appending() {
                     (&"Content-Length", remaining.len().to_string()),
                     (
                         &"Content-Range",
-                        format!("bytes {wrong_start}-{}/{}", payload_for_server.len() - 1, payload_for_server.len()),
+                        format!(
+                            "bytes {wrong_start}-{}/{}",
+                            payload_for_server.len() - 1,
+                            payload_for_server.len()
+                        ),
                     ),
                 ],
                 &[remaining],
@@ -1087,7 +1403,10 @@ async fn resume_rejects_mismatched_content_range_without_appending() {
     let ranges = ranges
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    assert_eq!(ranges.as_slice(), &[None, Some(format!("bytes={}-", paused.bytes_written))]);
+    assert_eq!(
+        ranges.as_slice(),
+        &[None, Some(format!("bytes={}-", paused.bytes_written))]
+    );
 }
 
 #[tokio::test]
@@ -1119,11 +1438,17 @@ async fn cancel_stops_the_request_deletes_only_its_part_and_becomes_terminal() {
     let canceled = manager.cancel(&task.id).await.unwrap();
 
     assert_eq!(canceled.status, DownloadStatus::Canceled);
-    assert_eq!(repo.get_download_task(&task.id).await.unwrap().status, DownloadStatus::Canceled);
+    assert_eq!(
+        repo.get_download_task(&task.id).await.unwrap().status,
+        DownloadStatus::Canceled
+    );
     assert!(!Path::new(&task.temporary_path).exists());
     assert!(!Path::new(&task.destination_path).exists());
     assert_eq!(fs::read(unrelated).unwrap(), b"unrelated");
-    assert_eq!(notifier.statuses(&task.id).last(), Some(&DownloadStatus::Canceled));
+    assert_eq!(
+        notifier.statuses(&task.id).last(),
+        Some(&DownloadStatus::Canceled)
+    );
     wait_for_control_removal(&manager, &task.id).await;
 }
 
@@ -1149,12 +1474,18 @@ async fn failure_on_short_content_length_rolls_back_and_never_creates_final_file
     let task = manager.create(&asset_id, "original").await.unwrap();
     let failed = wait_for_status(&repo, &task.id, DownloadStatus::Failed).await;
 
-    assert_eq!(failed.error_code.as_deref(), Some("content_length_mismatch"));
+    assert_eq!(
+        failed.error_code.as_deref(),
+        Some("content_length_mismatch")
+    );
     assert_eq!(failed.bytes_written, 0);
     assert_eq!(failed.total_bytes, None);
     assert_eq!(fs::metadata(&task.temporary_path).unwrap().len(), 0);
     assert!(!Path::new(&task.destination_path).exists());
-    assert_eq!(notifier.statuses(&task.id).last(), Some(&DownloadStatus::Failed));
+    assert_eq!(
+        notifier.statuses(&task.id).last(),
+        Some(&DownloadStatus::Failed)
+    );
     let failed_notice = notifier
         .snapshots()
         .iter()
@@ -1184,7 +1515,11 @@ async fn failure_on_range_total_mismatch_keeps_the_original_part_unchanged() {
                     (&"Content-Length", remaining.len().to_string()),
                     (
                         &"Content-Range",
-                        format!("bytes {offset}-{}/{}", payload_for_server.len() - 1, payload_for_server.len() + 1),
+                        format!(
+                            "bytes {offset}-{}/{}",
+                            payload_for_server.len() - 1,
+                            payload_for_server.len() + 1
+                        ),
                     ),
                 ],
                 &[remaining],
@@ -1258,7 +1593,10 @@ async fn failure_on_tampered_temporary_length_happens_before_second_http_request
     manager.resume(&task.id).await.unwrap();
     let failed = wait_for_status(&repo, &task.id, DownloadStatus::Failed).await;
 
-    assert_eq!(failed.error_code.as_deref(), Some("temporary_length_mismatch"));
+    assert_eq!(
+        failed.error_code.as_deref(),
+        Some("temporary_length_mismatch")
+    );
     assert_eq!(requests.load(Ordering::SeqCst), 1);
     assert!(Path::new(&task.temporary_path).exists());
     assert!(!Path::new(&task.destination_path).exists());
@@ -1371,7 +1709,10 @@ async fn failure_on_final_name_race_is_no_clobber_and_keeps_external_file() {
     let failed = wait_for_status(&repo, &task.id, DownloadStatus::Failed).await;
 
     assert_eq!(failed.error_code.as_deref(), Some("destination_exists"));
-    assert_eq!(fs::read(&task.destination_path).unwrap(), b"external winner");
+    assert_eq!(
+        fs::read(&task.destination_path).unwrap(),
+        b"external winner"
+    );
     assert!(Path::new(&task.temporary_path).is_file());
 }
 
@@ -1391,7 +1732,11 @@ async fn resume_ignored_range_clears_stale_total_when_new_response_has_no_conten
             "200 OK",
             &headers,
             &chunks,
-            if request.headers.contains_key("range") { Duration::ZERO } else { Duration::from_millis(8) },
+            if request.headers.contains_key("range") {
+                Duration::ZERO
+            } else {
+                Duration::from_millis(8)
+            },
         );
     });
     let directory = tempfile::tempdir().unwrap();
@@ -1485,15 +1830,26 @@ async fn retry_accepts_canceled_and_interrupted_without_mutating_old_records() {
     let canceled_retry = manager.retry(&canceled.id).await.unwrap();
     wait_for_status(&repo, &canceled_retry.id, DownloadStatus::Completed).await;
 
-    let interrupted = create_download_task(&repo, &asset_id, "original").await.unwrap();
+    let interrupted = create_download_task(&repo, &asset_id, "original")
+        .await
+        .unwrap();
     repo.interrupt_active_downloads().await.unwrap();
     let interrupted_retry = manager.retry(&interrupted.id).await.unwrap();
     wait_for_status(&repo, &interrupted_retry.id, DownloadStatus::Completed).await;
 
     assert_ne!(canceled_retry.id, canceled.id);
     assert_ne!(interrupted_retry.id, interrupted.id);
-    assert_eq!(repo.get_download_task(&canceled.id).await.unwrap().status, DownloadStatus::Canceled);
-    assert_eq!(repo.get_download_task(&interrupted.id).await.unwrap().status, DownloadStatus::Interrupted);
+    assert_eq!(
+        repo.get_download_task(&canceled.id).await.unwrap().status,
+        DownloadStatus::Canceled
+    );
+    assert_eq!(
+        repo.get_download_task(&interrupted.id)
+            .await
+            .unwrap()
+            .status,
+        DownloadStatus::Interrupted
+    );
 }
 
 #[tokio::test]
@@ -1524,7 +1880,9 @@ async fn invalid_terminal_operations_return_stable_code_without_overwriting_comp
         manager.retry(&task.id).await.unwrap_err(),
     ];
 
-    assert!(errors.iter().all(|error| error.code() == "invalid_download_state"));
+    assert!(errors
+        .iter()
+        .all(|error| error.code() == "invalid_download_state"));
     let after: DownloadTaskView = repo.get_download_task(&task.id).await.unwrap().into();
     assert_eq!(after, completed);
     assert_eq!(fs::read(after.destination_path).unwrap(), b"done");
@@ -1548,23 +1906,43 @@ async fn recovery_interrupts_active_tasks_and_deletes_only_their_recorded_parts(
         Arc::new(StepClock::new(0, 250)),
     )
     .await;
-    let queued = create_download_task(&repo, &asset_id, "original").await.unwrap();
+    let queued = create_download_task(&repo, &asset_id, "original")
+        .await
+        .unwrap();
     fs::write(&queued.temporary_path, b"queued").unwrap();
-    let downloading = create_download_task(&repo, &asset_id, "original").await.unwrap();
+    let downloading = create_download_task(&repo, &asset_id, "original")
+        .await
+        .unwrap();
     fs::write(&downloading.temporary_path, b"down").unwrap();
-    repo.mark_download_started(&downloading.id, Some(4)).await.unwrap();
-    repo.update_download_progress(&downloading.id, 4, Some(4)).await.unwrap();
-    let paused = create_download_task(&repo, &asset_id, "original").await.unwrap();
+    repo.mark_download_started(&downloading.id, Some(4))
+        .await
+        .unwrap();
+    repo.update_download_progress(&downloading.id, 4, Some(4))
+        .await
+        .unwrap();
+    let paused = create_download_task(&repo, &asset_id, "original")
+        .await
+        .unwrap();
     fs::write(&paused.temporary_path, b"pause").unwrap();
-    repo.mark_download_started(&paused.id, Some(5)).await.unwrap();
-    repo.update_download_progress(&paused.id, 5, Some(5)).await.unwrap();
+    repo.mark_download_started(&paused.id, Some(5))
+        .await
+        .unwrap();
+    repo.update_download_progress(&paused.id, 5, Some(5))
+        .await
+        .unwrap();
     repo.update_download_status(&paused.id, DownloadStatus::Paused, None)
         .await
         .unwrap();
-    let completed = create_download_task(&repo, &asset_id, "original").await.unwrap();
+    let completed = create_download_task(&repo, &asset_id, "original")
+        .await
+        .unwrap();
     fs::write(&completed.temporary_path, b"done").unwrap();
-    repo.mark_download_started(&completed.id, Some(4)).await.unwrap();
-    repo.update_download_progress(&completed.id, 4, Some(4)).await.unwrap();
+    repo.mark_download_started(&completed.id, Some(4))
+        .await
+        .unwrap();
+    repo.update_download_progress(&completed.id, 4, Some(4))
+        .await
+        .unwrap();
     fs::rename(&completed.temporary_path, &completed.destination_path).unwrap();
     let completed = repo
         .update_download_status(&completed.id, DownloadStatus::Completed, None)
@@ -1576,17 +1954,28 @@ async fn recovery_interrupts_active_tasks_and_deletes_only_their_recorded_parts(
     let interrupted = manager.recover_interrupted().await.unwrap();
 
     assert_eq!(
-        interrupted.iter().map(|task| task.id.as_str()).collect::<HashSet<_>>(),
-        HashSet::from([queued.id.as_str(), downloading.id.as_str(), paused.id.as_str()])
+        interrupted
+            .iter()
+            .map(|task| task.id.as_str())
+            .collect::<HashSet<_>>(),
+        HashSet::from([
+            queued.id.as_str(),
+            downloading.id.as_str(),
+            paused.id.as_str()
+        ])
     );
     for task in [&queued, &downloading, &paused] {
         let stored = repo.get_download_task(&task.id).await.unwrap();
         assert_eq!(stored.status, DownloadStatus::Interrupted);
         assert!(!Path::new(&task.temporary_path).exists());
         assert!(!manager.has_control(&task.id).await);
-        assert_eq!(notifier.statuses(&task.id), vec![DownloadStatus::Interrupted]);
+        assert_eq!(
+            notifier.statuses(&task.id),
+            vec![DownloadStatus::Interrupted]
+        );
     }
-    let stored_completed: DownloadTaskView = repo.get_download_task(&completed.id).await.unwrap().into();
+    let stored_completed: DownloadTaskView =
+        repo.get_download_task(&completed.id).await.unwrap().into();
     assert_eq!(stored_completed, completed);
     assert_eq!(fs::read(completed.destination_path).unwrap(), b"done");
     assert_eq!(fs::read(unrelated).unwrap(), b"keep");
@@ -1616,7 +2005,8 @@ async fn concurrent_cancel_cannot_be_overwritten_by_pause() {
     let task = manager.create(&asset_id, "original").await.unwrap();
     wait_for_temp_len(&task.temporary_path, 2 * 1_024).await;
 
-    let (cancel_result, pause_result) = tokio::join!(manager.cancel(&task.id), manager.pause(&task.id));
+    let (cancel_result, pause_result) =
+        tokio::join!(manager.cancel(&task.id), manager.pause(&task.id));
     let canceled = cancel_result.unwrap();
 
     assert_eq!(canceled.status, DownloadStatus::Canceled);
@@ -1624,7 +2014,10 @@ async fn concurrent_cancel_cannot_be_overwritten_by_pause() {
         Ok(paused) => assert_eq!(paused.status, DownloadStatus::Paused),
         Err(error) => assert_eq!(error.code(), "invalid_download_state"),
     }
-    assert_eq!(repo.get_download_task(&task.id).await.unwrap().status, DownloadStatus::Canceled);
+    assert_eq!(
+        repo.get_download_task(&task.id).await.unwrap().status,
+        DownloadStatus::Canceled
+    );
     assert!(!Path::new(&task.temporary_path).exists());
 }
 
@@ -1660,7 +2053,10 @@ async fn cancel_cleanup_failure_transitions_paused_task_to_failed() {
 
     assert_eq!(cancel_error.code(), "invalid_download_state");
     assert_eq!(failed.error_code.as_deref(), Some("disk_error"));
-    assert_eq!(notifier.statuses(&task.id).last(), Some(&DownloadStatus::Failed));
+    assert_eq!(
+        notifier.statuses(&task.id).last(),
+        Some(&DownloadStatus::Failed)
+    );
     assert!(Path::new(&task.temporary_path).is_dir());
     assert!(!Path::new(&task.destination_path).exists());
 }
@@ -1693,6 +2089,52 @@ async fn completed_db_transition_failure_removes_the_persisted_final_file() {
         notifier.clone(),
         Arc::new(StepClock::new(0, 250)),
         Some(directory.path().to_path_buf()),
+    );
+    let task = manager.create(&asset_id, "original").await.unwrap();
+    notifier.wait_until_blocked().await;
+    repo.update_download_status(&task.id, DownloadStatus::Paused, None)
+        .await
+        .unwrap();
+    notifier.release();
+
+    let failed = wait_for_status(&repo, &task.id, DownloadStatus::Failed).await;
+
+    assert_eq!(failed.error_code.as_deref(), Some("repository_error"));
+    assert!(!Path::new(&task.destination_path).exists());
+    assert!(!Path::new(&task.temporary_path).exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn completed_db_transition_failure_removes_the_moved_fallback_file() {
+    let payload = Arc::new(vec![0x59; 8 * 1_024]);
+    let payload_for_server = payload.clone();
+    let server = LocalHttpServer::start(move |_request, mut stream| {
+        write_response(
+            &mut stream,
+            "200 OK",
+            &[("Content-Length", payload_for_server.len().to_string())],
+            &[payload_for_server.as_slice()],
+            Duration::ZERO,
+        );
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let (_unused, repo, _notifier, asset_id) = manager_fixture(
+        &server.url("/completion-move-db-race"),
+        directory.path(),
+        Arc::new(StepClock::new(0, 250)),
+    )
+    .await;
+    let settings = repo.get_settings().await.unwrap();
+    let notifier = Arc::new(FinalProgressBarrierNotifier::default());
+    let file_ops = Arc::new(FaultingFileOps::default());
+    file_ops.reject_hard_links();
+    let manager = DownloadManager::new_with_file_ops(
+        repo.clone(),
+        Arc::new(RwLock::new(NetworkClients::build(&settings).unwrap())),
+        notifier.clone(),
+        Arc::new(StepClock::new(0, 250)),
+        Some(directory.path().to_path_buf()),
+        file_ops,
     );
     let task = manager.create(&asset_id, "original").await.unwrap();
     notifier.wait_until_blocked().await;
@@ -1823,7 +2265,10 @@ async fn prepared_cleanup_without_part_never_deletes_an_external_destination() {
     fs::write(&marker, b"").unwrap();
 
     assert!(manager.recover_interrupted().await.is_err());
-    assert_eq!(fs::read(&task.destination_path).unwrap(), b"external winner");
+    assert_eq!(
+        fs::read(&task.destination_path).unwrap(),
+        b"external winner"
+    );
     assert!(!Path::new(&task.temporary_path).exists());
     assert!(marker.is_file());
     assert_eq!(
@@ -1903,10 +2348,7 @@ async fn completed_crash_phase_keeps_destination_and_retires_part() {
         Arc::new(StepClock::new(0, 250)),
     )
     .await;
-    for suffix in [
-        ".octopus-cleanup-linked",
-        ".octopus-cleanup-completed",
-    ] {
+    for suffix in [".octopus-cleanup-linked", ".octopus-cleanup-completed"] {
         let task = create_download_task(&repo, &asset_id, "original")
             .await
             .unwrap();
@@ -1921,7 +2363,10 @@ async fn completed_crash_phase_keeps_destination_and_retires_part() {
 
         manager.recover_interrupted().await.unwrap();
 
-        assert_eq!(fs::read(&task.destination_path).unwrap(), b"completed payload");
+        assert_eq!(
+            fs::read(&task.destination_path).unwrap(),
+            b"completed payload"
+        );
         assert!(!Path::new(&task.temporary_path).exists());
         assert!(!marker.exists());
     }
@@ -1930,11 +2375,7 @@ async fn completed_crash_phase_keeps_destination_and_retires_part() {
         .await
         .unwrap();
     fs::write(&quarantined.temporary_path, b"completed quarantine").unwrap();
-    fs::hard_link(
-        &quarantined.temporary_path,
-        &quarantined.destination_path,
-    )
-    .unwrap();
+    fs::hard_link(&quarantined.temporary_path, &quarantined.destination_path).unwrap();
     repo.mark_download_started(&quarantined.id, None)
         .await
         .unwrap();
@@ -2006,7 +2447,10 @@ async fn rollback_operates_on_quarantine_after_external_replaces_final_name() {
     wait_for_control_removal(&manager, &task.id).await;
 
     assert_eq!(failed.error_code.as_deref(), Some("repository_error"));
-    assert_eq!(fs::read(&task.destination_path).unwrap(), b"external replacement");
+    assert_eq!(
+        fs::read(&task.destination_path).unwrap(),
+        b"external replacement"
+    );
     assert!(!Path::new(&task.temporary_path).exists());
     assert!(!cleanup_quarantine_for_test(&task.temporary_path).exists());
     assert_no_cleanup_markers_for_test(&task.temporary_path);
@@ -2054,7 +2498,10 @@ async fn startup_recovery_operates_on_quarantine_after_external_replaces_final_n
 
     manager.recover_interrupted().await.unwrap();
 
-    assert_eq!(fs::read(&task.destination_path).unwrap(), b"external replacement");
+    assert_eq!(
+        fs::read(&task.destination_path).unwrap(),
+        b"external replacement"
+    );
     assert!(!Path::new(&task.temporary_path).exists());
     assert!(!cleanup_quarantine_for_test(&task.temporary_path).exists());
     assert_no_cleanup_markers_for_test(&task.temporary_path);
@@ -2102,8 +2549,13 @@ async fn mismatched_quarantine_and_new_final_winner_are_both_preserved() {
 
     let error = manager.recover_interrupted().await.unwrap_err();
 
-    assert!(error.to_string().contains("could not be restored without clobbering"));
-    assert_eq!(fs::read(&task.destination_path).unwrap(), b"new external winner");
+    assert!(error
+        .to_string()
+        .contains("could not be restored without clobbering"));
+    assert_eq!(
+        fs::read(&task.destination_path).unwrap(),
+        b"new external winner"
+    );
     assert_eq!(
         fs::read(cleanup_quarantine_for_test(&task.temporary_path)).unwrap(),
         b"external before quarantine"
@@ -2297,10 +2749,9 @@ async fn assert_control_releases_connection_before_notification(
     }
 
     wait_for_status(&repo, &task.id, DownloadStatus::Downloading).await;
-    let mut write_lock =
-        SqliteConnection::connect(&format!("sqlite:{}", database.display()))
-            .await
-            .unwrap();
+    let mut write_lock = SqliteConnection::connect(&format!("sqlite:{}", database.display()))
+        .await
+        .unwrap();
     sqlx::query("BEGIN IMMEDIATE")
         .execute(&mut write_lock)
         .await
@@ -2320,14 +2771,16 @@ async fn assert_control_releases_connection_before_notification(
         "client connection remained open while the terminal DB transition was locked",
     )
     .await;
-    let locked_task: (String, Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT status,error_code,error_message FROM download_tasks WHERE id=?",
-    )
-    .bind(&task.id)
-    .fetch_one(&mut write_lock)
-    .await
-    .unwrap();
-    assert_eq!(locked_task.0, "downloading", "locked snapshot: {locked_task:?}");
+    let locked_task: (String, Option<String>, Option<String>) =
+        sqlx::query_as("SELECT status,error_code,error_message FROM download_tasks WHERE id=?")
+            .bind(&task.id)
+            .fetch_one(&mut write_lock)
+            .await
+            .unwrap();
+    assert_eq!(
+        locked_task.0, "downloading",
+        "locked snapshot: {locked_task:?}"
+    );
     sqlx::query("COMMIT")
         .execute(&mut write_lock)
         .await
@@ -2362,18 +2815,29 @@ async fn recovery_retries_cleanup_for_an_already_interrupted_task() {
         Arc::new(StepClock::new(0, 250)),
     )
     .await;
-    let task = create_download_task(&repo, &asset_id, "original").await.unwrap();
+    let task = create_download_task(&repo, &asset_id, "original")
+        .await
+        .unwrap();
     fs::remove_file(&task.temporary_path).unwrap();
     fs::create_dir(&task.temporary_path).unwrap();
 
     assert!(manager.recover_interrupted().await.is_err());
-    assert_eq!(repo.get_download_task(&task.id).await.unwrap().status, DownloadStatus::Interrupted);
+    assert_eq!(
+        repo.get_download_task(&task.id).await.unwrap().status,
+        DownloadStatus::Interrupted
+    );
     fs::remove_dir(&task.temporary_path).unwrap();
     fs::write(&task.temporary_path, b"retry cleanup").unwrap();
 
     let retried = manager.recover_interrupted().await.unwrap();
 
-    assert_eq!(retried.iter().map(|task| task.id.as_str()).collect::<Vec<_>>(), vec![task.id.as_str()]);
+    assert_eq!(
+        retried
+            .iter()
+            .map(|task| task.id.as_str())
+            .collect::<Vec<_>>(),
+        vec![task.id.as_str()]
+    );
     assert!(!Path::new(&task.temporary_path).exists());
 }
 
@@ -2381,7 +2845,9 @@ async fn recovery_retries_cleanup_for_an_already_interrupted_task() {
 struct FaultingFileOps {
     rollback_target: StdMutex<Option<PathBuf>>,
     fail_rollback: AtomicBool,
+    reject_hard_links: AtomicBool,
     replacement: StdMutex<Option<(PathBuf, Vec<u8>)>>,
+    replacement_after_rename: StdMutex<Option<Vec<u8>>>,
 }
 
 impl FaultingFileOps {
@@ -2397,11 +2863,22 @@ impl FaultingFileOps {
         self.fail_rollback.store(false, Ordering::SeqCst);
     }
 
+    fn reject_hard_links(&self) {
+        self.reject_hard_links.store(true, Ordering::SeqCst);
+    }
+
     fn replace_final_during_rollback(&self, path: PathBuf, contents: Vec<u8>) {
         *self
             .replacement
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((path, contents));
+    }
+
+    fn replace_destination_after_rename(&self, contents: Vec<u8>) {
+        *self
+            .replacement_after_rename
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(contents);
     }
 
     fn take_replacement(&self, path: &Path) -> Option<Vec<u8>> {
@@ -2417,6 +2894,13 @@ impl FaultingFileOps {
         } else {
             None
         }
+    }
+
+    fn take_replacement_after_rename(&self) -> Option<Vec<u8>> {
+        self.replacement_after_rename
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
     }
 
     fn rejects(&self, path: &Path) -> bool {
@@ -2459,11 +2943,20 @@ impl DownloadFileOps for FaultingFileOps {
         if let Some(replacement) = self.take_replacement(from) {
             tokio::fs::write(from, replacement).await?;
         }
+        if let Some(replacement) = self.take_replacement_after_rename() {
+            tokio::fs::remove_file(to).await?;
+            tokio::fs::write(to, replacement).await?;
+        }
         Ok(())
     }
 
-
     async fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+        if self.reject_hard_links.load(Ordering::SeqCst) {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "injected filesystem without hard-link support",
+            ));
+        }
         tokio::fs::hard_link(from, to).await
     }
 }
@@ -2497,8 +2990,7 @@ impl DownloadNotifier for DisconnectBeforeStatusNotifier {
                 self.disconnected.load(Ordering::SeqCst),
                 "control notification preceded client connection release"
             );
-            self.notified_after_disconnect
-                .store(true, Ordering::SeqCst);
+            self.notified_after_disconnect.store(true, Ordering::SeqCst);
             self.notified_tx
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -2531,7 +3023,6 @@ fn cleanup_linked_marker_for_test(temporary_path: &str) -> PathBuf {
 fn cleanup_quarantine_for_test(temporary_path: &str) -> PathBuf {
     PathBuf::from(format!("{temporary_path}.octopus-cleanup-quarantine"))
 }
-
 
 fn assert_no_cleanup_markers_for_test(temporary_path: &str) {
     for suffix in [
@@ -2568,7 +3059,6 @@ impl FinalProgressBarrierNotifier {
         .await
         .expect("final progress notifier was not reached");
     }
-
 
     fn release(&self) {
         *self
@@ -2729,12 +3219,7 @@ async fn manager_fixture_with_repo(
 ) {
     let group = repo.ensure_default_group().await.unwrap();
     let project = repo
-        .add_or_move_project(
-            &group.id,
-            SourceKind::Github,
-            "octocat",
-            "octopus-manager",
-        )
+        .add_or_move_project(&group.id, SourceKind::Github, "octocat", "octopus-manager")
         .await
         .unwrap();
     let release = CanonicalRelease {
@@ -2791,7 +3276,10 @@ async fn wait_for_status(
         if task.status == expected {
             return task;
         }
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for {expected:?}, last snapshot: {task:?}");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {expected:?}, last snapshot: {task:?}"
+        );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
@@ -2799,11 +3287,16 @@ async fn wait_for_status(
 async fn wait_for_temp_len(path: &str, minimum: u64) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
-        let length = fs::metadata(path).map(|metadata| metadata.len()).unwrap_or(0);
+        let length = fs::metadata(path)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
         if length >= minimum {
             return;
         }
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for part length {minimum}, last length: {length}");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for part length {minimum}, last length: {length}"
+        );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
@@ -2811,7 +3304,10 @@ async fn wait_for_temp_len(path: &str, minimum: u64) {
 async fn wait_for_control_removal(manager: &DownloadManager, task_id: &str) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while manager.has_control(task_id).await {
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for terminal worker cleanup");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for terminal worker cleanup"
+        );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
@@ -2829,9 +3325,7 @@ struct LocalHttpServer {
 }
 
 impl LocalHttpServer {
-    fn start(
-        handler: impl Fn(HttpRequest, TcpStream) + Send + Sync + 'static,
-    ) -> Self {
+    fn start(handler: impl Fn(HttpRequest, TcpStream) + Send + Sync + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
@@ -2876,7 +3370,9 @@ impl Drop for LocalHttpServer {
 }
 
 fn read_request(stream: &mut TcpStream) -> Option<HttpRequest> {
-    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
     let mut bytes = Vec::with_capacity(1_024);
     let mut buffer = [0_u8; 1_024];
     while !bytes.windows(4).any(|window| window == b"\r\n\r\n") {

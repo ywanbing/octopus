@@ -132,6 +132,29 @@ describe('download snapshot merging', () => {
     });
   });
 
+  it('retains a range restart notice across later downloading progress snapshots', () => {
+    const restarted = task({
+      status: 'downloading',
+      bytesWritten: 0,
+      errorCode: 'range_restarted',
+      errorMessage: 'server ignored Range; download restarted from zero',
+      updatedAt: '2026-07-13T10:00:01.000Z',
+    });
+    const progress = task({
+      status: 'downloading',
+      bytesWritten: 20,
+      errorCode: null,
+      errorMessage: null,
+      updatedAt: '2026-07-13T10:00:02.000Z',
+    });
+
+    expect(mergeDownloadTask([restarted], progress)[0]).toMatchObject({
+      bytesWritten: 20,
+      errorCode: 'range_restarted',
+      errorMessage: 'server ignored Range; download restarted from zero',
+    });
+  });
+
   it('inserts new tasks in createdAt descending order', () => {
     const middle = task({ id: 'middle', createdAt: '2026-07-13T10:00:00.000Z' });
     const newest = task({ id: 'newest', createdAt: '2026-07-13T11:00:00.000Z' });

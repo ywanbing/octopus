@@ -6,6 +6,18 @@ import type { DownloadTask } from '../../models/download';
 
 export const downloadsQueryKey = ['downloads'] as const;
 
+function retainRangeRestartNotice(existing: DownloadTask, changed: DownloadTask): DownloadTask {
+  const remainsActive = changed.status === 'downloading' || changed.status === 'paused';
+  if (existing.errorCode !== 'range_restarted' || changed.errorCode !== null || !remainsActive) {
+    return changed;
+  }
+  return {
+    ...changed,
+    errorCode: existing.errorCode,
+    errorMessage: existing.errorMessage,
+  };
+}
+
 export const downloadsQueryOptions = queryOptions({
   queryKey: downloadsQueryKey,
   queryFn: async ({ client }) => {
@@ -17,7 +29,8 @@ export const downloadsQueryOptions = queryOptions({
     const reconciled = listed.map((task) => {
       const cachedTask = cachedById.get(task.id);
       cachedById.delete(task.id);
-      return cachedTask && cachedTask.updatedAt.localeCompare(task.updatedAt) >= 0 ? cachedTask : task;
+      if (cachedTask && cachedTask.updatedAt.localeCompare(task.updatedAt) >= 0) return cachedTask;
+      return cachedTask ? retainRangeRestartNotice(cachedTask, task) : task;
     });
     reconciled.push(...cachedById.values());
     return reconciled.sort((left, right) => right.createdAt.localeCompare(left.createdAt));
@@ -39,7 +52,7 @@ export function mergeDownloadTask(
       return tasks.slice();
     }
     const next = tasks.slice();
-    next[existingIndex] = changed;
+    next[existingIndex] = retainRangeRestartNotice(tasks[existingIndex], changed);
     return next;
   }
 
