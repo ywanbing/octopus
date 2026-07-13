@@ -734,11 +734,44 @@ describe('SettingsPage categorized settings', () => {
 
     await waitFor(() => expect(saveMirrorSettings).toHaveBeenCalledOnce());
     expect(invalidateQueries).toHaveBeenCalledOnce();
-    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ['releases'] });
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ['releases'] }, { throwOnError: true });
     expect(screen.queryByText('Settings saved')).not.toBeInTheDocument();
 
     invalidation.resolve(undefined);
     expect(await screen.findByText('Settings saved')).toBeInTheDocument();
+  });
+
+  it('keeps persisted mirror state canonical but reports a recoverable error when release refresh fails', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    const canonical = {
+      ...loadedSettings,
+      mirrors: loadedSettings.mirrors.map((mirror) => mirror.id === 'mirror-1'
+        ? { ...mirror, name: 'Primary updated' }
+        : mirror),
+    };
+    saveMirrorSettings.mockResolvedValue(canonical);
+    const { client } = renderSettings();
+    const invalidateQueries = vi.spyOn(client, 'invalidateQueries').mockRejectedValue(new Error('release refresh failed'));
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Download sources');
+    await user.click(screen.getByRole('button', { name: 'Edit mirror 1: Primary' }));
+    const name = screen.getByRole('textbox', { name: /mirror 1 name/i });
+    await user.clear(name);
+    await user.type(name, 'Primary updated');
+    await user.click(screen.getByRole('button', { name: /save download sources/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not save settings. Try again.');
+    expect(screen.queryByText('Settings saved')).not.toBeInTheDocument();
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ['releases'] }, { throwOnError: true });
+    expect(client.getQueryData(['settings'])).toEqual(canonical);
+    expect(name).toHaveValue('Primary updated');
+    expect(screen.queryByText('Download sources has unsaved changes')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /save download sources/i })).toBeEnabled();
+
+    await user.click(await categoryButton('Network'));
+    expect(await screen.findByRole('heading', { name: 'Network' })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
   it('adds, reorders, and removes mirrors and saves only their ordered payload', async () => {

@@ -1,9 +1,9 @@
 // @ts-expect-error -- Vitest runs in Node, while the production TypeScript project intentionally omits Node declarations.
 import { readFileSync } from 'node:fs';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n/I18nProvider';
 import * as commands from '../../lib/commands';
 import type { DownloadTask } from '../../models/download';
@@ -179,6 +179,11 @@ beforeEach(() => {
   Object.defineProperty(navigator, 'language', { configurable: true, value: 'zh-CN' });
   translateRelease.mockReset();
   startDownload.mockReset();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe('ContentPage release workspace', () => {
@@ -725,6 +730,75 @@ describe('ContentPage release workspace', () => {
 
       pending.resolve(downloadTask('asset-windows', 'mirror-fast'));
       await waitFor(() => within(firstAsset).getAllByRole('button').forEach((button) => expect(button).toBeEnabled()));
+    });
+
+    it('removes a successful creation notice after its short timeout', async () => {
+      vi.useFakeTimers();
+      useEnglishLocale();
+      startDownload.mockResolvedValue(downloadTask('asset-windows', 'original'));
+      renderContentPage();
+      const asset = screen.getByRole('listitem', { name: releases[0].assets[0].name });
+
+      fireEvent.click(within(asset).getByRole('button', { name: /from Original$/ }));
+      await act(async () => { await Promise.resolve(); });
+      expect(within(asset).getByText('Added to downloads.')).toBeInTheDocument();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_999); });
+      expect(within(asset).getByText('Added to downloads.')).toBeInTheDocument();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(within(asset).queryByText('Added to downloads.')).not.toBeInTheDocument();
+    });
+
+    it('restarts an asset notice timeout on repeated creation and clears it on unmount', async () => {
+      vi.useFakeTimers();
+      useEnglishLocale();
+      startDownload.mockResolvedValue(downloadTask('asset-windows', 'original'));
+      const view = renderContentPage();
+      const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+      const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout');
+      const asset = screen.getByRole('listitem', { name: releases[0].assets[0].name });
+      const button = within(asset).getByRole('button', { name: /from Original$/ });
+
+      fireEvent.click(button);
+      await act(async () => { await Promise.resolve(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      fireEvent.click(button);
+      await act(async () => { await Promise.resolve(); });
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(within(asset).getByText('Added to downloads.')).toBeInTheDocument();
+      const successTimerCallIndex = setTimeoutSpy.mock.calls.map((call) => call[1]).lastIndexOf(3_000);
+      expect(successTimerCallIndex).toBeGreaterThanOrEqual(0);
+      const activeSuccessTimer = setTimeoutSpy.mock.results[successTimerCallIndex].value;
+
+      view.unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalledWith(activeSuccessTimer);
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    });
+
+    it('keeps successful creation notice timeouts independent between assets', async () => {
+      vi.useFakeTimers();
+      useEnglishLocale();
+      startDownload.mockImplementation(async (assetId, sourceId) => downloadTask(assetId, sourceId));
+      const releaseWithTwoAssets = {
+        ...releases[0],
+        assets: [...releases[0].assets, releases[1].assets[0]],
+      };
+      renderContentPage({ releases: [releaseWithTwoAssets], selectedReleaseId: releaseWithTwoAssets.id });
+      const firstAsset = screen.getByRole('listitem', { name: releases[0].assets[0].name });
+      const secondAsset = screen.getByRole('listitem', { name: releases[1].assets[0].name });
+
+      fireEvent.click(within(firstAsset).getByRole('button', { name: /from Original$/ }));
+      await act(async () => { await Promise.resolve(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      fireEvent.click(within(secondAsset).getByRole('button', { name: /from Original$/ }));
+      await act(async () => { await Promise.resolve(); });
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(within(firstAsset).queryByText('Added to downloads.')).not.toBeInTheDocument();
+      expect(within(secondAsset).getByText('Added to downloads.')).toBeInTheDocument();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(within(secondAsset).queryByText('Added to downloads.')).not.toBeInTheDocument();
     });
 
     it('clears an accessible creation error and announces success when retried', async () => {

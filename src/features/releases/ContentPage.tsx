@@ -7,6 +7,8 @@ import { startDownload as startDownloadCommand, translateRelease } from '../../l
 import type { ProjectView, ReleaseAssetView, ReleaseView } from '../../models/release';
 import { ReleaseNotes } from './ReleaseNotes';
 
+const DOWNLOAD_SUCCESS_NOTICE_MS = 3_000;
+
 type Props = {
   project: ProjectView | null;
   releases: ReleaseView[];
@@ -232,12 +234,24 @@ function AssetDownloadRow({ asset, formatNumber }: { asset: ReleaseAssetView; fo
   const [creating, setCreating] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'pending' | 'success' | 'error'; text: string } | null>(null);
   const queryClient = useQueryClient();
+  const successNoticeTimer = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (successNoticeTimer.current !== null) window.clearTimeout(successNoticeTimer.current);
+  }, []);
   const startDownload = async (sourceId: string) => {
+    if (successNoticeTimer.current !== null) {
+      window.clearTimeout(successNoticeTimer.current);
+      successNoticeTimer.current = null;
+    }
     setCreating(true);
     setNotice({ kind: 'pending', text: t.downloadStarting });
     try {
       await cacheDownloadCommandResult(queryClient, startDownloadCommand(asset.id, sourceId));
       setNotice({ kind: 'success', text: t.downloadQueued });
+      successNoticeTimer.current = window.setTimeout(() => {
+        successNoticeTimer.current = null;
+        setNotice((current) => current?.kind === 'success' ? null : current);
+      }, DOWNLOAD_SUCCESS_NOTICE_MS);
     } catch {
       setNotice({ kind: 'error', text: t.downloadFailed });
     } finally {

@@ -124,9 +124,6 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
     target: SettingsCategory | null,
   ) => {
     queryClient.setQueryData(['settings'], canonical);
-    if (category === 'mirrors') {
-      await queryClient.invalidateQueries({ queryKey: ['releases'] });
-    }
 
     const current = draftRef.current ?? submitted;
     const reconciled = reconcileCategorySaveSuccess(category, current, submitted, canonical);
@@ -134,6 +131,10 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
     baselineRef.current = reconciled.baseline;
     setDraft(reconciled.draft);
     setBaseline(reconciled.baseline);
+
+    if (category === 'mirrors') {
+      await queryClient.invalidateQueries({ queryKey: ['releases'] }, { throwOnError: true });
+    }
 
     const unchanged = editRevisions.current[category] === submittedRevision;
     setSaveStates((states) => ({
