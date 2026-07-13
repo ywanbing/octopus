@@ -1,6 +1,6 @@
 import { WarningOutlined } from '@ant-design/icons';
 import { useI18n } from '../../i18n/I18nProvider';
-import type { PersistedSettingsCategory, SettingsCategory } from './settingsDraft';
+import { SETTINGS_CATEGORIES, type PersistedSettingsCategory, type SettingsCategory } from './settingsDraft';
 
 type Props = {
   active: SettingsCategory;
@@ -11,12 +11,15 @@ type Props = {
 
 export function SettingsCategoryNav({ active, disabled, errors, onSelect }: Props) {
   const { t } = useI18n();
-  const categories: Array<{ id: SettingsCategory; label: string }> = [
-    { id: 'general', label: t.generalSettings },
-    { id: 'network', label: t.networkSettings },
-    { id: 'mirrors', label: t.downloadSources },
-    { id: 'translation', label: t.translationSettings },
-  ];
+  const labels: Record<SettingsCategory, string> = {
+    general: t.generalSettings,
+    network: t.networkSettings,
+    downloads: t.downloadSettings,
+    mirrors: t.downloadSources,
+    translation: t.translationSettings,
+  };
+
+  const categories = SETTINGS_CATEGORIES.map((id) => ({ id, label: labels[id] }));
 
   return <nav className="settings-category-nav" aria-label={t.settingsCategories}>
     {categories.map(({ id, label }) => {

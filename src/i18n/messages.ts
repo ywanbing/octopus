@@ -5,18 +5,57 @@ export type LocaleMode = 'system' | Locale;
 
 export type MessageDictionary = {
   mainMenu: string;
+  downloads: string;
+  downloadNavigationLabel(count: string): string;
+  downloadPageDescription: string;
+  changeDownloadLocation: string;
+  openDownloadsFolder: string;
+  downloadFilterAll(count: string): string;
+  downloadFilterActive(count: string): string;
+  downloadFilterCompleted(count: string): string;
+  downloadFilterFailed(count: string): string;
+  currentDownloadSpeed: string;
+  downloadStatusUpdates: string;
+  downloadStatus: Record<'queued' | 'downloading' | 'paused' | 'completed' | 'failed' | 'canceled' | 'interrupted', string>;
+  downloadSourceLabel: string;
+  downloadAddressLabel: string;
+  downloadDestinationLabel: string;
+  pauseDownload: string;
+  resumeDownload: string;
+  retryDownload: string;
+  openTaskFolder: string;
+  downloadErrorRecovery: string;
+  downloadRangeRestarted: string;
+  downloadActionFailed: string;
+  loadingDownloads: string;
+  downloadListLoadFailed: string;
+  downloadListLoadFailedDescription: string;
+  noDownloads: string;
+  noDownloadsDescription: string;
+  noDownloadsForFilter: string;
+  downloadDirectoryLoadFailed: string;
+  downloadDirectoryUnavailable: string;
   projects: string;
   settings: string;
   settingsCategories: string;
   generalSettings: string;
   generalSettingsDescription: string;
   networkSettingsDescription: string;
+  downloadSettings: string;
+  downloadSettingsUnsavedName: string;
+  downloadSettingsDescription: string;
+  downloadDirectory: string;
+  chooseDownloadDirectory: string;
+  openDownloadDirectory: string;
+  openDownloadDirectoryFailed: string;
+  downloadDirectoryRestartNotice: string;
   downloadSources: string;
   downloadSourcesDescription: string;
   translationSettingsDescription: string;
   translationProviders: string;
   defaultTranslationProvider: string;
   saveNetworkSettings: string;
+  saveDownloadSettings: string;
   saveDownloadSources: string;
   saveTranslationSettings: string;
   saveAndSwitch: string;
@@ -109,9 +148,10 @@ export type MessageDictionary = {
   noAssets: string;
   emptyReleaseNotes: string;
   originalDownloadSource: string;
+  downloadStarting: string;
+  downloadQueued: string;
   downloadFailed: string;
   downloadFrom(filename: string, source: string): string;
-  downloadSaved(path: string): string;
   addProjectLoading: string;
   group: string;
   source: string;
@@ -137,16 +177,63 @@ export const messages: Record<Locale, MessageDictionary> = {
     mainMenu: '主菜单',
     projects: '项目',
     settings: '设置',
+    downloads: '下载',
+    downloadNavigationLabel: (count) => `下载，${count} 个活动下载`,
+    downloadPageDescription: '管理 Release 文件下载、进度与历史记录',
+    changeDownloadLocation: '修改位置',
+    openDownloadsFolder: '打开下载文件夹',
+    downloadFilterAll: (count) => `全部 ${count}`,
+    downloadFilterActive: (count) => `进行中 ${count}`,
+    downloadFilterCompleted: (count) => `已完成 ${count}`,
+    downloadFilterFailed: (count) => `失败与取消 ${count}`,
+    currentDownloadSpeed: '当前速度',
+    downloadStatusUpdates: '下载状态更新',
+    downloadStatus: {
+      queued: '排队中',
+      downloading: '下载中',
+      paused: '已暂停',
+      completed: '已完成',
+      failed: '下载失败',
+      canceled: '已取消',
+      interrupted: '已中断',
+    },
+    downloadSourceLabel: '下载源',
+    downloadAddressLabel: '地址',
+    downloadDestinationLabel: '保存到',
+    pauseDownload: '暂停',
+    resumeDownload: '继续',
+    retryDownload: '重新下载',
+    openTaskFolder: '打开文件夹',
+    downloadErrorRecovery: '请重新下载，或在项目页选择其他下载源。',
+    downloadRangeRestarted: '服务器不支持断点续传，下载已从头重新开始。',
+    downloadActionFailed: '下载操作失败，请重试。',
+    loadingDownloads: '正在加载下载任务',
+    downloadListLoadFailed: '下载任务加载失败',
+    downloadListLoadFailedDescription: '无法读取下载任务，请重试。',
+    noDownloads: '暂无下载任务',
+    noDownloadsDescription: '从项目 Release 文件中选择下载源后，任务会显示在这里。',
+    noDownloadsForFilter: '当前筛选条件下没有下载任务',
+    downloadDirectoryLoadFailed: '无法加载下载目录',
+    downloadDirectoryUnavailable: '默认下载目录不可用',
     settingsCategories: '设置分类',
     generalSettings: '常规',
     generalSettingsDescription: '应用语言与基础偏好',
     networkSettingsDescription: '配置 Octopus 的外部连接方式',
+    downloadSettings: '下载设置',
+    downloadSettingsUnsavedName: '下载',
+    downloadSettingsDescription: '设置新下载任务的默认保存位置',
+    downloadDirectory: '默认下载位置',
+    chooseDownloadDirectory: '选择文件夹',
+    openDownloadDirectory: '打开',
+    openDownloadDirectoryFailed: '无法打开下载文件夹，请重试。',
+    downloadDirectoryRestartNotice: '修改仅影响新的下载任务。重启后，未完成的下载任务仍从原保存位置继续。',
     downloadSources: '下载源',
     downloadSourcesDescription: '按顺序管理下载镜像',
     translationSettingsDescription: '选择默认服务，并分别维护各服务凭据',
     translationProviders: '翻译服务商',
     defaultTranslationProvider: '默认翻译服务',
     saveNetworkSettings: '保存网络设置',
+    saveDownloadSettings: '保存下载设置',
     saveDownloadSources: '保存下载源设置',
     saveTranslationSettings: '保存翻译设置',
     saveAndSwitch: '保存并切换',
@@ -239,9 +326,10 @@ export const messages: Record<Locale, MessageDictionary> = {
     noAssets: '没有附件',
     emptyReleaseNotes: '该版本没有发布说明',
     originalDownloadSource: '原始地址',
+    downloadStarting: '正在加入下载…',
+    downloadQueued: '已加入下载。',
     downloadFailed: '下载失败，请重试。',
     downloadFrom: (filename, source) => `从 ${source} 下载 ${filename}`,
-    downloadSaved: (path) => `已保存到 ${path}`,
     addProjectLoading: '正在创建默认分组，请稍候再添加项目。',
     group: '分组',
     source: '来源',
@@ -272,16 +360,63 @@ export const messages: Record<Locale, MessageDictionary> = {
     mainMenu: 'Main menu',
     projects: 'Projects',
     settings: 'Settings',
+    downloads: 'Downloads',
+    downloadNavigationLabel: (count) => `Downloads, ${count} active downloads`,
+    downloadPageDescription: 'Manage Release downloads, progress, and history',
+    changeDownloadLocation: 'Change location',
+    openDownloadsFolder: 'Open downloads folder',
+    downloadFilterAll: (count) => `All ${count}`,
+    downloadFilterActive: (count) => `Active ${count}`,
+    downloadFilterCompleted: (count) => `Completed ${count}`,
+    downloadFilterFailed: (count) => `Failed & canceled ${count}`,
+    currentDownloadSpeed: 'Current speed',
+    downloadStatusUpdates: 'Download status updates',
+    downloadStatus: {
+      queued: 'Queued',
+      downloading: 'Downloading',
+      paused: 'Paused',
+      completed: 'Completed',
+      failed: 'Download failed',
+      canceled: 'Canceled',
+      interrupted: 'Interrupted',
+    },
+    downloadSourceLabel: 'Source',
+    downloadAddressLabel: 'Address',
+    downloadDestinationLabel: 'Saved to',
+    pauseDownload: 'Pause',
+    resumeDownload: 'Resume',
+    retryDownload: 'Download again',
+    openTaskFolder: 'Open folder',
+    downloadErrorRecovery: 'Download again, or choose another source from the project page.',
+    downloadRangeRestarted: 'The server does not support resuming, so the download restarted from the beginning.',
+    downloadActionFailed: 'The download action failed. Try again.',
+    loadingDownloads: 'Loading downloads',
+    downloadListLoadFailed: 'Could not load downloads',
+    downloadListLoadFailedDescription: 'Could not read download tasks. Please try again.',
+    noDownloads: 'No downloads yet',
+    noDownloadsDescription: 'Choose a source for a Release file and its download will appear here.',
+    noDownloadsForFilter: 'No downloads match this filter',
+    downloadDirectoryLoadFailed: 'Could not load the download directory',
+    downloadDirectoryUnavailable: 'Default download directory unavailable',
     settingsCategories: 'Settings categories',
     generalSettings: 'General',
     generalSettingsDescription: 'Language and basic preferences',
     networkSettingsDescription: 'Configure how Octopus connects externally',
+    downloadSettings: 'Downloads',
+    downloadSettingsUnsavedName: 'Downloads',
+    downloadSettingsDescription: 'Choose where new downloads are saved by default',
+    downloadDirectory: 'Default download location',
+    chooseDownloadDirectory: 'Choose folder',
+    openDownloadDirectory: 'Open',
+    openDownloadDirectoryFailed: 'Could not open the download folder. Try again.',
+    downloadDirectoryRestartNotice: 'Changes apply to new downloads only. After restart, incomplete downloads continue from their original save location.',
     downloadSources: 'Download sources',
     downloadSourcesDescription: 'Manage download mirrors in order',
     translationSettingsDescription: 'Choose a default service and manage each provider',
     translationProviders: 'Translation providers',
     defaultTranslationProvider: 'Default translation provider',
     saveNetworkSettings: 'Save network settings',
+    saveDownloadSettings: 'Save download settings',
     saveDownloadSources: 'Save download sources',
     saveTranslationSettings: 'Save translation settings',
     saveAndSwitch: 'Save and switch',
@@ -374,9 +509,10 @@ export const messages: Record<Locale, MessageDictionary> = {
     noAssets: 'No assets',
     emptyReleaseNotes: 'This release has no notes.',
     originalDownloadSource: 'Original',
+    downloadStarting: 'Adding to downloads…',
+    downloadQueued: 'Added to downloads.',
     downloadFailed: 'Download failed. Try again.',
     downloadFrom: (filename, source) => `Download ${filename} from ${source}`,
-    downloadSaved: (path) => `Saved to ${path}`,
     addProjectLoading: 'Creating the default group. Please wait before adding a project.',
     group: 'Group',
     source: 'Source',

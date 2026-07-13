@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Default permissions for the main Octopus window",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:allow-save"]
+  "permissions": ["core:default", "dialog:allow-open"]
 }

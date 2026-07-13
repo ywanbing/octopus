@@ -1,10 +1,21 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { I18nProvider } from '../i18n/I18nProvider';
 import * as commands from '../lib/commands';
-import type { GroupView, ProjectView } from '../models/release';
+import type { DownloadTask } from '../models/download';
+import type { GroupView, ProjectView, ReleaseView } from '../models/release';
 import { App } from './App';
+
+const downloadEventBridge = vi.hoisted(() => ({
+  handler: undefined as ((event: { payload: DownloadTask }) => void) | undefined,
+  listen: vi.fn(),
+  unlisten: vi.fn(),
+}));
+
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: downloadEventBridge.listen,
+}));
 
 
 type Deferred<T> = {
@@ -37,6 +48,13 @@ afterEach(() => {
 beforeEach(() => {
   Object.defineProperty(navigator, 'language', { configurable: true, value: 'zh-CN' });
   localStorage.clear();
+  downloadEventBridge.handler = undefined;
+  downloadEventBridge.listen.mockReset();
+  downloadEventBridge.unlisten.mockReset();
+  downloadEventBridge.listen.mockImplementation((_eventName, handler) => {
+    downloadEventBridge.handler = handler;
+    return Promise.resolve(downloadEventBridge.unlisten);
+  });
   vi.spyOn(commands, 'listGroups').mockResolvedValue([{
     id: 'desktop', name: 'Desktop Tools', sortOrder: 0, projects: [
       { id: 'github', groupId: 'desktop', source: 'github', owner: 'cli', repo: 'cli', displayName: 'cli/cli', repoUrl: 'https://github.com/cli/cli', syncStatus: 'ready', syncMessage: null, lastSuccessAt: '2026-06-30T08:15:00Z', latestReleaseId: 'gh-rel' },
@@ -45,6 +63,14 @@ beforeEach(() => {
   }]);
   vi.spyOn(commands, 'listReleases').mockImplementation(async (projectId) => projectId === 'gitee' ? [giteeRelease] : [githubRelease]);
   vi.spyOn(commands, 'getRelease').mockImplementation(async (releaseId) => releaseId === 'gt-rel' ? giteeRelease : githubRelease);
+  vi.spyOn(commands, 'listDownloads').mockResolvedValue([]);
+  vi.spyOn(commands, 'getSettings').mockResolvedValue({
+    downloadDirectory: 'D:\\Release Downloads',
+    proxyUrl: null,
+    mirrors: [],
+    activeTranslationProvider: 'google',
+    translationProviders: [],
+  });
 });
 it('shows project loading feedback while groups are still loading', () => {
   const groupsLoad = (Promise as PromiseWithResolversConstructor).withResolvers<GroupView[]>();
@@ -126,14 +152,18 @@ it('exposes exactly one non-nested main landmark in each top-level view', async 
   expect(projectsMainLandmarks).toHaveLength(1);
   expect(projectsMainLandmarks[0].querySelector('main')).toBeNull();
 
-  await userEvent.click(screen.getByRole('button', { name: '设置' }));
+  await userEvent.click(screen.getByRole('button', { name: '下载' }));
+  const downloadsMainLandmarks = screen.getAllByRole('main');
+  expect(downloadsMainLandmarks).toHaveLength(1);
+  expect(downloadsMainLandmarks[0].querySelector('main')).toBeNull();
 
+  await userEvent.click(screen.getByRole('button', { name: '设置' }));
   const settingsMainLandmarks = screen.getAllByRole('main');
   expect(settingsMainLandmarks).toHaveLength(1);
   expect(settingsMainLandmarks[0].querySelector('main')).toBeNull();
 });
 
-it('preserves the selected Gitee project and release across settings navigation and locale changes', async () => {
+it('preserves the selected Gitee project and release across downloads, settings, and locale changes', async () => {
   vi.spyOn(commands, 'listReleases').mockImplementation(async (projectId) => projectId === 'gitee' ? [giteePreviousRelease, giteeRelease] : [githubRelease]);
   renderApp();
 
@@ -141,6 +171,8 @@ it('preserves the selected Gitee project and release across settings navigation 
   await userEvent.click(await screen.findByRole('button', { name: /v1\.8\.0/ }));
   expect(await screen.findByText('Gitee release body')).toBeInTheDocument();
 
+  await userEvent.click(screen.getByRole('button', { name: '下载' }));
+  expect(screen.getByRole('heading', { name: '下载' })).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: '设置' }));
   await userEvent.click(screen.getByRole('radio', { name: 'English' }));
   expect(screen.getByRole('heading', { name: 'General' })).toBeInTheDocument();
@@ -155,6 +187,187 @@ it('preserves the selected Gitee project and release across settings navigation 
   expect(screen.queryByText('GitHub release body')).not.toBeInTheDocument();
   expect(commands.listGroups).toHaveBeenCalledTimes(1);
   expect(commands.listReleases).toHaveBeenCalledTimes(2);
+});
+
+it('uses the downloads cache for the navigation badge and opens download settings from the page shortcut', async () => {
+  (commands.listDownloads as Mock).mockResolvedValue([
+    {
+      id: 'downloading', assetId: 'asset-1', projectName: 'cli/cli', releaseTag: 'v2.4.1', fileName: 'one.zip',
+      sourceId: 'source-1', sourceKind: 'github', sourceName: null, resolvedUrl: 'https://example.test/one.zip',
+      destinationPath: 'D:\\Release Downloads\\one.zip', temporaryPath: 'D:\\Release Downloads\\.one.zip.part',
+      status: 'downloading', bytesWritten: 20, totalBytes: 100, errorCode: null, errorMessage: null,
+      createdAt: '2026-07-13T10:00:00Z', updatedAt: '2026-07-13T10:00:01Z', completedAt: null,
+    },
+    {
+      id: 'paused', assetId: 'asset-2', projectName: 'cli/cli', releaseTag: 'v2.4.1', fileName: 'two.zip',
+      sourceId: 'source-1', sourceKind: 'github', sourceName: null, resolvedUrl: 'https://example.test/two.zip',
+      destinationPath: 'D:\\Release Downloads\\two.zip', temporaryPath: 'D:\\Release Downloads\\.two.zip.part',
+      status: 'paused', bytesWritten: 40, totalBytes: 100, errorCode: null, errorMessage: null,
+      createdAt: '2026-07-13T10:00:00Z', updatedAt: '2026-07-13T10:00:01Z', completedAt: null,
+    },
+  ]);
+  renderApp();
+
+  expect(await screen.findByRole('button', { name: '下载，2 个活动下载' })).toHaveTextContent('2');
+  await userEvent.click(screen.getByRole('button', { name: '下载，2 个活动下载' }));
+  await userEvent.click(screen.getByRole('button', { name: '修改位置' }));
+
+  expect(screen.getByRole('button', { name: '设置' })).toHaveAttribute('aria-current', 'page');
+  expect(await screen.findByRole('heading', { name: '下载设置' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '下载设置' })).toHaveAttribute('aria-current', 'page');
+});
+
+it('caches a queued release download without counting it, then updates the badge from the downloading event', async () => {
+  const releaseWithAsset: ReleaseView = {
+    ...githubRelease,
+    assets: [{
+      id: 'asset-octopus',
+      name: 'octopus.zip',
+      contentType: 'application/zip',
+      sizeBytes: 1024,
+      downloadCount: 7,
+      downloadSources: [{ id: 'original', kind: 'original', name: null }],
+    }],
+  };
+  const returnedTask: DownloadTask = {
+    id: 'task-octopus',
+    assetId: 'asset-octopus',
+    projectName: 'cli/cli',
+    releaseTag: 'v2.4.1',
+    fileName: 'octopus.zip',
+    sourceId: 'original',
+    sourceKind: 'original',
+    sourceName: null,
+    resolvedUrl: 'https://example.test/octopus.zip',
+    destinationPath: 'D:\\Release Downloads\\octopus.zip',
+    temporaryPath: 'D:\\Release Downloads\\.octopus.zip.part',
+    status: 'queued',
+    bytesWritten: 0,
+    totalBytes: 1024,
+    errorCode: null,
+    errorMessage: null,
+    createdAt: '2026-07-13T10:00:00Z',
+    updatedAt: '2026-07-13T10:00:00Z',
+    completedAt: null,
+  };
+  vi.spyOn(commands, 'listReleases').mockResolvedValue([releaseWithAsset]);
+  const startDownload = vi.spyOn(commands, 'startDownload').mockResolvedValue(returnedTask);
+  renderApp();
+  const user = userEvent.setup();
+
+  await user.click(await screen.findByRole('button', { name: '从 原始地址 下载 octopus.zip' }));
+
+  await waitFor(() => expect(startDownload).toHaveBeenCalledWith('asset-octopus', 'original'));
+  expect(screen.getByRole('button', { name: '下载' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '项目' })).toHaveAttribute('aria-current', 'page');
+  expect(await screen.findByText('已加入下载。')).toBeInTheDocument();
+
+  await user.click(screen.getByRole('button', { name: '下载' }));
+  expect(await screen.findByText('octopus.zip')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '项目' }));
+  await waitFor(() => expect(downloadEventBridge.handler).toBeTypeOf('function'));
+  act(() => downloadEventBridge.handler?.({
+    payload: { ...returnedTask, status: 'downloading', updatedAt: '2026-07-13T10:00:01Z' },
+  }));
+
+  expect(await screen.findByRole('button', { name: '下载，1 个活动下载' })).toHaveTextContent('1');
+  expect(screen.getByRole('article', { name: 'Release reader' })).toBeInTheDocument();
+});
+
+it('refetches the current release after saving mirrors so its new source appears when returning to Projects', async () => {
+  const releaseWithOriginal: ReleaseView = {
+    ...githubRelease,
+    assets: [{
+      id: 'asset-octopus',
+      name: 'octopus.zip',
+      contentType: 'application/zip',
+      sizeBytes: 1024,
+      downloadCount: 7,
+      downloadSources: [{ id: 'original', kind: 'original', name: null }],
+    }],
+  };
+  const releaseWithMirror: ReleaseView = {
+    ...releaseWithOriginal,
+    assets: [{
+      ...releaseWithOriginal.assets[0],
+      downloadSources: [
+        ...releaseWithOriginal.assets[0].downloadSources,
+        { id: 'mirror-live', kind: 'mirror', name: 'Live mirror' },
+      ],
+    }],
+  };
+  const listReleases = vi.spyOn(commands, 'listReleases')
+    .mockResolvedValueOnce([releaseWithOriginal])
+    .mockResolvedValue([releaseWithMirror]);
+  vi.spyOn(commands, 'saveMirrorSettings').mockResolvedValue({
+    downloadDirectory: 'D:\\Release Downloads',
+    proxyUrl: null,
+    mirrors: [{ id: 'mirror-live', name: 'Live mirror', urlTemplate: 'https://mirror.example/{url}', enabled: true, sortOrder: 0 }],
+    activeTranslationProvider: 'google',
+    translationProviders: [],
+  });
+  renderApp();
+  const user = userEvent.setup();
+
+  expect(await screen.findByRole('button', { name: '从 原始地址 下载 octopus.zip' })).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '设置' }));
+  await user.click(screen.getByRole('radio', { name: 'English' }));
+  await user.click(screen.getByRole('button', { name: 'Download sources' }));
+  await user.click(screen.getByRole('button', { name: /add mirror/i }));
+  await user.type(screen.getByRole('textbox', { name: /mirror 1 name/i }), 'Live mirror');
+  await user.type(screen.getByRole('textbox', { name: /mirror 1 url template/i }), 'https://mirror.example/{url}');
+  await user.click(screen.getByRole('button', { name: /save download sources/i }));
+
+  expect(await screen.findByText('Settings saved')).toBeInTheDocument();
+  await waitFor(() => expect(listReleases).toHaveBeenCalledTimes(2));
+  await user.click(screen.getByRole('button', { name: 'Projects' }));
+
+  expect(await screen.findByRole('button', { name: 'Download octopus.zip from Live mirror' })).toBeInTheDocument();
+});
+
+it('reports a mirror refresh failure and does not present stale release buttons as refreshed', async () => {
+  const releaseWithOriginal: ReleaseView = {
+    ...githubRelease,
+    assets: [{
+      id: 'asset-octopus',
+      name: 'octopus.zip',
+      contentType: 'application/zip',
+      sizeBytes: 1024,
+      downloadCount: 7,
+      downloadSources: [{ id: 'original', kind: 'original', name: null }],
+    }],
+  };
+  const listReleases = vi.spyOn(commands, 'listReleases')
+    .mockResolvedValueOnce([releaseWithOriginal])
+    .mockRejectedValueOnce(new Error('release refresh failed'));
+  vi.spyOn(commands, 'saveMirrorSettings').mockResolvedValue({
+    downloadDirectory: 'D:\\Release Downloads',
+    proxyUrl: null,
+    mirrors: [{ id: 'mirror-live', name: 'Live mirror', urlTemplate: 'https://mirror.example/{url}', enabled: true, sortOrder: 0 }],
+    activeTranslationProvider: 'google',
+    translationProviders: [],
+  });
+  renderApp();
+  const user = userEvent.setup();
+
+  expect(await screen.findByRole('button', { name: '从 原始地址 下载 octopus.zip' })).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '设置' }));
+  await user.click(screen.getByRole('radio', { name: 'English' }));
+  await user.click(screen.getByRole('button', { name: 'Download sources' }));
+  await user.click(screen.getByRole('button', { name: /add mirror/i }));
+  await user.type(screen.getByRole('textbox', { name: /mirror 1 name/i }), 'Live mirror');
+  await user.type(screen.getByRole('textbox', { name: /mirror 1 url template/i }), 'https://mirror.example/{url}');
+  await user.click(screen.getByRole('button', { name: /save download sources/i }));
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not save settings. Try again.');
+  expect(screen.queryByText('Settings saved')).not.toBeInTheDocument();
+  expect(screen.queryByText('Download sources has unsaved changes')).not.toBeInTheDocument();
+  expect(listReleases).toHaveBeenCalledTimes(2);
+
+  await user.click(screen.getByRole('button', { name: 'Projects' }));
+  expect(await screen.findByText('Could not load releases')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Download octopus.zip from Live mirror' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Download octopus.zip from Original' })).not.toBeInTheDocument();
 });
 
 it('switches project loading chrome to English without remounting AppShell', async () => {

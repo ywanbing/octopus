@@ -2,6 +2,8 @@ import { QueryClient, QueryClientProvider, useIsMutating, useMutation, useQuery,
 import { Alert, Button, ConfigProvider, Spin } from 'antd';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { create } from 'zustand';
+import { DownloadPage } from '../features/downloads/DownloadPage';
+import { activeDownloadCount, downloadsQueryOptions, useDownloadEvents } from '../features/downloads/downloadQueries';
 import { CreateGroupDialog } from '../features/groups/CreateGroupDialog';
 import { normalizeGroups } from '../features/groups/normalizeGroups';
 import { AddProjectDialog } from '../features/projects/AddProjectDialog';
@@ -25,7 +27,9 @@ export function App() {
 }
 
 function AppShell() {
+  useDownloadEvents();
   const [currentView, setCurrentView] = useState<AppView>('projects');
+  const [settingsCategory, setSettingsCategory] = useState<'general' | 'downloads'>('general');
   const [adding, setAdding] = useState(false);
   const [creatingGroup, setCreatingGroup] = useState(false);
   const { t } = useI18n();
@@ -33,6 +37,11 @@ function AppShell() {
   const ui = useUi();
   const defaultGroupAttempted = useRef(false);
   useEffect(() => () => ui.reset(), []);
+  const downloadsQuery = useQuery(downloadsQueryOptions);
+  const navigateTopLevel = (view: AppView) => {
+    if (view === 'settings' && currentView !== 'settings') setSettingsCategory('general');
+    setCurrentView(view);
+  };
   const groupsQuery = useQuery({ queryKey: ['groups'], queryFn: commands.listGroups });
   const groups = useMemo(() => normalizeGroups(groupsQuery.data ?? []), [groupsQuery.data]);
   const projects = useMemo(() => groups.flatMap((group) => group.projects), [groups]);
@@ -76,11 +85,14 @@ function AppShell() {
 
 
   return <div className="app-shell" onContextMenu={(event) => event.preventDefault()}>
-    <AppNavigation currentView={currentView} onChange={setCurrentView} />
+    <AppNavigation currentView={currentView} activeDownloadCount={activeDownloadCount(downloadsQuery.data)} onChange={navigateTopLevel} />
     {currentView === 'projects' ? <main className="projects-view">
       <Sidebar groups={groups} selectedProjectId={selectedProject?.id ?? null} onSelectProject={(project: ProjectView) => ui.setProject(project.id)} onAddProject={() => setAdding(true)} onCreateGroup={() => setCreatingGroup(true)} />
       {content}
-    </main> : <SettingsPage />}
+    </main> : currentView === 'downloads' ? <DownloadPage onNavigateSettings={(category) => {
+      setSettingsCategory(category);
+      setCurrentView('settings');
+    }} /> : <SettingsPage initialCategory={settingsCategory} />}
     <CreateGroupDialog open={creatingGroup} onClose={() => setCreatingGroup(false)} existingNames={groups.map((group) => group.name)} onSubmit={(name) => createGroupMutation.mutateAsync(name).then(() => undefined)} />
     {adding && <AddProjectDialog groups={groups} onClose={() => setAdding(false)} onSubmit={(groupId, source, owner, repo) => addMutation.mutateAsync({ groupId, source, owner, repo })} />}
   </div>;

@@ -1,6 +1,8 @@
 use httpmock::prelude::*;
 use octopus_lib::db::repository::Repository;
-use octopus_lib::downloads::{download_asset, DownloadError};
+use octopus_lib::downloads::{
+    download_asset, resolve_download, DownloadError, DownloadRoute, DownloadSourceKind,
+};
 use octopus_lib::network::NetworkClients;
 use octopus_lib::providers::{CanonicalAsset, CanonicalRelease, SourceKind};
 use octopus_lib::settings::{MirrorSetting, SettingsRecord};
@@ -8,6 +10,8 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::process::Command;
 use std::sync::mpsc;
 use std::thread;
 
@@ -61,22 +65,32 @@ fn entries(path: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
-fn desktop_capability_grants_only_core_and_save_access() {
+fn desktop_capability_grants_only_directory_selection_and_no_arbitrary_opener() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities/default.json");
     let contents = fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("missing desktop capability {}: {error}", path.display()));
     let capability: serde_json::Value = serde_json::from_str(&contents).unwrap();
 
     assert_eq!(capability["windows"], serde_json::json!(["main"]));
-    assert_eq!(capability["permissions"], serde_json::json!([
-        "core:default",
-        "dialog:allow-save",
-    ]));
+    assert_eq!(
+        capability["permissions"],
+        serde_json::json!(["core:default", "dialog:allow-open"])
+    );
+    let permissions = capability["permissions"].as_array().unwrap();
+    assert!(permissions.iter().all(|permission| {
+        let identifier = permission.as_str().unwrap_or_default();
+        !identifier.starts_with("shell:") && !identifier.starts_with("opener:allow-")
+    }));
 
     let manifest = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
-    assert!(!manifest.contains("tauri-plugin-clipboard-manager"));
+    assert!(manifest.contains("tauri-plugin-opener"));
+    assert!(!manifest.contains("tauri-plugin-shell"));
+    let package = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../package.json")).unwrap();
+    assert!(package.contains("@tauri-apps/plugin-opener"));
+    assert!(!package.contains("@tauri-apps/plugin-shell"));
     let builder = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs")).unwrap();
-    assert!(!builder.contains("tauri_plugin_clipboard_manager"));
+    assert!(builder.contains("tauri_plugin_opener::init()"));
+    assert!(!builder.contains("tauri_plugin_shell"));
 }
 
 #[tokio::test]
@@ -100,6 +114,69 @@ async fn release_asset_dto_hides_canonical_url_and_orders_original_before_enable
         {"id":"early", "kind":"mirror", "name":"Early mirror"},
         {"id":"late", "kind":"mirror", "name":"Late mirror"}
     ]));
+}
+
+#[tokio::test]
+async fn resolve_original_returns_complete_snapshot_and_canonical_route() {
+    let canonical = "https://downloads.example.test/releases/octopus.bin";
+    let (repo, _, asset_id) = release_fixture(canonical.into(), vec![]).await;
+
+    let resolved = resolve_download(&repo, &asset_id, "original").await.unwrap();
+
+    assert_eq!(resolved.asset_id, asset_id);
+    assert_eq!(resolved.project_name, "octocat/octopus");
+    assert_eq!(resolved.release_tag, "v1.0.0");
+    assert_eq!(resolved.file_name, "octopus.bin");
+    assert_eq!(resolved.source_id, "original");
+    assert_eq!(resolved.source_kind, DownloadSourceKind::Original);
+    assert_eq!(resolved.source_name, None);
+    assert_eq!(resolved.resolved_url.as_str(), canonical);
+    assert_eq!(resolved.route, DownloadRoute::Canonical);
+}
+
+#[tokio::test]
+async fn resolve_enabled_mirror_replaces_all_placeholders_and_uses_no_proxy_route() {
+    let canonical = "https://downloads.example.test/releases/a%2Fb?q=x%2Fy";
+    let template = "https://mirror.example/raw/{url}/again/{url}";
+    let (repo, _, asset_id) = release_fixture(
+        canonical.into(),
+        vec![mirror("raw", "Raw Mirror", template.into(), true, 0)],
+    )
+    .await;
+
+    let resolved = resolve_download(&repo, &asset_id, "raw").await.unwrap();
+
+    assert_eq!(resolved.source_id, "raw");
+    assert_eq!(resolved.source_kind, DownloadSourceKind::Mirror);
+    assert_eq!(resolved.source_name.as_deref(), Some("Raw Mirror"));
+    assert_eq!(
+        resolved.resolved_url.as_str(),
+        format!("https://mirror.example/raw/{canonical}/again/{canonical}")
+    );
+    assert_eq!(resolved.route, DownloadRoute::NoProxy);
+}
+
+#[tokio::test]
+async fn resolve_rejects_missing_asset_and_missing_or_disabled_mirror() {
+    let (repo, _, asset_id) = release_fixture(
+        "https://downloads.example.test/asset".into(),
+        vec![mirror(
+            "disabled",
+            "Disabled",
+            "https://mirror.example/{url}".into(),
+            false,
+            0,
+        )],
+    )
+    .await;
+
+    let missing_asset = resolve_download(&repo, "missing", "original").await.unwrap_err();
+    let missing_mirror = resolve_download(&repo, &asset_id, "missing").await.unwrap_err();
+    let disabled_mirror = resolve_download(&repo, &asset_id, "disabled").await.unwrap_err();
+
+    assert_eq!(code(&missing_asset), "asset_not_found");
+    assert_eq!(code(&missing_mirror), "mirror_not_found");
+    assert_eq!(code(&disabled_mirror), "mirror_not_found");
 }
 
 #[tokio::test]
@@ -208,6 +285,37 @@ async fn streams_large_chunked_response_without_truncation() {
     assert_eq!(fs::read(&result.path).unwrap(), payload);
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn existing_unwritable_directory_fails_before_http_request() {
+    let server = MockServer::start_async().await;
+    let hit = server
+        .mock_async(|when, then| {
+            when.method(GET).path("/blocked");
+            then.status(200).body("must not be requested");
+        })
+        .await;
+    let (repo, clients, asset_id) =
+        release_fixture(format!("{}/blocked", server.base_url()), vec![]).await;
+    let directory = tempfile::tempdir().unwrap();
+    let denied = WindowsWriteDeniedDirectory::new(directory.path());
+
+    let error = download_asset(
+        &repo,
+        &clients,
+        &asset_id,
+        "original",
+        directory.path().join("asset.bin"),
+    )
+    .await
+    .unwrap_err();
+
+    denied.restore();
+    assert_eq!(code(&error), "download_failed");
+    hit.assert_hits_async(0).await;
+    assert!(entries(directory.path()).is_empty());
+}
+
 #[tokio::test]
 async fn existing_destination_is_unchanged_and_returns_destination_exists() {
     let server = MockServer::start_async().await;
@@ -300,6 +408,57 @@ fn capturing_server(payload: Vec<u8>) -> (String, tokio::sync::oneshot::Receiver
         socket.write_all(&payload).unwrap();
     });
     (format!("http://{address}"), target_rx)
+}
+
+#[cfg(windows)]
+struct WindowsWriteDeniedDirectory {
+    path: PathBuf,
+    restored: bool,
+}
+
+#[cfg(windows)]
+impl WindowsWriteDeniedDirectory {
+    fn new(path: &Path) -> Self {
+        let output = Command::new("icacls")
+            .arg(path)
+            .args(["/deny", "*S-1-1-0:(W)", "/Q"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "icacls deny failed: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Self { path: path.to_owned(), restored: false }
+    }
+
+    fn restore(mut self) {
+        let output = Command::new("icacls")
+            .arg(&self.path)
+            .args(["/remove:d", "*S-1-1-0", "/Q"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "icacls restore failed: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        self.restored = true;
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsWriteDeniedDirectory {
+    fn drop(&mut self) {
+        if !self.restored {
+            let _ = Command::new("icacls")
+                .arg(&self.path)
+                .args(["/remove:d", "*S-1-1-0", "/Q"])
+                .output();
+        }
+    }
 }
 
 fn read_request(socket: &mut std::net::TcpStream) -> String {

@@ -1,5 +1,6 @@
 import type {
   MirrorSettings,
+  SaveDownloadSettingsRequest,
   SaveMirrorSettingsRequest,
   SaveNetworkSettingsRequest,
   SaveTranslationSettingsRequest,
@@ -8,7 +9,8 @@ import type {
   TranslationProviderSettings,
 } from '../../models/settings';
 
-export type SettingsCategory = 'general' | 'network' | 'mirrors' | 'translation';
+export const SETTINGS_CATEGORIES = ['general', 'network', 'downloads', 'mirrors', 'translation'] as const;
+export type SettingsCategory = typeof SETTINGS_CATEGORIES[number];
 export type PersistedSettingsCategory = Exclude<SettingsCategory, 'general'>;
 export type ProviderDraft = TranslationProviderSettings & {
   credential: string;
@@ -16,6 +18,7 @@ export type ProviderDraft = TranslationProviderSettings & {
 };
 export type MirrorDraft = MirrorSettings & { clientKey: string };
 export type SettingsDraft = {
+  downloadDirectory: string;
   proxyUrl: string;
   mirrors: MirrorDraft[];
   activeTranslationProvider: TranslationProviderId;
@@ -24,6 +27,7 @@ export type SettingsDraft = {
 
 export function createSettingsDraft(settings: Settings): SettingsDraft {
   return {
+    downloadDirectory: settings.downloadDirectory ?? '',
     proxyUrl: settings.proxyUrl ?? '',
     mirrors: settings.mirrors.map((mirror) => ({
       ...mirror,
@@ -86,6 +90,8 @@ export function isCategoryDirty(
       return false;
     case 'network':
       return current.proxyUrl !== baseline.proxyUrl;
+    case 'downloads':
+      return current.downloadDirectory !== baseline.downloadDirectory;
     case 'mirrors':
       return !mirrorsEqual(current.mirrors, baseline.mirrors);
     case 'translation':
@@ -104,6 +110,8 @@ export function resetCategoryDraft(
       return current;
     case 'network':
       return { ...current, proxyUrl: baseline.proxyUrl };
+    case 'downloads':
+      return { ...current, downloadDirectory: baseline.downloadDirectory };
     case 'mirrors':
       return { ...current, mirrors: baseline.mirrors };
     case 'translation':
@@ -121,6 +129,10 @@ function trimmedOrNull(value: string | null): string | null {
 
 export function buildNetworkRequest(draft: SettingsDraft): SaveNetworkSettingsRequest {
   return { proxyUrl: trimmedOrNull(draft.proxyUrl) };
+}
+
+export function buildDownloadRequest(draft: SettingsDraft): SaveDownloadSettingsRequest {
+  return { downloadDirectory: draft.downloadDirectory };
 }
 
 export function buildMirrorRequest(draft: SettingsDraft): SaveMirrorSettingsRequest {

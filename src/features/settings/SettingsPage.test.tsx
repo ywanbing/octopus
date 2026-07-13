@@ -1,5 +1,6 @@
 // @ts-expect-error -- Vitest runs in Node, while the production TypeScript project intentionally omits Node declarations.
 import { readFileSync } from 'node:fs';
+import { open } from '@tauri-apps/plugin-dialog';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent, { type UserEvent } from '@testing-library/user-event';
@@ -10,14 +11,19 @@ import * as commands from '../../lib/commands';
 import type { Settings } from '../../models/settings';
 import { SettingsPage } from './SettingsPage';
 
+vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
+
 vi.mock('../../lib/commands', () => ({
   getSettings: vi.fn(),
+  openDownloadFolder: vi.fn(),
+  saveDownloadSettings: vi.fn(),
   saveNetworkSettings: vi.fn(),
   saveMirrorSettings: vi.fn(),
   saveTranslationSettings: vi.fn(),
 }));
 
 const loadedSettings = {
+  downloadDirectory: 'C:\\Downloads',
   proxyUrl: 'http://proxy.example:8080',
   mirrors: [
     { id: 'mirror-1', name: 'Primary', urlTemplate: 'https://mirror.example/{url}', enabled: true, sortOrder: 0 },
@@ -48,6 +54,9 @@ function declarationFor(selector: string, property: string) {
 }
 
 const getSettings = vi.mocked(commands.getSettings);
+const openDirectory = vi.mocked(open);
+const openDownloadFolder = vi.mocked(commands.openDownloadFolder);
+const saveDownloadSettings = vi.mocked(commands.saveDownloadSettings);
 const saveNetworkSettings = vi.mocked(commands.saveNetworkSettings);
 const saveMirrorSettings = vi.mocked(commands.saveMirrorSettings);
 const saveTranslationSettings = vi.mocked(commands.saveTranslationSettings);
@@ -75,14 +84,14 @@ function renderSettings(client = createClient()) {
   return { client, ...render(<SettingsPage />, { wrapper: Wrapper }) };
 }
 
-async function categoryButton(name: 'General' | 'Network' | 'Download sources' | 'Translation') {
+async function categoryButton(name: 'General' | 'Network' | 'Downloads' | 'Download sources' | 'Translation') {
   const navigation = await screen.findByRole('navigation', { name: /settings categories/i });
   return within(navigation).getByRole('button', { name });
 }
 
 async function openCategory(
   user: UserEvent,
-  name: 'General' | 'Network' | 'Download sources' | 'Translation',
+  name: 'General' | 'Network' | 'Downloads' | 'Download sources' | 'Translation',
 ) {
   await user.click(await categoryButton(name));
   return screen.findByRole('heading', { name });
@@ -102,6 +111,9 @@ async function viewTranslationProvider(
 beforeEach(() => {
   localStorage.clear();
   Object.defineProperty(navigator, 'language', { configurable: true, value: 'en-US' });
+  openDirectory.mockReset();
+  openDownloadFolder.mockReset();
+  saveDownloadSettings.mockReset();
   getSettings.mockReset();
   saveNetworkSettings.mockReset();
   saveMirrorSettings.mockReset();
@@ -120,7 +132,7 @@ describe('SettingsPage categorized settings', () => {
     expect(declarationFor('.settings-section--language .ant-radio-wrapper', 'flex')).toBe('1');
     expect(declarationFor('.settings-section--language .ant-radio-wrapper:first-child', 'flex-grow')).toBe('1.5');
   });
-  it('shows four settings categories without a duplicate application title', async () => {
+  it('shows all settings categories in product order without a duplicate application title', async () => {
     getSettings.mockResolvedValue(loadedSettings);
     renderSettings();
 
@@ -128,11 +140,156 @@ describe('SettingsPage categorized settings', () => {
     expect(within(navigation).getAllByRole('button').map((button) => button.textContent)).toEqual([
       'General',
       'Network',
+      'Downloads',
       'Download sources',
       'Translation',
     ]);
     expect(screen.queryByText('Octopus')).not.toBeInTheDocument();
     expect(within(navigation).getByRole('button', { name: 'General' })).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('shows the complete read-only default directory, folder actions, restart guidance, and save action', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Downloads');
+
+    expect(screen.getByRole('textbox', { name: 'Default download location' })).toHaveValue('C:\\Downloads');
+    expect(screen.getByRole('textbox', { name: 'Default download location' })).toHaveAttribute('readonly');
+    expect(screen.getByRole('button', { name: 'Choose folder' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save download settings' })).toBeInTheDocument();
+    expect(screen.getByText(/restart.*incomplete downloads.*original save location/i)).toBeInTheDocument();
+  });
+
+  it('opens the directory picker with fixed options and leaves the clean draft unchanged when selection is cancelled', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    openDirectory.mockResolvedValue(null);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Downloads');
+    await user.click(screen.getByRole('button', { name: 'Choose folder' }));
+
+    expect(openDirectory).toHaveBeenCalledWith({ directory: true, multiple: false });
+    expect(screen.getByRole('textbox', { name: 'Default download location' })).toHaveValue('C:\\Downloads');
+    await openCategory(user, 'Network');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('opens the configured download folder through the controlled null task command', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    openDownloadFolder.mockResolvedValue();
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Downloads');
+    await user.click(screen.getByRole('button', { name: 'Open' }));
+
+    expect(openDownloadFolder).toHaveBeenCalledOnce();
+    expect(openDownloadFolder).toHaveBeenCalledWith(null);
+  });
+
+  it('shows a localized folder-open error and clears it when a retry starts', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    openDownloadFolder
+      .mockRejectedValueOnce(new Error('system path detail'))
+      .mockResolvedValueOnce();
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Downloads');
+    const openFolder = screen.getByRole('button', { name: 'Open' });
+    await user.click(openFolder);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not open the download folder. Try again.');
+    expect(openDownloadFolder).toHaveBeenLastCalledWith(null);
+
+    await user.click(openFolder);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(openDownloadFolder).toHaveBeenCalledTimes(2);
+  });
+
+  it('marks a selected directory dirty and uses the existing unsaved-category dialog', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    openDirectory.mockResolvedValue('D:\\Octopus');
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Downloads');
+    await user.click(screen.getByRole('button', { name: 'Choose folder' }));
+    expect(screen.getByRole('status')).toHaveTextContent('Downloads has unsaved changes');
+    await user.click(await categoryButton('Network'));
+
+    const dialog = screen.getByRole('dialog', { name: /save downloads settings/i });
+    await user.click(within(dialog).getByRole('button', { name: /cancel/i }));
+    expect(screen.getByRole('textbox', { name: 'Default download location' })).toHaveValue('D:\\Octopus');
+  });
+
+  it('uses a grammar-safe Chinese title for unsaved download settings without changing the navigation label', async () => {
+    localStorage.setItem('octopus.locale', 'zh-CN');
+    getSettings.mockResolvedValue(loadedSettings);
+    openDirectory.mockResolvedValue('D:\\Octopus');
+    renderSettings();
+    const user = userEvent.setup();
+    const navigation = await screen.findByRole('navigation', { name: '设置分类' });
+
+    await user.click(within(navigation).getByRole('button', { name: '下载设置' }));
+    await user.click(screen.getByRole('button', { name: '选择文件夹' }));
+    await user.click(within(navigation).getByRole('button', { name: '网络' }));
+
+    expect(screen.getByRole('dialog', { name: '保存下载设置？' })).toBeInTheDocument();
+    expect(within(navigation).getByRole('button', { name: '下载设置' })).toBeInTheDocument();
+  });
+
+  it('saves only the selected directory and does not invalidate releases', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    openDirectory.mockResolvedValue('D:\\Octopus Downloads');
+    const canonical = { ...loadedSettings, downloadDirectory: 'D:\\Octopus Downloads' };
+    saveDownloadSettings.mockResolvedValue(canonical);
+    const { client } = renderSettings();
+    client.setQueryData(['releases', 'project-a'], ['fresh']);
+    client.setQueryData(['projects'], ['unchanged']);
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Downloads');
+    await user.click(screen.getByRole('button', { name: 'Choose folder' }));
+    await user.click(screen.getByRole('button', { name: 'Save download settings' }));
+
+    expect(await screen.findByText('Settings saved')).toBeInTheDocument();
+    expect(saveDownloadSettings).toHaveBeenCalledWith({ downloadDirectory: 'D:\\Octopus Downloads' });
+    expect(saveNetworkSettings).not.toHaveBeenCalled();
+    expect(saveMirrorSettings).not.toHaveBeenCalled();
+    expect(saveTranslationSettings).not.toHaveBeenCalled();
+    expect(client.getQueryData(['settings'])).toEqual(canonical);
+    expect(client.getQueryState(['releases', 'project-a'])?.isInvalidated).toBe(false);
+    expect(client.getQueryState(['projects'])?.isInvalidated).toBe(false);
+  });
+
+  it('keeps a newer directory selected while the previous directory save is in flight', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    openDirectory
+      .mockResolvedValueOnce('D:\\Submitted')
+      .mockResolvedValueOnce('E:\\Selected while saving');
+    const pending = deferred<Settings>();
+    saveDownloadSettings.mockReturnValue(pending.promise);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Downloads');
+    const choose = screen.getByRole('button', { name: 'Choose folder' });
+    await user.click(choose);
+    await user.click(screen.getByRole('button', { name: 'Save download settings' }));
+    await waitFor(() => expect(saveDownloadSettings).toHaveBeenCalledWith({ downloadDirectory: 'D:\\Submitted' }));
+    await user.click(choose);
+    pending.resolve({ ...loadedSettings, downloadDirectory: 'D:\\Submitted' });
+    await waitFor(() => expect(screen.queryByText('Saving settings')).not.toBeInTheDocument());
+
+    expect(screen.getByRole('textbox', { name: 'Default download location' })).toHaveValue('E:\\Selected while saving');
+    expect(screen.queryByText('Settings saved')).not.toBeInTheDocument();
+    await user.click(await categoryButton('Network'));
+    expect(screen.getByRole('dialog', { name: /save downloads settings/i })).toBeInTheDocument();
   });
 
   it('keeps language immediate and never calls a persisted settings command', async () => {
@@ -142,6 +299,7 @@ describe('SettingsPage categorized settings', () => {
     await userEvent.click(await screen.findByRole('radio', { name: '中文' }));
 
     expect(localStorage.getItem('octopus.locale')).toBe('zh-CN');
+    expect(saveDownloadSettings).not.toHaveBeenCalled();
     expect(saveNetworkSettings).not.toHaveBeenCalled();
     expect(saveMirrorSettings).not.toHaveBeenCalled();
     expect(saveTranslationSettings).not.toHaveBeenCalled();
@@ -430,7 +588,7 @@ describe('SettingsPage categorized settings', () => {
     expect(saveNetworkSettings).not.toHaveBeenCalled();
   });
 
-  it('saves only the network payload and invalidates settings and releases caches', async () => {
+  it('saves only the network payload without invalidating release caches', async () => {
     getSettings.mockResolvedValue(loadedSettings);
     const canonical = { ...loadedSettings, proxyUrl: 'https://canonical.example' };
     saveNetworkSettings.mockResolvedValue(canonical);
@@ -450,7 +608,7 @@ describe('SettingsPage categorized settings', () => {
     expect(saveMirrorSettings).not.toHaveBeenCalled();
     expect(saveTranslationSettings).not.toHaveBeenCalled();
     expect(client.getQueryData(['settings'])).toEqual(canonical);
-    expect(client.getQueryState(['releases', 'project-a'])?.isInvalidated).toBe(true);
+    expect(client.getQueryState(['releases', 'project-a'])?.isInvalidated).toBe(false);
     expect(client.getQueryState(['projects'])?.isInvalidated).toBe(false);
   });
 
@@ -553,6 +711,69 @@ describe('SettingsPage categorized settings', () => {
     expect(saveMirrorSettings.mock.calls[0][0].mirrors.map((mirror) => mirror.id)).toEqual(['mirror-2']);
   });
 
+  it('waits for mirror release invalidation before reporting the save as successful', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    const canonical = {
+      ...loadedSettings,
+      mirrors: loadedSettings.mirrors.map((mirror) => mirror.id === 'mirror-1'
+        ? { ...mirror, name: 'Primary updated' }
+        : mirror),
+    };
+    saveMirrorSettings.mockResolvedValue(canonical);
+    const { client } = renderSettings();
+    const invalidation = deferred<void>();
+    const invalidateQueries = vi.spyOn(client, 'invalidateQueries').mockReturnValue(invalidation.promise);
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Download sources');
+    await user.click(screen.getByRole('button', { name: 'Edit mirror 1: Primary' }));
+    const name = screen.getByRole('textbox', { name: /mirror 1 name/i });
+    await user.clear(name);
+    await user.type(name, 'Primary updated');
+    await user.click(screen.getByRole('button', { name: /save download sources/i }));
+
+    await waitFor(() => expect(saveMirrorSettings).toHaveBeenCalledOnce());
+    expect(invalidateQueries).toHaveBeenCalledOnce();
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ['releases'] }, { throwOnError: true });
+    expect(screen.queryByText('Settings saved')).not.toBeInTheDocument();
+
+    invalidation.resolve(undefined);
+    expect(await screen.findByText('Settings saved')).toBeInTheDocument();
+  });
+
+  it('keeps persisted mirror state canonical but reports a recoverable error when release refresh fails', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    const canonical = {
+      ...loadedSettings,
+      mirrors: loadedSettings.mirrors.map((mirror) => mirror.id === 'mirror-1'
+        ? { ...mirror, name: 'Primary updated' }
+        : mirror),
+    };
+    saveMirrorSettings.mockResolvedValue(canonical);
+    const { client } = renderSettings();
+    const invalidateQueries = vi.spyOn(client, 'invalidateQueries').mockRejectedValue(new Error('release refresh failed'));
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Download sources');
+    await user.click(screen.getByRole('button', { name: 'Edit mirror 1: Primary' }));
+    const name = screen.getByRole('textbox', { name: /mirror 1 name/i });
+    await user.clear(name);
+    await user.type(name, 'Primary updated');
+    await user.click(screen.getByRole('button', { name: /save download sources/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not save settings. Try again.');
+    expect(screen.queryByText('Settings saved')).not.toBeInTheDocument();
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ['releases'] }, { throwOnError: true });
+    expect(client.getQueryData(['settings'])).toEqual(canonical);
+    expect(name).toHaveValue('Primary updated');
+    expect(screen.queryByText('Download sources has unsaved changes')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /save download sources/i })).toBeEnabled();
+
+    await user.click(await categoryButton('Network'));
+    expect(await screen.findByRole('heading', { name: 'Network' })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
   it('adds, reorders, and removes mirrors and saves only their ordered payload', async () => {
     getSettings.mockResolvedValue(loadedSettings);
     const canonical = {
@@ -587,7 +808,7 @@ describe('SettingsPage categorized settings', () => {
     expect(saveNetworkSettings).not.toHaveBeenCalled();
     expect(saveTranslationSettings).not.toHaveBeenCalled();
     expect(client.getQueryData(['settings'])).toEqual(canonical);
-    expect(client.getQueryState(['releases', 'project-a'])?.isInvalidated).toBe(false);
+    expect(client.getQueryState(['releases', 'project-a'])?.isInvalidated).toBe(true);
   });
   it('adds, opens, and focuses the first mirror before saving only its exact mirror payload', async () => {
     const emptySettings = { ...loadedSettings, mirrors: [] };
@@ -622,7 +843,7 @@ describe('SettingsPage categorized settings', () => {
     expect(saveNetworkSettings).not.toHaveBeenCalled();
     expect(saveTranslationSettings).not.toHaveBeenCalled();
     expect(client.getQueryData(['settings'])).toEqual(canonical);
-    expect(client.getQueryState(['releases', 'project-a'])?.isInvalidated).toBe(false);
+    expect(client.getQueryState(['releases', 'project-a'])?.isInvalidated).toBe(true);
     expect(client.getQueryState(['projects'])?.isInvalidated).toBe(false);
   });
 
@@ -844,7 +1065,7 @@ describe('SettingsPage categorized settings', () => {
     expect(baidu?.credential !== null && baidu?.clearCredential).toBe(false);
   });
 
-  it('saves only the translation payload and invalidates settings and releases caches', async () => {
+  it('saves only the translation payload without invalidating release caches', async () => {
     getSettings.mockResolvedValue(loadedSettings);
     const canonical = { ...loadedSettings, activeTranslationProvider: 'microsoft' as const };
     saveTranslationSettings.mockResolvedValue(canonical);
@@ -873,7 +1094,7 @@ describe('SettingsPage categorized settings', () => {
     expect(saveNetworkSettings).not.toHaveBeenCalled();
     expect(saveMirrorSettings).not.toHaveBeenCalled();
     expect(client.getQueryData(['settings'])).toEqual(canonical);
-    expect(client.getQueryState(['releases', 'project-a'])?.isInvalidated).toBe(true);
+    expect(client.getQueryState(['releases', 'project-a'])?.isInvalidated).toBe(false);
     expect(client.getQueryState(['projects'])?.isInvalidated).toBe(false);
   });
 

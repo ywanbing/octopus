@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Settings } from '../../models/settings';
 import {
+  buildDownloadRequest,
   buildMirrorRequest,
   buildNetworkRequest,
   buildTranslationRequest,
@@ -8,11 +9,13 @@ import {
   isCategoryDirty,
   resetCategoryDraft,
   reconcileCategorySaveSuccess,
+  SETTINGS_CATEGORIES,
   type SettingsCategory,
   type SettingsDraft,
 } from './settingsDraft';
 
 const settingsFixture = {
+  downloadDirectory: 'C:\\Downloads',
   proxyUrl: 'https://proxy.example',
   mirrors: [
     {
@@ -91,6 +94,10 @@ function editMirror(
 }
 
 describe('settings category drafts', () => {
+  it('keeps settings categories in the product navigation order', () => {
+    expect(SETTINGS_CATEGORIES).toEqual(['general', 'network', 'downloads', 'mirrors', 'translation']);
+  });
+
   it('creates stable mirror identities from persisted IDs while preserving persisted values', () => {
     const first = createSettingsDraft(settingsFixture);
     const second = createSettingsDraft(settingsFixture);
@@ -102,6 +109,7 @@ describe('settings category drafts', () => {
     expect(second.mirrors.map((mirror) => mirror.clientKey)).toEqual(
       first.mirrors.map((mirror) => mirror.clientKey),
     );
+    expect(first.downloadDirectory).toBe(settingsFixture.downloadDirectory);
     expect(first.proxyUrl).toBe(settingsFixture.proxyUrl);
     expect(first.activeTranslationProvider).toBe(settingsFixture.activeTranslationProvider);
     expect(first.translationProviders.map(({ credential, clearCredential, ...provider }) => provider)).toEqual(
@@ -121,7 +129,7 @@ describe('settings category drafts', () => {
     expect(isCategoryDirty('general', edited, baseline)).toBe(false);
   });
 
-  it.each(['network', 'mirrors', 'translation'] as const)('leaves an unchanged %s category clean', (category) => {
+  it.each(['network', 'downloads', 'mirrors', 'translation'] as const)('leaves an unchanged %s category clean', (category) => {
     const baseline = createSettingsDraft(settingsFixture);
 
     expect(isCategoryDirty(category, baseline, baseline)).toBe(false);
@@ -132,6 +140,13 @@ describe('settings category drafts', () => {
 
     expect(isCategoryDirty('network', baseline, baseline)).toBe(false);
     expect(isCategoryDirty('network', { ...baseline, proxyUrl: ` ${baseline.proxyUrl} ` }, baseline)).toBe(true);
+  });
+
+  it('marks downloads dirty only when the selected directory changes', () => {
+    const baseline = createSettingsDraft(settingsFixture);
+
+    expect(isCategoryDirty('downloads', { ...baseline, downloadDirectory: 'D:\\Octopus' }, baseline)).toBe(true);
+    expect(isCategoryDirty('downloads', baseline, baseline)).toBe(false);
   });
 
   it.each([
@@ -239,6 +254,10 @@ describe('settings category drafts', () => {
       expected: (edited, baseline) => ({ ...edited, proxyUrl: baseline.proxyUrl }),
     },
     {
+      category: 'downloads',
+      expected: (edited, baseline) => ({ ...edited, downloadDirectory: baseline.downloadDirectory }),
+    },
+    {
       category: 'mirrors',
       expected: (edited, baseline) => ({ ...edited, mirrors: baseline.mirrors }),
     },
@@ -254,6 +273,7 @@ describe('settings category drafts', () => {
     const baseline = createSettingsDraft(settingsFixture);
     const edited = editProvider({
       ...baseline,
+      downloadDirectory: 'D:\\Edited',
       proxyUrl: 'https://edited.example',
       mirrors: baseline.mirrors.map((mirror) => ({ ...mirror, enabled: !mirror.enabled })),
       activeTranslationProvider: 'google',
@@ -270,6 +290,12 @@ describe('settings category drafts', () => {
 
     expect(buildNetworkRequest(draft)).toEqual({ proxyUrl: expected });
   });
+  it('builds the download request with the complete selected path unchanged', () => {
+    const draft = { ...createSettingsDraft(settingsFixture), downloadDirectory: 'D:\\Octopus Downloads' };
+
+    expect(buildDownloadRequest(draft)).toEqual({ downloadDirectory: 'D:\\Octopus Downloads' });
+  });
+
 
   it('builds a trimmed mirror request without client identity or sort metadata', () => {
     const draft = createSettingsDraft(settingsFixture);
@@ -373,12 +399,13 @@ describe('settings category drafts', () => {
     });
   });
 
-  it.each(['network', 'mirrors', 'translation'] as const)(
+  it.each(['network', 'downloads', 'mirrors', 'translation'] as const)(
     'keeps newer %s edits but refreshes every other category and the baseline from canonical settings',
     (category) => {
       const submitted = createSettingsDraft(settingsFixture);
       const current = editProvider({
         ...submitted,
+        downloadDirectory: 'D:\\Newer downloads',
         proxyUrl: 'https://newer-proxy.example',
         mirrors: submitted.mirrors.map((mirror, index) => ({
           ...mirror,
@@ -388,6 +415,7 @@ describe('settings category drafts', () => {
       }, 3, { credential: 'newer-secret' });
       const canonicalSettings: Settings = {
         ...settingsFixture,
+        downloadDirectory: 'D:\\Canonical downloads',
         proxyUrl: 'https://canonical-proxy.example',
         mirrors: settingsFixture.mirrors.map((mirror, index) => ({
           ...mirror,
@@ -402,13 +430,15 @@ describe('settings category drafts', () => {
       const baseline = createSettingsDraft(canonicalSettings);
       const expectedDraft = category === 'network'
         ? { ...baseline, proxyUrl: current.proxyUrl }
-        : category === 'mirrors'
-          ? { ...baseline, mirrors: current.mirrors }
-          : {
-              ...baseline,
-              activeTranslationProvider: current.activeTranslationProvider,
-              translationProviders: current.translationProviders,
-            };
+        : category === 'downloads'
+          ? { ...baseline, downloadDirectory: current.downloadDirectory }
+          : category === 'mirrors'
+            ? { ...baseline, mirrors: current.mirrors }
+            : {
+                ...baseline,
+                activeTranslationProvider: current.activeTranslationProvider,
+                translationProviders: current.translationProviders,
+              };
 
       expect(reconcileCategorySaveSuccess(category, current, submitted, canonicalSettings)).toEqual({
         draft: expectedDraft,

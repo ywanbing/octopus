@@ -1,11 +1,13 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { save } from '@tauri-apps/plugin-dialog';
 import { message } from 'antd';
 import { useEffect, useRef, useState } from 'react';
+import { cacheDownloadCommandResult } from '../downloads/downloadQueries';
 import { useI18n } from '../../i18n/I18nProvider';
-import { downloadAsset, translateRelease } from '../../lib/commands';
+import { startDownload as startDownloadCommand, translateRelease } from '../../lib/commands';
 import type { ProjectView, ReleaseAssetView, ReleaseView } from '../../models/release';
 import { ReleaseNotes } from './ReleaseNotes';
+
+const DOWNLOAD_SUCCESS_NOTICE_MS = 3_000;
 
 type Props = {
   project: ProjectView | null;
@@ -229,20 +231,40 @@ function ReleaseArticle({
 
 function AssetDownloadRow({ asset, formatNumber }: { asset: ReleaseAssetView; formatNumber(value: number): string }) {
   const { t } = useI18n();
-  const [downloading, setDownloading] = useState(false);
-  const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [notice, setNotice] = useState<{ kind: 'pending' | 'success' | 'error'; text: string } | null>(null);
+  const queryClient = useQueryClient();
+  const successNoticeTimer = useRef<number | null>(null);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (successNoticeTimer.current !== null) {
+        window.clearTimeout(successNoticeTimer.current);
+        successNoticeTimer.current = null;
+      }
+    };
+  }, []);
   const startDownload = async (sourceId: string) => {
-    setDownloading(true);
-    setNotice(null);
+    if (successNoticeTimer.current !== null) {
+      window.clearTimeout(successNoticeTimer.current);
+      successNoticeTimer.current = null;
+    }
+    setCreating(true);
+    setNotice({ kind: 'pending', text: t.downloadStarting });
     try {
-      const destination = await save({ defaultPath: asset.name });
-      if (!destination) return;
-      const result = await downloadAsset(asset.id, sourceId, destination);
-      setNotice({ kind: 'success', text: t.downloadSaved(result.path) });
+      await cacheDownloadCommandResult(queryClient, startDownloadCommand(asset.id, sourceId));
+      if (!mounted.current) return;
+      setNotice({ kind: 'success', text: t.downloadQueued });
+      successNoticeTimer.current = window.setTimeout(() => {
+        successNoticeTimer.current = null;
+        if (mounted.current) setNotice((current) => current?.kind === 'success' ? null : current);
+      }, DOWNLOAD_SUCCESS_NOTICE_MS);
     } catch {
-      setNotice({ kind: 'error', text: t.downloadFailed });
+      if (mounted.current) setNotice({ kind: 'error', text: t.downloadFailed });
     } finally {
-      setDownloading(false);
+      if (mounted.current) setCreating(false);
     }
   };
   return <li aria-label={asset.name}>
@@ -254,7 +276,7 @@ function AssetDownloadRow({ asset, formatNumber }: { asset: ReleaseAssetView; fo
     <div className="release-asset__sources">
       {asset.downloadSources.map((source) => {
         const name = source.kind === 'original' ? t.originalDownloadSource : source.name ?? source.id;
-        return <button key={source.id} type="button" disabled={downloading} aria-label={t.downloadFrom(asset.name, name)} onClick={() => void startDownload(source.id)}>{name}</button>;
+        return <button key={source.id} type="button" disabled={creating} aria-label={t.downloadFrom(asset.name, name)} onClick={() => void startDownload(source.id)}>{name}</button>;
       })}
     </div>
   </li>;

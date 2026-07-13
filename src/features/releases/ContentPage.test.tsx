@@ -1,22 +1,21 @@
 // @ts-expect-error -- Vitest runs in Node, while the production TypeScript project intentionally omits Node declarations.
 import { readFileSync } from 'node:fs';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n/I18nProvider';
 import * as commands from '../../lib/commands';
-import { save } from '@tauri-apps/plugin-dialog';
+import type { DownloadTask } from '../../models/download';
 import type { ProjectView, ReleaseView, SyncStatus } from '../../models/release';
 import { ContentPage } from './ContentPage';
 
 vi.mock('../../lib/commands', () => ({
-  downloadAsset: vi.fn(),
+  startDownload: vi.fn(),
   translateRelease: vi.fn(),
 }));
-vi.mock('@tauri-apps/plugin-dialog', () => ({ save: vi.fn() }));
 
-const downloadAsset = vi.mocked(commands.downloadAsset);
+const startDownload = vi.mocked(commands.startDownload);
 const translateRelease = vi.mocked(commands.translateRelease);
 
 function deferred<T>() {
@@ -27,6 +26,31 @@ function deferred<T>() {
     reject = rejectPromise;
   });
   return { promise, resolve, reject };
+}
+
+function downloadTask(assetId: string, sourceId: string, overrides: Partial<DownloadTask> = {}): DownloadTask {
+  return {
+    id: `task-${assetId}-${sourceId}`,
+    assetId,
+    projectName: project.displayName,
+    releaseTag: releases[0].tagName,
+    fileName: releases.flatMap(({ assets }) => assets).find(({ id }) => id === assetId)?.name ?? 'asset.bin',
+    sourceId,
+    sourceKind: sourceId === 'original' ? 'original' : 'mirror',
+    sourceName: sourceId === 'original' ? null : sourceId,
+    resolvedUrl: 'https://example.test/download',
+    destinationPath: 'C:\\Downloads\\asset.bin',
+    temporaryPath: 'C:\\Downloads\\.asset.bin.octopus-part',
+    status: 'queued',
+    bytesWritten: 0,
+    totalBytes: null,
+    errorCode: null,
+    errorMessage: null,
+    createdAt: '2026-07-13T10:00:00.000Z',
+    updatedAt: '2026-07-13T10:00:00.000Z',
+    completedAt: null,
+    ...overrides,
+  };
 }
 const project: ProjectView = {
   id: 'project-octopus',
@@ -154,8 +178,12 @@ beforeEach(() => {
   localStorage.clear();
   Object.defineProperty(navigator, 'language', { configurable: true, value: 'zh-CN' });
   translateRelease.mockReset();
-  downloadAsset.mockReset();
-  vi.mocked(save).mockReset();
+  startDownload.mockReset();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe('ContentPage release workspace', () => {
@@ -663,93 +691,159 @@ describe('ContentPage release workspace', () => {
       expect(within(asset).getByRole('button', { name: `Download ${releases[1].assets[0].name} from Original` })).toBeInTheDocument();
     });
 
-    it('does not invoke a download when the system save dialog is cancelled', async () => {
+    it.each([
+      { label: 'Original', sourceId: 'original' },
+      { label: 'Fast mirror', sourceId: 'mirror-fast' },
+    ])('starts the $label source without a save dialog or leaving the release reader, then caches the task', async ({ label, sourceId }) => {
       useEnglishLocale();
-      vi.mocked(save).mockResolvedValue(null);
-      renderContentPage();
+      const queued = downloadTask('asset-windows', sourceId);
+      startDownload.mockResolvedValue(queued);
+      const { client } = renderContentPage();
 
-      await userEvent.setup().click(screen.getByRole('button', { name: `Download ${releases[0].assets[0].name} from Original` }));
+      await userEvent.setup().click(screen.getByRole('button', { name: `Download ${releases[0].assets[0].name} from ${label}` }));
 
-      expect(save).toHaveBeenCalledWith({ defaultPath: releases[0].assets[0].name });
-      expect(downloadAsset).not.toHaveBeenCalled();
+      await waitFor(() => expect(startDownload).toHaveBeenCalledWith('asset-windows', sourceId));
+      expect(client.getQueryData(['downloads'])).toEqual([queued]);
+      expect(await screen.findByText('Added to downloads.')).toHaveAttribute('role', 'status');
+      expect(screen.getByRole('article', { name: 'Release reader' })).toBeInTheDocument();
+      expect(screen.getByText(project.displayName)).toBeInTheDocument();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
-    it('shows a recoverable accessible error when the system save dialog rejects without downloading', async () => {
+
+    it('announces pending creation and disables only the pending asset row', async () => {
       useEnglishLocale();
-      vi.mocked(save).mockRejectedValue(new Error('desktop dialog unavailable'));
+      const pending = deferred<DownloadTask>();
+      startDownload.mockReturnValue(pending.promise);
+      const releaseWithTwoAssets = {
+        ...releases[0],
+        assets: [...releases[0].assets, releases[1].assets[0]],
+      };
+      renderContentPage({ releases: [releaseWithTwoAssets], selectedReleaseId: releaseWithTwoAssets.id });
+      const firstAsset = screen.getByRole('listitem', { name: releases[0].assets[0].name });
+      const secondAsset = screen.getByRole('listitem', { name: releases[1].assets[0].name });
+
+      await userEvent.setup().click(within(firstAsset).getByRole('button', { name: /from Fast mirror$/ }));
+
+      expect(await within(firstAsset).findByText('Adding to downloads…')).toHaveAttribute('role', 'status');
+      within(firstAsset).getAllByRole('button').forEach((button) => expect(button).toBeDisabled());
+      expect(within(secondAsset).getByRole('button', { name: /from Original$/ })).toBeEnabled();
+
+      pending.resolve(downloadTask('asset-windows', 'mirror-fast'));
+      await waitFor(() => within(firstAsset).getAllByRole('button').forEach((button) => expect(button).toBeEnabled()));
+    });
+
+    it('removes a successful creation notice after its short timeout', async () => {
+      vi.useFakeTimers();
+      useEnglishLocale();
+      startDownload.mockResolvedValue(downloadTask('asset-windows', 'original'));
       renderContentPage();
+      const asset = screen.getByRole('listitem', { name: releases[0].assets[0].name });
+
+      fireEvent.click(within(asset).getByRole('button', { name: /from Original$/ }));
+      await act(async () => { await Promise.resolve(); });
+      expect(within(asset).getByText('Added to downloads.')).toBeInTheDocument();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_999); });
+      expect(within(asset).getByText('Added to downloads.')).toBeInTheDocument();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(within(asset).queryByText('Added to downloads.')).not.toBeInTheDocument();
+    });
+
+    it('restarts an asset notice timeout on repeated creation and clears it on unmount', async () => {
+      vi.useFakeTimers();
+      useEnglishLocale();
+      startDownload.mockResolvedValue(downloadTask('asset-windows', 'original'));
+      const view = renderContentPage();
+      const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+      const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout');
       const asset = screen.getByRole('listitem', { name: releases[0].assets[0].name });
       const button = within(asset).getByRole('button', { name: /from Original$/ });
 
-      await userEvent.setup().click(button);
+      fireEvent.click(button);
+      await act(async () => { await Promise.resolve(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      fireEvent.click(button);
+      await act(async () => { await Promise.resolve(); });
 
-      expect(await within(asset).findByText('Download failed. Try again.')).toHaveAttribute('role', 'alert');
-      expect(downloadAsset).not.toHaveBeenCalled();
-      expect(button).toBeEnabled();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(within(asset).getByText('Added to downloads.')).toBeInTheDocument();
+      const successTimerCallIndex = setTimeoutSpy.mock.calls.map((call) => call[1]).lastIndexOf(3_000);
+      expect(successTimerCallIndex).toBeGreaterThanOrEqual(0);
+      const activeSuccessTimer = setTimeoutSpy.mock.results[successTimerCallIndex].value;
+
+      view.unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalledWith(activeSuccessTimer);
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
     });
 
-
-    it('passes the selected source id and destination to the download command', async () => {
+    it.each(['resolve', 'reject'] as const)('does not update or schedule timers after an unmounted pending download %s', async (settlement) => {
+      vi.useFakeTimers();
       useEnglishLocale();
-      vi.mocked(save).mockResolvedValue('C:\\Users\\octo\\Downloads\\安装包-ß-x64.zip');
-      downloadAsset.mockResolvedValue({ path: 'C:\\Users\\octo\\Downloads\\安装包-ß-x64.zip', bytesWritten: 19 });
-      renderContentPage();
-
-      await userEvent.setup().click(screen.getByRole('button', { name: `Download ${releases[0].assets[0].name} from Fast mirror` }));
-
-      await waitFor(() => expect(downloadAsset).toHaveBeenCalledWith(
-        'asset-windows',
-        'mirror-fast',
-        'C:\\Users\\octo\\Downloads\\安装包-ß-x64.zip',
-      ));
-    });
-
-    it('disables every source for the downloading asset row until persistence completes', async () => {
-      useEnglishLocale();
-      vi.mocked(save).mockResolvedValue('C:\\Downloads\\asset.zip');
-      const pending = deferred<{ path: string; bytesWritten: number }>();
-      downloadAsset.mockReturnValue(pending.promise);
-      renderContentPage();
+      const pending = deferred<DownloadTask>();
+      startDownload.mockReturnValue(pending.promise);
+      const view = renderContentPage();
+      const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
       const asset = screen.getByRole('listitem', { name: releases[0].assets[0].name });
 
-      await userEvent.setup().click(within(asset).getByRole('button', { name: /from Fast mirror$/ }));
+      fireEvent.click(within(asset).getByRole('button', { name: /from Original$/ }));
+      expect(within(asset).getByText('Adding to downloads…')).toBeInTheDocument();
+      view.unmount();
 
-      await waitFor(() => within(asset).getAllByRole('button').forEach((button) => expect(button).toBeDisabled()));
-      pending.resolve({ path: 'C:\\Downloads\\asset.zip', bytesWritten: 5 });
-      await waitFor(() => within(asset).getAllByRole('button').forEach((button) => expect(button).toBeEnabled()));
+      await act(async () => {
+        if (settlement === 'resolve') pending.resolve(downloadTask('asset-windows', 'original'));
+        else pending.reject(new Error('download creation failed'));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(setTimeoutSpy.mock.calls.filter((call) => call[1] === 3_000)).toHaveLength(0);
+      expect(consoleError).not.toHaveBeenCalled();
     });
 
-    it('announces the saved path after a successful download', async () => {
+    it('keeps successful creation notice timeouts independent between assets', async () => {
+      vi.useFakeTimers();
       useEnglishLocale();
-      vi.mocked(save).mockResolvedValue('/home/octo/Downloads/octopus.bin');
-      downloadAsset.mockResolvedValue({ path: '/home/octo/Downloads/octopus.bin', bytesWritten: 4096 });
-      renderContentPage({ selectedReleaseId: releases[1].id });
+      startDownload.mockImplementation(async (assetId, sourceId) => downloadTask(assetId, sourceId));
+      const releaseWithTwoAssets = {
+        ...releases[0],
+        assets: [...releases[0].assets, releases[1].assets[0]],
+      };
+      renderContentPage({ releases: [releaseWithTwoAssets], selectedReleaseId: releaseWithTwoAssets.id });
+      const firstAsset = screen.getByRole('listitem', { name: releases[0].assets[0].name });
+      const secondAsset = screen.getByRole('listitem', { name: releases[1].assets[0].name });
 
-      await userEvent.setup().click(screen.getByRole('button', { name: `Download ${releases[1].assets[0].name} from Original` }));
+      fireEvent.click(within(firstAsset).getByRole('button', { name: /from Original$/ }));
+      await act(async () => { await Promise.resolve(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      fireEvent.click(within(secondAsset).getByRole('button', { name: /from Original$/ }));
+      await act(async () => { await Promise.resolve(); });
 
-      expect(await screen.findByText('Saved to /home/octo/Downloads/octopus.bin')).toHaveAttribute('role', 'status');
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(within(firstAsset).queryByText('Added to downloads.')).not.toBeInTheDocument();
+      expect(within(secondAsset).getByText('Added to downloads.')).toBeInTheDocument();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(within(secondAsset).queryByText('Added to downloads.')).not.toBeInTheDocument();
     });
 
-    it('clears a download error and succeeds when the source action is retried', async () => {
+    it('clears an accessible creation error and announces success when retried', async () => {
       useEnglishLocale();
-      vi.mocked(save).mockResolvedValue('/home/octo/Downloads/octopus.bin');
-      downloadAsset
+      startDownload
         .mockRejectedValueOnce({ code: 'download_failed', message: 'upstream closed early' })
-        .mockResolvedValueOnce({ path: '/home/octo/Downloads/octopus.bin', bytesWritten: 4096 });
+        .mockResolvedValueOnce(downloadTask('asset-preview', 'original'));
       renderContentPage({ selectedReleaseId: releases[1].id });
       const asset = screen.getByRole('listitem', { name: releases[1].assets[0].name });
       const button = within(asset).getByRole('button', { name: /from Original$/ });
       const user = userEvent.setup();
 
       await user.click(button);
-
       expect(await within(asset).findByText('Download failed. Try again.')).toHaveAttribute('role', 'alert');
       expect(button).toBeEnabled();
 
       await user.click(button);
-
-      expect(await within(asset).findByText('Saved to /home/octo/Downloads/octopus.bin')).toHaveAttribute('role', 'status');
+      expect(await within(asset).findByText('Added to downloads.')).toHaveAttribute('role', 'status');
       expect(within(asset).queryByRole('alert')).not.toBeInTheDocument();
-      expect(downloadAsset).toHaveBeenCalledTimes(2);
+      expect(startDownload).toHaveBeenCalledTimes(2);
     });
 
     it('keeps source and filename in each download button accessible name', () => {

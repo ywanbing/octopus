@@ -14,6 +14,21 @@ use std::path::{Path, PathBuf};
 use tauri::Manager;
 use uuid::Uuid;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetDownloadSnapshot {
+    pub asset_id: String,
+    pub project_name: String,
+    pub release_tag: String,
+    pub file_name: String,
+    pub original_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadMirrorSnapshot {
+    pub name: String,
+    pub url_template: String,
+}
+
 const RELEASE_RETENTION_LIMIT: i64 = 50;
 #[cfg(debug_assertions)]
 pub fn debug_data_dir_override() -> Option<PathBuf> {
@@ -78,6 +93,12 @@ pub enum RepositoryError {
     Io(#[from] std::io::Error),
     #[error("invalid source: {0}")]
     Source(String),
+    #[error("invalid download state for {id}: cannot transition to {target:?}")]
+    InvalidDownloadState { id: String, target: DownloadStatus },
+    #[error("invalid download status: {0}")]
+    InvalidDownloadStatus(String),
+    #[error("invalid download byte count: {0}")]
+    InvalidDownloadBytes(String),
     #[error("not found")]
     NotFound,
 }
@@ -420,32 +441,45 @@ impl Repository {
             },
         })
     }
-    pub async fn load_asset_download(
+    pub async fn load_asset_download_snapshot(
         &self,
         asset_id: &str,
-    ) -> Result<AssetDownloadRecord, RepositoryError> {
-        let row = sqlx::query("SELECT download_url FROM release_assets WHERE id=?")
+    ) -> Result<AssetDownloadSnapshot, RepositoryError> {
+        let row = sqlx::query("SELECT a.id AS asset_id,p.display_name AS project_name,r.tag_name AS release_tag,a.name AS file_name,a.download_url AS original_url FROM release_assets a JOIN releases r ON r.id=a.release_id JOIN projects p ON p.id=r.project_id WHERE a.id=?")
             .bind(asset_id)
             .fetch_optional(&self.pool)
             .await?
             .ok_or(RepositoryError::NotFound)?;
-        Ok(AssetDownloadRecord {
-            url: row.get("download_url"),
+        Ok(AssetDownloadSnapshot {
+            asset_id: row.get("asset_id"),
+            project_name: row.get("project_name"),
+            release_tag: row.get("release_tag"),
+            file_name: row.get("file_name"),
+            original_url: row.get("original_url"),
         })
     }
-    pub async fn load_mirror_download(
+
+    pub async fn load_download_mirror(
         &self,
         mirror_id: &str,
-    ) -> Result<MirrorDownloadRecord, RepositoryError> {
-        let row = sqlx::query("SELECT url_template FROM download_mirrors WHERE id=? AND enabled=1")
+    ) -> Result<DownloadMirrorSnapshot, RepositoryError> {
+        let row = sqlx::query("SELECT name,url_template FROM download_mirrors WHERE id=? AND enabled=1")
             .bind(mirror_id)
             .fetch_optional(&self.pool)
             .await?
             .ok_or(RepositoryError::NotFound)?;
-        Ok(MirrorDownloadRecord {
+        Ok(DownloadMirrorSnapshot {
+            name: row.get("name"),
             url_template: row.get("url_template"),
         })
     }
+    pub async fn load_download_directory(&self) -> Result<Option<String>, RepositoryError> {
+        let row = sqlx::query("SELECT download_directory FROM app_settings WHERE id=1")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(row.get("download_directory"))
+    }
+
     pub async fn load_translation_job(
         &self,
         release_id: &str,
@@ -563,9 +597,184 @@ impl Repository {
         )
         .await
     }
+    pub async fn insert_download_task(
+        &self,
+        task: &NewDownloadTask,
+    ) -> Result<DownloadTaskView, RepositoryError> {
+        self.insert_download_task_with_id(&Uuid::new_v4().to_string(), task).await
+    }
+
+    pub async fn insert_download_task_with_id(
+        &self,
+        id: &str,
+        task: &NewDownloadTask,
+    ) -> Result<DownloadTaskView, RepositoryError> {
+        let timestamp = now();
+        let total_bytes = task.total_bytes.map(sqlite_download_bytes).transpose()?;
+        sqlx::query("INSERT INTO download_tasks(id,asset_id,project_name,release_tag,file_name,source_id,source_kind,source_name,resolved_url,destination_path,temporary_path,status,bytes_written,total_bytes,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'queued',0,?,?,?)")
+            .bind(id)
+            .bind(&task.asset_id)
+            .bind(&task.project_name)
+            .bind(&task.release_tag)
+            .bind(&task.file_name)
+            .bind(&task.source_id)
+            .bind(&task.source_kind)
+            .bind(&task.source_name)
+            .bind(&task.resolved_url)
+            .bind(&task.destination_path)
+            .bind(&task.temporary_path)
+            .bind(total_bytes)
+            .bind(&timestamp)
+            .bind(&timestamp)
+            .execute(&self.pool)
+            .await?;
+        Ok(self.get_download_task(id).await?.into())
+    }
+
+    pub async fn list_download_tasks(&self) -> Result<Vec<DownloadTaskView>, RepositoryError> {
+        sqlx::query("SELECT * FROM download_tasks ORDER BY created_at DESC, id DESC")
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .map(row_to_download_task_record)
+            .map(|record| record.map(DownloadTaskView::from))
+            .collect()
+    }
+
+    pub async fn get_download_task(
+        &self,
+        id: &str,
+    ) -> Result<DownloadTaskRecord, RepositoryError> {
+        let row = sqlx::query("SELECT * FROM download_tasks WHERE id=?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(RepositoryError::NotFound)?;
+        row_to_download_task_record(row)
+    }
+
+    pub async fn mark_download_started(
+        &self,
+        id: &str,
+        total: Option<u64>,
+    ) -> Result<DownloadTaskView, RepositoryError> {
+        let total = total.map(sqlite_download_bytes).transpose()?;
+        let result = sqlx::query("UPDATE download_tasks SET status='downloading',total_bytes=COALESCE(?,total_bytes),error_code=NULL,error_message=NULL,completed_at=NULL,updated_at=? WHERE id=? AND status IN ('queued','paused','interrupted')")
+            .bind(total)
+            .bind(now())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        self.download_update_result(id, DownloadStatus::Downloading, result.rows_affected()).await
+    }
+
+    pub async fn update_download_progress(
+        &self,
+        id: &str,
+        bytes: u64,
+        total: Option<u64>,
+    ) -> Result<DownloadTaskView, RepositoryError> {
+        let bytes = sqlite_download_bytes(bytes)?;
+        let total = total.map(sqlite_download_bytes).transpose()?;
+        let result = sqlx::query("UPDATE download_tasks SET bytes_written=?,total_bytes=COALESCE(?,total_bytes),updated_at=? WHERE id=? AND status='downloading'")
+            .bind(bytes)
+            .bind(total)
+            .bind(now())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        self.download_update_result(id, DownloadStatus::Downloading, result.rows_affected()).await
+    }
+
+    pub async fn reset_download_progress(
+        &self,
+        id: &str,
+        bytes: u64,
+        total: Option<u64>,
+    ) -> Result<DownloadTaskView, RepositoryError> {
+        let bytes = sqlite_download_bytes(bytes)?;
+        let total = total.map(sqlite_download_bytes).transpose()?;
+        let result = sqlx::query("UPDATE download_tasks SET bytes_written=?,total_bytes=?,updated_at=? WHERE id=? AND status='downloading'")
+            .bind(bytes)
+            .bind(total)
+            .bind(now())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        self.download_update_result(id, DownloadStatus::Downloading, result.rows_affected()).await
+    }
+
+    pub async fn update_download_status(
+        &self,
+        id: &str,
+        status: DownloadStatus,
+        error: Option<DownloadFailure>,
+    ) -> Result<DownloadTaskView, RepositoryError> {
+        let timestamp = now();
+        let result = match status {
+            DownloadStatus::Paused => {
+                sqlx::query("UPDATE download_tasks SET status='paused',error_code=NULL,error_message=NULL,completed_at=NULL,updated_at=? WHERE id=? AND status='downloading'")
+                    .bind(&timestamp).bind(id).execute(&self.pool).await?
+            }
+            DownloadStatus::Completed => {
+                sqlx::query("UPDATE download_tasks SET status='completed',error_code=NULL,error_message=NULL,completed_at=?,updated_at=? WHERE id=? AND status='downloading'")
+                    .bind(&timestamp).bind(&timestamp).bind(id).execute(&self.pool).await?
+            }
+            DownloadStatus::Failed => {
+                let (code, message) = error
+                    .map(|failure| (Some(failure.code), Some(failure.message)))
+                    .unwrap_or((None, None));
+                sqlx::query("UPDATE download_tasks SET status='failed',error_code=?,error_message=?,completed_at=?,updated_at=? WHERE id=? AND status IN ('queued','downloading','paused','interrupted')")
+                    .bind(code).bind(message).bind(&timestamp).bind(&timestamp).bind(id).execute(&self.pool).await?
+            }
+            DownloadStatus::Canceled => {
+                sqlx::query("UPDATE download_tasks SET status='canceled',error_code=NULL,error_message=NULL,completed_at=?,updated_at=? WHERE id=? AND status IN ('queued','downloading','paused','interrupted')")
+                    .bind(&timestamp).bind(&timestamp).bind(id).execute(&self.pool).await?
+            }
+            DownloadStatus::Interrupted => {
+                sqlx::query("UPDATE download_tasks SET status='interrupted',error_code=NULL,error_message=NULL,completed_at=NULL,updated_at=? WHERE id=? AND status IN ('queued','downloading','paused')")
+                    .bind(&timestamp).bind(id).execute(&self.pool).await?
+            }
+            DownloadStatus::Queued | DownloadStatus::Downloading => {
+                return Err(RepositoryError::InvalidDownloadState {
+                    id: id.to_owned(),
+                    target: status,
+                });
+            }
+        };
+        self.download_update_result(id, status, result.rows_affected()).await
+    }
+
+    pub async fn interrupt_active_downloads(
+        &self,
+    ) -> Result<Vec<DownloadTaskRecord>, RepositoryError> {
+        sqlx::query("UPDATE download_tasks SET status='interrupted',error_code=NULL,error_message=NULL,completed_at=NULL,updated_at=? WHERE status IN ('queued','downloading','paused') RETURNING *")
+            .bind(now())
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .map(row_to_download_task_record)
+            .collect()
+    }
+
+    async fn download_update_result(
+        &self,
+        id: &str,
+        target: DownloadStatus,
+        rows_affected: u64,
+    ) -> Result<DownloadTaskView, RepositoryError> {
+        if rows_affected != 1 {
+            return Err(RepositoryError::InvalidDownloadState {
+                id: id.to_owned(),
+                target,
+            });
+        }
+        Ok(self.get_download_task(id).await?.into())
+    }
+
     pub async fn get_settings(&self) -> Result<SettingsRecord, RepositoryError> {
         let row = sqlx::query(
-            "SELECT proxy_url, active_translation_provider FROM app_settings WHERE id=1",
+            "SELECT proxy_url, download_directory, active_translation_provider FROM app_settings WHERE id=1",
         )
         .fetch_one(&self.pool)
         .await?;
@@ -604,6 +813,7 @@ impl Repository {
             .collect();
         Ok(SettingsRecord {
             proxy_url: row.get("proxy_url"),
+            download_directory: row.get("download_directory"),
             mirrors,
             active_translation_provider,
             translation_providers,
@@ -613,8 +823,8 @@ impl Repository {
     pub async fn persist_settings(&self, settings: &SettingsRecord) -> Result<(), RepositoryError> {
         let mut transaction = self.pool.begin().await?;
         let timestamp = now();
-        sqlx::query("UPDATE app_settings SET proxy_url=?,active_translation_provider=?,updated_at=? WHERE id=1")
-            .bind(&settings.proxy_url).bind(settings.active_translation_provider.as_str()).bind(&timestamp).execute(&mut *transaction).await?;
+        sqlx::query("UPDATE app_settings SET proxy_url=?,download_directory=?,active_translation_provider=?,updated_at=? WHERE id=1")
+            .bind(&settings.proxy_url).bind(&settings.download_directory).bind(settings.active_translation_provider.as_str()).bind(&timestamp).execute(&mut *transaction).await?;
         sqlx::query("DELETE FROM download_mirrors")
             .execute(&mut *transaction)
             .await?;
@@ -630,6 +840,46 @@ impl Repository {
         Ok(())
     }
 }
+fn sqlite_download_bytes(value: u64) -> Result<i64, RepositoryError> {
+    i64::try_from(value).map_err(|_| RepositoryError::InvalidDownloadBytes(value.to_string()))
+}
+
+fn row_to_download_task_record(
+    row: sqlx::sqlite::SqliteRow,
+) -> Result<DownloadTaskRecord, RepositoryError> {
+    let status: String = row.get("status");
+    let bytes_written: i64 = row.get("bytes_written");
+    let total_bytes: Option<i64> = row.get("total_bytes");
+    Ok(DownloadTaskRecord {
+        id: row.get("id"),
+        asset_id: row.get("asset_id"),
+        project_name: row.get("project_name"),
+        release_tag: row.get("release_tag"),
+        file_name: row.get("file_name"),
+        source_id: row.get("source_id"),
+        source_kind: row.get("source_kind"),
+        source_name: row.get("source_name"),
+        resolved_url: row.get("resolved_url"),
+        destination_path: row.get("destination_path"),
+        temporary_path: row.get("temporary_path"),
+        status: DownloadStatus::try_from(status.as_str())
+            .map_err(RepositoryError::InvalidDownloadStatus)?,
+        bytes_written: u64::try_from(bytes_written)
+            .map_err(|_| RepositoryError::InvalidDownloadBytes(bytes_written.to_string()))?,
+        total_bytes: total_bytes
+            .map(|value| {
+                u64::try_from(value)
+                    .map_err(|_| RepositoryError::InvalidDownloadBytes(value.to_string()))
+            })
+            .transpose()?,
+        error_code: row.get("error_code"),
+        error_message: row.get("error_message"),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+        completed_at: row.get("completed_at"),
+    })
+}
+
 fn row_to_project_view(row: sqlx::sqlite::SqliteRow) -> Result<ProjectView, RepositoryError> {
     Ok(ProjectView {
         id: row.get("id"),
@@ -647,7 +897,7 @@ fn row_to_project_view(row: sqlx::sqlite::SqliteRow) -> Result<ProjectView, Repo
     })
 }
 fn now() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
+    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 fn checksum(body: &str) -> String {
     format!("{:x}", Sha256::digest(body.as_bytes()))

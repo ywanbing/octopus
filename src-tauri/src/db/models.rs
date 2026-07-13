@@ -38,3 +38,140 @@ pub struct TranslationJob {
 pub struct ProjectRecord { pub id: String, pub group_id: String, pub source: SourceKind, pub owner: String, pub repo: String, pub display_name: String, pub repo_url: String, pub latest_release_id: Option<String> }
 #[derive(Debug, Clone)]
 pub struct SyncStateRecord { pub status: String, pub attempt_count: i64, pub last_success_at: Option<String>, pub next_retry_at: Option<String> }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadStatus {
+    Queued,
+    Downloading,
+    Paused,
+    Completed,
+    Failed,
+    Canceled,
+    Interrupted,
+}
+
+impl DownloadStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Downloading => "downloading",
+            Self::Paused => "paused",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Canceled => "canceled",
+            Self::Interrupted => "interrupted",
+        }
+    }
+}
+
+impl TryFrom<&str> for DownloadStatus {
+    type Error = String;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        match value {
+            "queued" => Ok(Self::Queued),
+            "downloading" => Ok(Self::Downloading),
+            "paused" => Ok(Self::Paused),
+            "completed" => Ok(Self::Completed),
+            "failed" => Ok(Self::Failed),
+            "canceled" => Ok(Self::Canceled),
+            "interrupted" => Ok(Self::Interrupted),
+            other => Err(format!("unsupported download status: {other}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadFailure {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewDownloadTask {
+    pub asset_id: String,
+    pub project_name: String,
+    pub release_tag: String,
+    pub file_name: String,
+    pub source_id: String,
+    pub source_kind: String,
+    pub source_name: Option<String>,
+    pub resolved_url: String,
+    pub destination_path: String,
+    pub temporary_path: String,
+    pub total_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadTaskRecord {
+    pub id: String,
+    pub asset_id: String,
+    pub project_name: String,
+    pub release_tag: String,
+    pub file_name: String,
+    pub source_id: String,
+    pub source_kind: String,
+    pub source_name: Option<String>,
+    pub resolved_url: String,
+    pub destination_path: String,
+    pub temporary_path: String,
+    pub status: DownloadStatus,
+    pub bytes_written: u64,
+    pub total_bytes: Option<u64>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub completed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadTaskView {
+    pub id: String,
+    pub asset_id: String,
+    pub project_name: String,
+    pub release_tag: String,
+    pub file_name: String,
+    pub source_id: String,
+    pub source_kind: String,
+    pub source_name: Option<String>,
+    pub resolved_url: String,
+    pub destination_path: String,
+    pub temporary_path: String,
+    pub status: DownloadStatus,
+    pub bytes_written: u64,
+    pub total_bytes: Option<u64>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub completed_at: Option<String>,
+}
+
+impl From<DownloadTaskRecord> for DownloadTaskView {
+    fn from(record: DownloadTaskRecord) -> Self {
+        Self {
+            id: record.id,
+            asset_id: record.asset_id,
+            project_name: record.project_name,
+            release_tag: record.release_tag,
+            file_name: record.file_name,
+            source_id: record.source_id,
+            source_kind: record.source_kind,
+            source_name: record.source_name,
+            resolved_url: record.resolved_url,
+            destination_path: record.destination_path,
+            temporary_path: record.temporary_path,
+            status: record.status,
+            bytes_written: record.bytes_written,
+            total_bytes: record.total_bytes,
+            error_code: record.error_code,
+            error_message: record.error_message,
+            created_at: record.created_at,
+            updated_at: record.updated_at,
+            completed_at: record.completed_at,
+        }
+    }
+}

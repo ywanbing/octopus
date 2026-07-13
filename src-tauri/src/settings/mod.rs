@@ -5,6 +5,8 @@ use crate::runtime::RuntimeServices;
 use credentials::{CredentialError, CredentialStore};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 use url::Url;
@@ -47,10 +49,10 @@ impl TranslationProviderRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SettingsRecord { pub proxy_url: Option<String>, pub mirrors: Vec<MirrorSetting>, pub active_translation_provider: TranslationProviderId, pub translation_providers: Vec<TranslationProviderRecord> }
+pub struct SettingsRecord { pub proxy_url: Option<String>, pub download_directory: Option<String>, pub mirrors: Vec<MirrorSetting>, pub active_translation_provider: TranslationProviderId, pub translation_providers: Vec<TranslationProviderRecord> }
 
 impl Default for SettingsRecord {
-    fn default() -> Self { Self { proxy_url: None, mirrors: Vec::new(), active_translation_provider: TranslationProviderId::LibreTranslate, translation_providers: TranslationProviderId::ALL.into_iter().map(TranslationProviderRecord::default_for).collect() } }
+    fn default() -> Self { Self { proxy_url: None, download_directory: None, mirrors: Vec::new(), active_translation_provider: TranslationProviderId::LibreTranslate, translation_providers: TranslationProviderId::ALL.into_iter().map(TranslationProviderRecord::default_for).collect() } }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -61,6 +63,10 @@ pub struct TranslationProviderInput { pub provider_id: TranslationProviderId, pu
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveNetworkSettingsRequest { pub proxy_url: Option<String> }
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveDownloadSettingsRequest { pub download_directory: String }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,12 +90,14 @@ pub struct TranslationProviderView { pub provider_id: TranslationProviderId, pub
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SettingsView { pub proxy_url: Option<String>, pub mirrors: Vec<MirrorSetting>, pub active_translation_provider: TranslationProviderId, pub translation_providers: Vec<TranslationProviderView> }
+pub struct SettingsView { pub proxy_url: Option<String>, pub download_directory: Option<String>, pub mirrors: Vec<MirrorSetting>, pub active_translation_provider: TranslationProviderId, pub translation_providers: Vec<TranslationProviderView> }
 
 #[derive(Debug, thiserror::Error)]
 pub enum SettingsError {
     #[error("invalid settings: {0}")]
     InvalidSettings(String),
+    #[error("system download directory is unavailable")]
+    DownloadDirectoryUnavailable,
     #[error("credential store unavailable")]
     CredentialStoreUnavailable,
     #[error("settings save failed")]
@@ -100,8 +108,38 @@ pub enum SettingsError {
 
 impl SettingsError {
     pub fn code(&self) -> &'static str {
-        match self { Self::InvalidSettings(_) => "invalid_settings", Self::CredentialStoreUnavailable => "credential_store_unavailable", Self::SettingsSaveFailed => "settings_save_failed", Self::SettingsRollbackFailed => "settings_rollback_failed" }
+        match self {
+            Self::InvalidSettings(_) => "invalid_settings",
+            Self::DownloadDirectoryUnavailable => "download_directory_unavailable",
+            Self::CredentialStoreUnavailable => "credential_store_unavailable",
+            Self::SettingsSaveFailed => "settings_save_failed",
+            Self::SettingsRollbackFailed => "settings_rollback_failed",
+        }
     }
+}
+
+pub fn resolve_download_directory(
+    configured: Option<&str>,
+    system_download_directory: Option<&Path>,
+) -> Result<PathBuf, SettingsError> {
+    configured
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| system_download_directory.map(Path::to_path_buf))
+        .ok_or(SettingsError::DownloadDirectoryUnavailable)
+}
+
+pub fn resolve_settings_download_directory(
+    mut view: SettingsView,
+    system_download_directory: Option<&Path>,
+) -> Result<SettingsView, SettingsError> {
+    let directory = resolve_download_directory(
+        view.download_directory.as_deref(),
+        system_download_directory,
+    )?;
+    view.download_directory = Some(directory.to_string_lossy().into_owned());
+    Ok(view)
 }
 
 #[derive(Clone)]
@@ -128,6 +166,20 @@ pub async fn save_network_settings<S: CredentialStore + ?Sized>(
     record.proxy_url = validate_proxy_url(request.proxy_url.as_deref()).map_err(SettingsError::InvalidSettings)?;
     persist_settings_candidate(repo, runtime, store, record, HashMap::new()).await
 }
+
+pub async fn save_download_settings<S: CredentialStore + ?Sized>(
+    repo: &Repository,
+    runtime: &Arc<RwLock<RuntimeServices>>,
+    store: &Arc<S>,
+    save_lock: &Arc<Mutex<()>>,
+    request: SaveDownloadSettingsRequest,
+) -> Result<SettingsView, SettingsError> {
+    let _guard = save_lock.lock().await;
+    let mut record = repo.get_settings().await.map_err(|_| SettingsError::SettingsSaveFailed)?;
+    record.download_directory = Some(validate_download_directory(&request.download_directory)?);
+    persist_settings_candidate(repo, runtime, store, record, HashMap::new()).await
+}
+
 
 pub async fn save_mirror_settings<S: CredentialStore + ?Sized>(
     repo: &Repository,
@@ -300,11 +352,36 @@ pub(crate) fn validate_proxy_url(value: Option<&str>) -> Result<Option<String>, 
     Ok(Some(value.to_owned()))
 }
 
+fn validate_download_directory(value: &str) -> Result<String, SettingsError> {
+    let path = PathBuf::from(value.trim());
+    if path.as_os_str().is_empty() {
+        return Err(SettingsError::InvalidSettings(
+            "download directory is required".into(),
+        ));
+    }
+    let metadata = fs::metadata(&path).map_err(|_| {
+        SettingsError::InvalidSettings(format!(
+            "download directory does not exist: {}",
+            path.display()
+        ))
+    })?;
+    if !metadata.is_dir() {
+        return Err(SettingsError::InvalidSettings(format!(
+            "download directory is not a directory: {}",
+            path.display()
+        )));
+    }
+    fs::canonicalize(&path)
+        .map(|path| path.to_string_lossy().into_owned())
+        .map_err(|error| SettingsError::InvalidSettings(format!("invalid download directory: {error}")))
+}
+
 fn normalized(value: Option<String>) -> Option<String> { value.map(|value| value.trim().to_owned()).filter(|value| !value.is_empty()) }
 
 fn view_from(record: &SettingsRecord, snapshots: &HashMap<TranslationProviderId, CredentialSnapshot>) -> SettingsView {
     SettingsView {
         proxy_url: record.proxy_url.clone(),
+        download_directory: record.download_directory.clone(),
         mirrors: record.mirrors.clone(),
         active_translation_provider: record.active_translation_provider,
         translation_providers: record.translation_providers.iter().map(|provider| TranslationProviderView {
