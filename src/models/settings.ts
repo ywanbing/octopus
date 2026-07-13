@@ -20,6 +20,7 @@ export type TranslationProviderSettings = {
 };
 
 export type Settings = {
+  downloadDirectory: string | null;
   proxyUrl: string | null;
   mirrors: MirrorSettings[];
   activeTranslationProvider: TranslationProviderId;
@@ -44,6 +45,7 @@ export type SaveTranslationProviderSettings = {
 };
 
 export type SaveNetworkSettingsRequest = { proxyUrl: string | null };
+export type SaveDownloadSettingsRequest = { downloadDirectory: string };
 export type SaveMirrorSettingsRequest = { mirrors: SaveMirrorSettings[] };
 export type SaveTranslationSettingsRequest = {
   activeTranslationProvider: TranslationProviderId;

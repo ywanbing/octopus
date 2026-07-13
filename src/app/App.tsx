@@ -3,6 +3,7 @@ import { Alert, Button, ConfigProvider, Spin } from 'antd';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { create } from 'zustand';
 import { CreateGroupDialog } from '../features/groups/CreateGroupDialog';
+import { useDownloadEvents } from '../features/downloads/downloadQueries';
 import { normalizeGroups } from '../features/groups/normalizeGroups';
 import { AddProjectDialog } from '../features/projects/AddProjectDialog';
 import { ContentPage } from '../features/releases/ContentPage';
@@ -25,6 +26,7 @@ export function App() {
 }
 
 function AppShell() {
+  useDownloadEvents();
   const [currentView, setCurrentView] = useState<AppView>('projects');
   const [adding, setAdding] = useState(false);
   const [creatingGroup, setCreatingGroup] = useState(false);
