@@ -63,11 +63,11 @@ function commandErrorMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
-export function SettingsPage() {
+export function SettingsPage({ initialCategory = 'general' }: { initialCategory?: SettingsCategory }) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const settingsQuery = useQuery({ queryKey: ['settings'], queryFn: getSettings });
-  const [activeCategory, setActiveCategory] = useState<SettingsCategory>('general');
+  const [activeCategory, setActiveCategory] = useState<SettingsCategory>(initialCategory);
   const [draft, setDraft] = useState<SettingsDraft | null>(null);
   const [baseline, setBaseline] = useState<SettingsDraft | null>(null);
   const draftRef = useRef<SettingsDraft | null>(null);

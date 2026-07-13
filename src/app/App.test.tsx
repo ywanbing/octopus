@@ -45,6 +45,14 @@ beforeEach(() => {
   }]);
   vi.spyOn(commands, 'listReleases').mockImplementation(async (projectId) => projectId === 'gitee' ? [giteeRelease] : [githubRelease]);
   vi.spyOn(commands, 'getRelease').mockImplementation(async (releaseId) => releaseId === 'gt-rel' ? giteeRelease : githubRelease);
+  vi.spyOn(commands, 'listDownloads').mockResolvedValue([]);
+  vi.spyOn(commands, 'getSettings').mockResolvedValue({
+    downloadDirectory: 'D:\\Release Downloads',
+    proxyUrl: null,
+    mirrors: [],
+    activeTranslationProvider: 'google',
+    translationProviders: [],
+  });
 });
 it('shows project loading feedback while groups are still loading', () => {
   const groupsLoad = (Promise as PromiseWithResolversConstructor).withResolvers<GroupView[]>();
@@ -126,14 +134,18 @@ it('exposes exactly one non-nested main landmark in each top-level view', async 
   expect(projectsMainLandmarks).toHaveLength(1);
   expect(projectsMainLandmarks[0].querySelector('main')).toBeNull();
 
-  await userEvent.click(screen.getByRole('button', { name: '设置' }));
+  await userEvent.click(screen.getByRole('button', { name: '下载' }));
+  const downloadsMainLandmarks = screen.getAllByRole('main');
+  expect(downloadsMainLandmarks).toHaveLength(1);
+  expect(downloadsMainLandmarks[0].querySelector('main')).toBeNull();
 
+  await userEvent.click(screen.getByRole('button', { name: '设置' }));
   const settingsMainLandmarks = screen.getAllByRole('main');
   expect(settingsMainLandmarks).toHaveLength(1);
   expect(settingsMainLandmarks[0].querySelector('main')).toBeNull();
 });
 
-it('preserves the selected Gitee project and release across settings navigation and locale changes', async () => {
+it('preserves the selected Gitee project and release across downloads, settings, and locale changes', async () => {
   vi.spyOn(commands, 'listReleases').mockImplementation(async (projectId) => projectId === 'gitee' ? [giteePreviousRelease, giteeRelease] : [githubRelease]);
   renderApp();
 
@@ -141,6 +153,8 @@ it('preserves the selected Gitee project and release across settings navigation 
   await userEvent.click(await screen.findByRole('button', { name: /v1\.8\.0/ }));
   expect(await screen.findByText('Gitee release body')).toBeInTheDocument();
 
+  await userEvent.click(screen.getByRole('button', { name: '下载' }));
+  expect(screen.getByRole('heading', { name: '下载' })).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: '设置' }));
   await userEvent.click(screen.getByRole('radio', { name: 'English' }));
   expect(screen.getByRole('heading', { name: 'General' })).toBeInTheDocument();
@@ -155,6 +169,34 @@ it('preserves the selected Gitee project and release across settings navigation 
   expect(screen.queryByText('GitHub release body')).not.toBeInTheDocument();
   expect(commands.listGroups).toHaveBeenCalledTimes(1);
   expect(commands.listReleases).toHaveBeenCalledTimes(2);
+});
+
+it('uses the downloads cache for the navigation badge and opens download settings from the page shortcut', async () => {
+  (commands.listDownloads as Mock).mockResolvedValue([
+    {
+      id: 'downloading', assetId: 'asset-1', projectName: 'cli/cli', releaseTag: 'v2.4.1', fileName: 'one.zip',
+      sourceId: 'source-1', sourceKind: 'github', sourceName: null, resolvedUrl: 'https://example.test/one.zip',
+      destinationPath: 'D:\\Release Downloads\\one.zip', temporaryPath: 'D:\\Release Downloads\\.one.zip.part',
+      status: 'downloading', bytesWritten: 20, totalBytes: 100, errorCode: null, errorMessage: null,
+      createdAt: '2026-07-13T10:00:00Z', updatedAt: '2026-07-13T10:00:01Z', completedAt: null,
+    },
+    {
+      id: 'paused', assetId: 'asset-2', projectName: 'cli/cli', releaseTag: 'v2.4.1', fileName: 'two.zip',
+      sourceId: 'source-1', sourceKind: 'github', sourceName: null, resolvedUrl: 'https://example.test/two.zip',
+      destinationPath: 'D:\\Release Downloads\\two.zip', temporaryPath: 'D:\\Release Downloads\\.two.zip.part',
+      status: 'paused', bytesWritten: 40, totalBytes: 100, errorCode: null, errorMessage: null,
+      createdAt: '2026-07-13T10:00:00Z', updatedAt: '2026-07-13T10:00:01Z', completedAt: null,
+    },
+  ]);
+  renderApp();
+
+  expect(await screen.findByLabelText('2 个活动下载')).toHaveTextContent('2');
+  await userEvent.click(screen.getByRole('button', { name: '下载' }));
+  await userEvent.click(screen.getByRole('button', { name: '修改位置' }));
+
+  expect(screen.getByRole('button', { name: '设置' })).toHaveAttribute('aria-current', 'page');
+  expect(await screen.findByRole('heading', { name: '下载设置' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '下载设置' })).toHaveAttribute('aria-current', 'page');
 });
 
 it('switches project loading chrome to English without remounting AppShell', async () => {
