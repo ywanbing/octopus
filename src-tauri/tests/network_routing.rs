@@ -4,10 +4,8 @@ use octopus_lib::db::repository::Repository;
 use octopus_lib::providers::github::GitHubProvider;
 use octopus_lib::providers::ReleaseProvider;
 use octopus_lib::runtime::RuntimeServices;
-use octopus_lib::settings::credentials::{CredentialError, CredentialStore};
-use octopus_lib::settings::{
-    save_network_settings, MirrorSetting, SaveNetworkSettingsRequest, TranslationProviderId,
-};
+use octopus_lib::settings::credentials::{CredentialError, CredentialKey, CredentialStore};
+use octopus_lib::settings::{save_network_settings, MirrorSetting, SaveNetworkSettingsRequest};
 use std::ffi::OsString;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
@@ -55,22 +53,15 @@ struct EmptyCredentialStore;
 
 #[async_trait]
 impl CredentialStore for EmptyCredentialStore {
-    async fn get(
-        &self,
-        _provider_id: TranslationProviderId,
-    ) -> Result<Option<String>, CredentialError> {
+    async fn get(&self, _key: &CredentialKey) -> Result<Option<String>, CredentialError> {
         Ok(None)
     }
 
-    async fn set(
-        &self,
-        _provider_id: TranslationProviderId,
-        _credential: &str,
-    ) -> Result<(), CredentialError> {
+    async fn set(&self, _key: &CredentialKey, _value: &str) -> Result<(), CredentialError> {
         Ok(())
     }
 
-    async fn delete(&self, _provider_id: TranslationProviderId) -> Result<(), CredentialError> {
+    async fn delete(&self, _key: &CredentialKey) -> Result<(), CredentialError> {
         Ok(())
     }
 }

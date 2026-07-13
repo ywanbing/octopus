@@ -8,7 +8,7 @@ pub use translation::{
 
 use crate::db::repository::Repository;
 use crate::runtime::RuntimeServices;
-use credentials::{CredentialError, CredentialStore};
+use credentials::{credential_keys, CredentialError, CredentialKey, CredentialStore};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -142,11 +142,11 @@ impl SettingsError {
 #[derive(Clone)]
 enum CredentialSnapshot { Available(Option<String>), Unavailable }
 
-struct CredentialChange { provider: TranslationProviderId, previous: Option<String> }
+struct CredentialChange { key: CredentialKey, previous: Option<String> }
 
 pub async fn get_settings(repo: &Repository, store: &Arc<dyn CredentialStore>) -> Result<SettingsView, SettingsError> {
     let record = repo.get_settings().await.map_err(|_| SettingsError::SettingsSaveFailed)?;
-    let snapshots = snapshot_credentials(store).await;
+    let snapshots = snapshot_credentials(store, &record).await;
     Ok(view_from(&record, &snapshots))
 }
 
@@ -199,22 +199,32 @@ async fn persist_settings_candidate<S: CredentialStore + ?Sized>(
     record: SettingsRecord,
     deltas: HashMap<TranslationProviderId, Option<String>>,
 ) -> Result<SettingsView, SettingsError> {
-    let snapshots = snapshot_credentials(store).await;
+    let snapshots = snapshot_credentials(store, &record).await;
 
     for provider in deltas.keys() {
-        if matches!(snapshots.get(provider), Some(CredentialSnapshot::Unavailable)) {
+        let key = CredentialKey::Provider(*provider);
+        if matches!(snapshots.get(&key), Some(CredentialSnapshot::Unavailable)) {
             return Err(SettingsError::CredentialStoreUnavailable);
         }
     }
 
-    let mut effective = HashMap::new();
-    for provider in TranslationProviderId::ALL {
-        if let Some(CredentialSnapshot::Available(Some(value))) = snapshots.get(&provider) { effective.insert(provider, value.clone()); }
-        if let Some(Some(value)) = deltas.get(&provider) { effective.insert(provider, value.clone()); }
-        if matches!(deltas.get(&provider), Some(None)) { effective.remove(&provider); }
+    let mut effective = snapshots
+        .iter()
+        .filter_map(|(key, snapshot)| match snapshot {
+            CredentialSnapshot::Available(Some(value)) => Some((key.clone(), value.clone())),
+            CredentialSnapshot::Available(None) | CredentialSnapshot::Unavailable => None,
+        })
+        .collect::<HashMap<_, _>>();
+    for (provider, delta) in &deltas {
+        let key = CredentialKey::Provider(*provider);
+        match delta {
+            Some(value) => { effective.insert(key, value.clone()); }
+            None => { effective.remove(&key); }
+        }
     }
-    if record.active_translation_provider.requires_credential() && !effective.contains_key(&record.active_translation_provider) {
-        return Err(if matches!(snapshots.get(&record.active_translation_provider), Some(CredentialSnapshot::Unavailable)) { SettingsError::CredentialStoreUnavailable } else { SettingsError::InvalidSettings("active translation provider requires a credential".into()) });
+    let active_credential_key = CredentialKey::Provider(record.active_translation_provider);
+    if record.active_translation_provider.requires_credential() && !effective.contains_key(&active_credential_key) {
+        return Err(if matches!(snapshots.get(&active_credential_key), Some(CredentialSnapshot::Unavailable)) { SettingsError::CredentialStoreUnavailable } else { SettingsError::InvalidSettings("active translation provider requires a credential".into()) });
     }
     let active_config = record.translation_providers.iter().find(|provider| provider.provider_id == record.active_translation_provider)
         .ok_or_else(|| SettingsError::InvalidSettings("active translation provider configuration is missing".into()))?;
@@ -230,13 +240,14 @@ async fn persist_settings_candidate<S: CredentialStore + ?Sized>(
     let mut applied = Vec::new();
     for provider in TranslationProviderId::ALL {
         let Some(delta) = deltas.get(&provider) else { continue };
-        let previous = match snapshots.get(&provider) { Some(CredentialSnapshot::Available(value)) => value.clone(), _ => return Err(SettingsError::CredentialStoreUnavailable) };
-        let result = match delta { Some(value) => store.set(provider, value).await, None => store.delete(provider).await };
+        let key = CredentialKey::Provider(provider);
+        let previous = match snapshots.get(&key) { Some(CredentialSnapshot::Available(value)) => value.clone(), _ => return Err(SettingsError::CredentialStoreUnavailable) };
+        let result = match delta { Some(value) => store.set(&key, value).await, None => store.delete(&key).await };
         if let Err(error) = result {
             if rollback_credentials(store, applied).await.is_err() { return Err(SettingsError::SettingsRollbackFailed); }
             return Err(match error { CredentialError::Unavailable => SettingsError::CredentialStoreUnavailable, CredentialError::Operation(_) => SettingsError::SettingsSaveFailed });
         }
-        applied.push(CredentialChange { provider, previous });
+        applied.push(CredentialChange { key, previous });
     }
 
     if repo.persist_settings(&record).await.is_err() {
@@ -245,14 +256,15 @@ async fn persist_settings_candidate<S: CredentialStore + ?Sized>(
     *runtime.write().await = candidate;
 
     let mut final_snapshots = snapshots;
-    for (provider, delta) in deltas { final_snapshots.insert(provider, CredentialSnapshot::Available(delta)); }
+    for (provider, delta) in deltas { final_snapshots.insert(CredentialKey::Provider(provider), CredentialSnapshot::Available(delta)); }
     Ok(view_from(&record, &final_snapshots))
 }
 
-async fn snapshot_credentials<S: CredentialStore + ?Sized>(store: &Arc<S>) -> HashMap<TranslationProviderId, CredentialSnapshot> {
+async fn snapshot_credentials<S: CredentialStore + ?Sized>(store: &Arc<S>, settings: &SettingsRecord) -> HashMap<CredentialKey, CredentialSnapshot> {
     let mut snapshots = HashMap::new();
-    for provider in TranslationProviderId::ALL {
-        snapshots.insert(provider, match store.get(provider).await { Ok(value) => CredentialSnapshot::Available(value), Err(_) => CredentialSnapshot::Unavailable });
+    for key in credential_keys(settings) {
+        let snapshot = match store.get(&key).await { Ok(value) => CredentialSnapshot::Available(value), Err(_) => CredentialSnapshot::Unavailable };
+        snapshots.insert(key, snapshot);
     }
     snapshots
 }
@@ -260,7 +272,7 @@ async fn snapshot_credentials<S: CredentialStore + ?Sized>(store: &Arc<S>) -> Ha
 async fn rollback_credentials<S: CredentialStore + ?Sized>(store: &Arc<S>, applied: Vec<CredentialChange>) -> Result<(), CredentialError> {
     let mut first_error = None;
     for change in applied.into_iter().rev() {
-        let result = match change.previous { Some(value) => store.set(change.provider, &value).await, None => store.delete(change.provider).await };
+        let result = match change.previous { Some(value) => store.set(&change.key, &value).await, None => store.delete(&change.key).await };
         if let Err(error) = result {
             if first_error.is_none() { first_error = Some(error); }
         }
@@ -337,7 +349,15 @@ pub(crate) fn validate_proxy_url(value: Option<&str>) -> Result<Option<String>, 
 
 fn normalized(value: Option<String>) -> Option<String> { value.map(|value| value.trim().to_owned()).filter(|value| !value.is_empty()) }
 
-fn view_from(record: &SettingsRecord, snapshots: &HashMap<TranslationProviderId, CredentialSnapshot>) -> SettingsView {
+fn credential_status(snapshots: &HashMap<CredentialKey, CredentialSnapshot>, key: CredentialKey) -> CredentialStatus {
+    match snapshots.get(&key) {
+        Some(CredentialSnapshot::Available(Some(_))) => CredentialStatus::Configured,
+        Some(CredentialSnapshot::Available(None)) | None => CredentialStatus::Missing,
+        Some(CredentialSnapshot::Unavailable) => CredentialStatus::Unavailable,
+    }
+}
+
+fn view_from(record: &SettingsRecord, snapshots: &HashMap<CredentialKey, CredentialSnapshot>) -> SettingsView {
     SettingsView {
         proxy_url: record.proxy_url.clone(),
         mirrors: record.mirrors.clone(),
@@ -351,14 +371,14 @@ fn view_from(record: &SettingsRecord, snapshots: &HashMap<TranslationProviderId,
                 name: profile.name.clone(),
                 base_url: profile.base_url.clone(),
                 model: profile.model.clone(),
-                api_key_status: CredentialStatus::Missing,
+                api_key_status: credential_status(snapshots, CredentialKey::AiApiKey(profile.id.clone())),
                 headers: profile
                     .headers
                     .iter()
                     .map(|header| AiHeaderView {
                         id: header.id.clone(),
                         name: header.name.clone(),
-                        value_status: CredentialStatus::Missing,
+                        value_status: credential_status(snapshots, CredentialKey::AiHeaderValue { profile_id: profile.id.clone(), header_id: header.id.clone() }),
                     })
                     .collect(),
             })
@@ -367,7 +387,7 @@ fn view_from(record: &SettingsRecord, snapshots: &HashMap<TranslationProviderId,
         translation_providers: record.translation_providers.iter().map(|provider| TranslationProviderView {
             provider_id: provider.provider_id,
             endpoint: provider.endpoint.clone(), app_id: provider.app_id.clone(), project_id: provider.project_id.clone(), region: provider.region.clone(),
-            credential_status: match snapshots.get(&provider.provider_id) { Some(CredentialSnapshot::Available(Some(_))) => CredentialStatus::Configured, Some(CredentialSnapshot::Available(None)) | None => CredentialStatus::Missing, Some(CredentialSnapshot::Unavailable) => CredentialStatus::Unavailable },
+            credential_status: credential_status(snapshots, CredentialKey::Provider(provider.provider_id)),
         }).collect(),
     }
 }

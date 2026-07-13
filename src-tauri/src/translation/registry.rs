@@ -2,7 +2,7 @@ use super::provider::{
     BaiduTranslationProvider, GoogleTranslationProvider, LibreTranslateProvider,
     MicrosoftTranslationProvider, TranslationProvider, UnconfiguredTranslationProvider,
 };
-use crate::settings::{SettingsRecord, TranslationProviderId};
+use crate::settings::{credentials::CredentialKey, SettingsRecord, TranslationProviderId};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
@@ -54,19 +54,19 @@ pub struct TranslationRegistry {
 }
 
 impl TranslationRegistry {
-    pub fn production(settings: &SettingsRecord, credentials: &HashMap<TranslationProviderId, String>, client: reqwest::Client) -> Self {
+    pub fn production(settings: &SettingsRecord, credentials: &HashMap<CredentialKey, String>, client: reqwest::Client) -> Self {
         Self::production_with_coordinator(settings, credentials, client, TranslationCoordinator::default())
     }
 
     pub(crate) fn production_with_coordinator(
         settings: &SettingsRecord,
-        credentials: &HashMap<TranslationProviderId, String>,
+        credentials: &HashMap<CredentialKey, String>,
         client: reqwest::Client,
         coordinator: TranslationCoordinator,
     ) -> Self {
         let active_id = settings.active_translation_provider;
         let config = settings.translation_providers.iter().find(|item| item.provider_id == active_id);
-        let credential = credentials.get(&active_id).cloned();
+        let credential = credentials.get(&CredentialKey::Provider(active_id)).cloned();
         let active: Arc<dyn TranslationProvider> = match (active_id, config) {
             (TranslationProviderId::LibreTranslate, Some(config)) if config.endpoint.as_deref().is_some_and(|value| !value.trim().is_empty()) => Arc::new(
                 LibreTranslateProvider::new(client, config.endpoint.clone().unwrap(), credential),
@@ -85,7 +85,7 @@ impl TranslationRegistry {
         Self { active_id, active, coordinator }
     }
 
-    pub fn from_settings(settings: &SettingsRecord, credentials: HashMap<TranslationProviderId, String>, client: reqwest::Client) -> Self {
+    pub fn from_settings(settings: &SettingsRecord, credentials: HashMap<CredentialKey, String>, client: reqwest::Client) -> Self {
         Self::production(settings, &credentials, client)
     }
 

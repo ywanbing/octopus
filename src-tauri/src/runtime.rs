@@ -1,6 +1,6 @@
 use crate::network::{NetworkClients, NetworkError};
 use crate::providers::ProviderRegistry;
-use crate::settings::{MirrorSetting, SettingsRecord, TranslationProviderId};
+use crate::settings::{credentials::CredentialKey, MirrorSetting, SettingsRecord, TranslationProviderId};
 use crate::translation::{TranslationCoordinator, TranslationRegistry};
 use std::collections::HashMap;
 
@@ -14,10 +14,10 @@ pub struct RuntimeServices {
 }
 
 impl RuntimeServices {
-    pub fn build(settings: &SettingsRecord, credentials: HashMap<TranslationProviderId, String>) -> Result<Self, NetworkError> {
+    pub fn build(settings: &SettingsRecord, credentials: HashMap<CredentialKey, String>) -> Result<Self, NetworkError> {
         Self::build_with_coordinator(settings, credentials, TranslationCoordinator::default())
     }
-    pub(crate) fn build_with_coordinator(settings: &SettingsRecord, credentials: HashMap<TranslationProviderId, String>, coordinator: TranslationCoordinator) -> Result<Self, NetworkError> {
+    pub(crate) fn build_with_coordinator(settings: &SettingsRecord, credentials: HashMap<CredentialKey, String>, coordinator: TranslationCoordinator) -> Result<Self, NetworkError> {
         let network = NetworkClients::build(settings)?;
         let providers = ProviderRegistry::with_client(network.canonical.clone());
         let translations = TranslationRegistry::production_with_coordinator(settings, &credentials, network.canonical.clone(), coordinator);

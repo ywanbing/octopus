@@ -12,7 +12,7 @@ use db::repository::Repository;
 use providers::SourceKind;
 use runtime::RuntimeServices;
 use serde::Serialize;
-use settings::credentials::{CredentialStore, KeyringCredentialStore};
+use settings::credentials::{credential_keys, CredentialKey, CredentialStore, KeyringCredentialStore};
 use std::collections::HashMap;
 use std::sync::Arc;
 use sync::SystemClock;
@@ -109,9 +109,9 @@ pub fn run() {
                 let repo = db::init(&handle).await.expect("failed to initialize database");
                 let credential_store: Arc<dyn CredentialStore> = Arc::new(KeyringCredentialStore::new());
                 let settings = repo.get_settings().await.expect("failed to load settings");
-                let mut credentials = HashMap::new();
-                for provider in settings::TranslationProviderId::ALL {
-                    if let Ok(Some(value)) = credential_store.get(provider).await { credentials.insert(provider, value); }
+                let mut credentials: HashMap<CredentialKey, String> = HashMap::new();
+                for key in credential_keys(&settings) {
+                    if let Ok(Some(value)) = credential_store.get(&key).await { credentials.insert(key, value); }
                 }
                 let runtime = RuntimeServices::build(&settings, credentials).expect("failed to build runtime services");
                 app.manage(AppState { repo, runtime: Arc::new(RwLock::new(runtime)), credential_store, settings_save_lock: Arc::new(Mutex::new(())), clock: Arc::new(SystemClock) });

@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use httpmock::MockServer;
 use octopus_lib::db::repository::Repository;
 use octopus_lib::runtime::RuntimeServices;
-use octopus_lib::settings::credentials::{CredentialError, CredentialStore};
+use octopus_lib::settings::credentials::{CredentialError, CredentialKey, CredentialStore};
 use octopus_lib::settings::{
     save_mirror_settings, save_network_settings, save_translation_settings, CredentialStatus,
     MirrorSetting, MirrorSettingInput, SaveMirrorSettingsRequest, SaveNetworkSettingsRequest,
@@ -765,7 +765,7 @@ fn routing_snapshot(record: &SettingsRecord) -> RuntimeRouting {
 
 #[derive(Default)]
 struct MemoryCredentialStore {
-    values: Mutex<HashMap<TranslationProviderId, String>>,
+    values: Mutex<HashMap<CredentialKey, String>>,
     unavailable: AtomicBool,
     operation: AtomicUsize,
     fail_on: AtomicUsize,
@@ -782,11 +782,13 @@ impl MemoryCredentialStore {
     }
 
     fn seed(&self, provider: TranslationProviderId, value: &str) {
-        lock_unpoisoned(&self.values).insert(provider, value.into());
+        lock_unpoisoned(&self.values).insert(CredentialKey::Provider(provider), value.into());
     }
 
     fn value(&self, provider: TranslationProviderId) -> Option<String> {
-        lock_unpoisoned(&self.values).get(&provider).cloned()
+        lock_unpoisoned(&self.values)
+            .get(&CredentialKey::Provider(provider))
+            .cloned()
     }
 
     fn fail_on_operation(&self, operation: usize) {
@@ -834,29 +836,22 @@ impl MemoryCredentialStore {
 
 #[async_trait]
 impl CredentialStore for MemoryCredentialStore {
-    async fn get(
-        &self,
-        provider_id: TranslationProviderId,
-    ) -> Result<Option<String>, CredentialError> {
+    async fn get(&self, key: &CredentialKey) -> Result<Option<String>, CredentialError> {
         if self.unavailable.load(Ordering::SeqCst) {
             return Err(CredentialError::Unavailable);
         }
-        Ok(lock_unpoisoned(&self.values).get(&provider_id).cloned())
+        Ok(lock_unpoisoned(&self.values).get(key).cloned())
     }
 
-    async fn set(
-        &self,
-        provider_id: TranslationProviderId,
-        credential: &str,
-    ) -> Result<(), CredentialError> {
+    async fn set(&self, key: &CredentialKey, value: &str) -> Result<(), CredentialError> {
         self.before_change().await?;
-        lock_unpoisoned(&self.values).insert(provider_id, credential.into());
+        lock_unpoisoned(&self.values).insert(key.clone(), value.into());
         Ok(())
     }
 
-    async fn delete(&self, provider_id: TranslationProviderId) -> Result<(), CredentialError> {
+    async fn delete(&self, key: &CredentialKey) -> Result<(), CredentialError> {
         self.before_change().await?;
-        lock_unpoisoned(&self.values).remove(&provider_id);
+        lock_unpoisoned(&self.values).remove(key);
         Ok(())
     }
 }
