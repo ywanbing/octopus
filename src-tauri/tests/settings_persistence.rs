@@ -1323,6 +1323,178 @@ async fn unavailable_keyring_still_allows_each_noncredential_category_save() {
 }
 
 #[tokio::test]
+async fn unavailable_keyring_allows_a_brand_new_active_keyless_ai_profile() {
+    let server = MockServer::start_async().await;
+    let authorized_request = server
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/v1/chat/completions")
+                .header_exists("authorization");
+            then.status(500);
+        })
+        .await;
+    let keyless_request = server
+        .mock_async(|when, then| {
+            when.method(POST).path("/v1/chat/completions");
+            then.status(200).json_body(json!({
+                "choices": [{ "message": { "content": "keyless runtime" } }]
+            }));
+        })
+        .await;
+    let harness = Harness::with_store(MemoryCredentialStore::unavailable()).await;
+
+    let view = harness
+        .save_translation(SaveTranslationSettingsRequest {
+            translation_mode: TranslationMode::Ai,
+            active_ai_profile_id: Some(PROFILE_ONE_ID.into()),
+            ai_profiles: vec![AiProfileInput {
+                id: PROFILE_ONE_ID.into(),
+                name: "Local Keyless".into(),
+                base_url: format!("{}/v1", server.base_url()),
+                model: "local-model".into(),
+                api_key: None,
+                clear_api_key: false,
+                headers: Vec::new(),
+            }],
+            active_translation_provider: TranslationProviderId::LibreTranslate,
+            translation_providers: provider_inputs(),
+        })
+        .await
+        .expect("a new keyless AI profile must not require credential access");
+    let stored = harness.repo.get_settings().await.unwrap();
+    let canonical = harness.get_settings().await.unwrap();
+
+    assert_eq!(stored.translation_mode, TranslationMode::Ai);
+    assert_eq!(stored.active_ai_profile_id.as_deref(), Some(PROFILE_ONE_ID));
+    assert_eq!(stored.ai_profiles.len(), 1);
+    assert_eq!(stored.ai_profiles[0].name, "Local Keyless");
+    assert_eq!(stored.ai_profiles[0].model, "local-model");
+    assert!(stored.ai_profiles[0].headers.is_empty());
+    assert_eq!(view, canonical);
+    assert_eq!(view.translation_mode, TranslationMode::Ai);
+    assert_eq!(view.active_ai_profile_id.as_deref(), Some(PROFILE_ONE_ID));
+    assert_eq!(view.ai_profiles.len(), 1);
+    assert_eq!(view.ai_profiles[0].api_key_status, CredentialStatus::Unavailable);
+    assert!(view.ai_profiles[0].headers.is_empty());
+    assert_eq!(harness.runtime_snapshot().await.2, PROFILE_ONE_ID);
+
+    let provider = { harness.runtime.read().await.translation_registry().active_provider() };
+    let result = provider
+        .translate(TranslationRequest {
+            target_language: "zh-CN",
+            title: None,
+            body: "release notes",
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.translated_body, "keyless runtime");
+    authorized_request.assert_hits_async(0).await;
+    keyless_request.assert_hits_async(1).await;
+}
+
+#[tokio::test]
+async fn unavailable_keyring_rejects_rebuilding_an_existing_keyless_ai_profile() {
+    let harness = Harness::new().await;
+    harness
+        .save_translation(SaveTranslationSettingsRequest {
+            translation_mode: TranslationMode::Ai,
+            active_ai_profile_id: Some(PROFILE_ONE_ID.into()),
+            ai_profiles: vec![AiProfileInput {
+                id: PROFILE_ONE_ID.into(),
+                name: "Existing Keyless".into(),
+                base_url: "http://127.0.0.1:11434/v1".into(),
+                model: "local-model".into(),
+                api_key: None,
+                clear_api_key: false,
+                headers: Vec::new(),
+            }],
+            active_translation_provider: TranslationProviderId::LibreTranslate,
+            translation_providers: provider_inputs(),
+        })
+        .await
+        .unwrap();
+    let before = harness.repo.get_settings().await.unwrap();
+    let before_runtime = harness.runtime_snapshot().await;
+    harness.store.set_unavailable(true);
+
+    let error = harness
+        .save_network(SaveNetworkSettingsRequest {
+            proxy_url: Some("http://new-proxy.example:8080".into()),
+        })
+        .await
+        .expect_err("an existing profile may have an unreadable API key");
+
+    assert_eq!(error.code(), "credential_store_unavailable");
+    assert_record_matches(&harness.repo.get_settings().await.unwrap(), &before);
+    assert_eq!(harness.runtime_snapshot().await, before_runtime);
+}
+
+#[tokio::test]
+async fn unavailable_keyring_rejects_a_new_ai_credential_value_atomically() {
+    let harness = Harness::with_store(MemoryCredentialStore::unavailable()).await;
+    let before = harness.repo.get_settings().await.unwrap();
+    let before_runtime = harness.runtime_snapshot().await;
+
+    let error = harness
+        .save_translation(SaveTranslationSettingsRequest {
+            translation_mode: TranslationMode::Ai,
+            active_ai_profile_id: Some(PROFILE_ONE_ID.into()),
+            ai_profiles: vec![AiProfileInput {
+                id: PROFILE_ONE_ID.into(),
+                name: "New Credential".into(),
+                base_url: "http://127.0.0.1:11434/v1".into(),
+                model: "local-model".into(),
+                api_key: Some("new-secret".into()),
+                clear_api_key: false,
+                headers: Vec::new(),
+            }],
+            active_translation_provider: TranslationProviderId::LibreTranslate,
+            translation_providers: provider_inputs(),
+        })
+        .await
+        .expect_err("a new credential must not be accepted when it cannot be stored");
+
+    assert_eq!(error.code(), "credential_store_unavailable");
+    assert_record_matches(&harness.repo.get_settings().await.unwrap(), &before);
+    assert_eq!(harness.runtime_snapshot().await, before_runtime);
+}
+
+#[tokio::test]
+async fn new_ai_header_metadata_without_a_secret_is_rejected_before_persistence() {
+    let harness = Harness::with_store(MemoryCredentialStore::unavailable()).await;
+    let before = harness.repo.get_settings().await.unwrap();
+    let before_runtime = harness.runtime_snapshot().await;
+
+    let error = harness
+        .save_translation(SaveTranslationSettingsRequest {
+            translation_mode: TranslationMode::Ai,
+            active_ai_profile_id: Some(PROFILE_ONE_ID.into()),
+            ai_profiles: vec![AiProfileInput {
+                id: PROFILE_ONE_ID.into(),
+                name: "Missing Header Secret".into(),
+                base_url: "http://127.0.0.1:11434/v1".into(),
+                model: "local-model".into(),
+                api_key: None,
+                clear_api_key: false,
+                headers: vec![AiHeaderInput {
+                    id: HEADER_ONE_ID.into(),
+                    name: "X-Workspace".into(),
+                    value: None,
+                    clear_value: false,
+                }],
+            }],
+            active_translation_provider: TranslationProviderId::LibreTranslate,
+            translation_providers: provider_inputs(),
+        })
+        .await
+        .expect_err("persisted header metadata must retain a readable secret");
+
+    assert_eq!(error.code(), "invalid_settings");
+    assert_record_matches(&harness.repo.get_settings().await.unwrap(), &before);
+    assert_eq!(harness.runtime_snapshot().await, before_runtime);
+}
+
+#[tokio::test]
 async fn unavailable_keyring_rejects_translation_credential_changes_and_activation_atomically() {
     enum Attempt {
         Set,

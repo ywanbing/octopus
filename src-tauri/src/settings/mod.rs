@@ -369,19 +369,22 @@ async fn persist_settings_candidate<S: CredentialStore + ?Sized>(
             .as_deref()
             .and_then(|active_id| record.ai_profiles.iter().find(|profile| profile.id == active_id))
         {
-            let unavailable_active_credential = std::iter::once(CredentialKey::AiApiKey(
-                active_profile.id.clone(),
-            ))
-            .chain(active_profile.headers.iter().map(|header| {
-                CredentialKey::AiHeaderValue {
-                    profile_id: active_profile.id.clone(),
-                    header_id: header.id.clone(),
-                }
-            }))
-            .any(|key| {
-                matches!(snapshots.get(&key), Some(CredentialSnapshot::Unavailable))
-                    && !matches!(deltas.get(&key), Some(Some(_)))
-            });
+            let unavailable_active_credential = existing
+                .ai_profiles
+                .iter()
+                .any(|profile| profile.id == active_profile.id)
+                .then(|| CredentialKey::AiApiKey(active_profile.id.clone()))
+                .into_iter()
+                .chain(active_profile.headers.iter().map(|header| {
+                    CredentialKey::AiHeaderValue {
+                        profile_id: active_profile.id.clone(),
+                        header_id: header.id.clone(),
+                    }
+                }))
+                .any(|key| {
+                    matches!(snapshots.get(&key), Some(CredentialSnapshot::Unavailable))
+                        && !matches!(deltas.get(&key), Some(Some(_)))
+                });
             if unavailable_active_credential {
                 return Err(SettingsError::CredentialStoreUnavailable);
             }
