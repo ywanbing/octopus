@@ -1,9 +1,13 @@
 import type {
+  AiHeaderSettings,
+  AiProfileSettings,
   MirrorSettings,
   SaveMirrorSettingsRequest,
+  SaveAiProfileSettings,
   SaveNetworkSettingsRequest,
   SaveTranslationSettingsRequest,
   Settings,
+  TranslationMode,
   TranslationProviderId,
   TranslationProviderSettings,
 } from '../../models/settings';
@@ -14,13 +18,51 @@ export type ProviderDraft = TranslationProviderSettings & {
   credential: string;
   clearCredential: boolean;
 };
+export type AiHeaderDraft = AiHeaderSettings & {
+  value: string;
+  clearValue: boolean;
+};
+export type AiProfileDraft = Omit<AiProfileSettings, 'headers'> & {
+  apiKey: string;
+  clearApiKey: boolean;
+  headers: AiHeaderDraft[];
+};
+export type TranslationSettingsDraft = {
+  mode: TranslationMode;
+  activeAiProfileId: string | null;
+  aiProfiles: AiProfileDraft[];
+  activeProviderId: TranslationProviderId;
+  providers: ProviderDraft[];
+};
 export type MirrorDraft = MirrorSettings & { clientKey: string };
 export type SettingsDraft = {
   proxyUrl: string;
   mirrors: MirrorDraft[];
-  activeTranslationProvider: TranslationProviderId;
-  translationProviders: ProviderDraft[];
+  translation: TranslationSettingsDraft;
 };
+
+export function createAiProfileDraft(): AiProfileDraft {
+  return {
+    id: crypto.randomUUID(),
+    name: '',
+    baseUrl: '',
+    model: '',
+    apiKeyStatus: 'missing',
+    apiKey: '',
+    clearApiKey: false,
+    headers: [],
+  };
+}
+
+export function createAiHeaderDraft(): AiHeaderDraft {
+  return {
+    id: crypto.randomUUID(),
+    name: '',
+    valueStatus: 'missing',
+    value: '',
+    clearValue: false,
+  };
+}
 
 export function createSettingsDraft(settings: Settings): SettingsDraft {
   return {
@@ -29,12 +71,26 @@ export function createSettingsDraft(settings: Settings): SettingsDraft {
       ...mirror,
       clientKey: `saved:${mirror.id}`,
     })),
-    activeTranslationProvider: settings.activeTranslationProvider,
-    translationProviders: settings.translationProviders.map((provider) => ({
-      ...provider,
-      credential: '',
-      clearCredential: false,
-    })),
+    translation: {
+      mode: settings.translationMode,
+      activeAiProfileId: settings.activeAiProfileId,
+      aiProfiles: settings.aiProfiles.map((profile) => ({
+        ...profile,
+        apiKey: '',
+        clearApiKey: false,
+        headers: profile.headers.map((header) => ({
+          ...header,
+          value: '',
+          clearValue: false,
+        })),
+      })),
+      activeProviderId: settings.activeTranslationProvider,
+      providers: settings.translationProviders.map((provider) => ({
+        ...provider,
+        credential: '',
+        clearCredential: false,
+      })),
+    },
   };
 }
 
@@ -76,6 +132,43 @@ function providersEqual(current: ProviderDraft[], baseline: ProviderDraft[]): bo
   return true;
 }
 
+function headersEqual(current: AiHeaderDraft[], baseline: AiHeaderDraft[]): boolean {
+  if (current.length !== baseline.length) return false;
+
+  return current.every((header, index) => {
+    const baselineHeader = baseline[index];
+    return header.id === baselineHeader.id
+      && header.name === baselineHeader.name
+      && header.valueStatus === baselineHeader.valueStatus
+      && header.value === baselineHeader.value
+      && header.clearValue === baselineHeader.clearValue;
+  });
+}
+
+function profilesEqual(current: AiProfileDraft[], baseline: AiProfileDraft[]): boolean {
+  if (current.length !== baseline.length) return false;
+
+  return current.every((profile, index) => {
+    const baselineProfile = baseline[index];
+    return profile.id === baselineProfile.id
+      && profile.name === baselineProfile.name
+      && profile.baseUrl === baselineProfile.baseUrl
+      && profile.model === baselineProfile.model
+      && profile.apiKeyStatus === baselineProfile.apiKeyStatus
+      && profile.apiKey === baselineProfile.apiKey
+      && profile.clearApiKey === baselineProfile.clearApiKey
+      && headersEqual(profile.headers, baselineProfile.headers);
+  });
+}
+
+function translationEqual(current: TranslationSettingsDraft, baseline: TranslationSettingsDraft): boolean {
+  return current.mode === baseline.mode
+    && current.activeAiProfileId === baseline.activeAiProfileId
+    && profilesEqual(current.aiProfiles, baseline.aiProfiles)
+    && current.activeProviderId === baseline.activeProviderId
+    && providersEqual(current.providers, baseline.providers);
+}
+
 export function isCategoryDirty(
   category: SettingsCategory,
   current: SettingsDraft,
@@ -89,8 +182,7 @@ export function isCategoryDirty(
     case 'mirrors':
       return !mirrorsEqual(current.mirrors, baseline.mirrors);
     case 'translation':
-      return current.activeTranslationProvider !== baseline.activeTranslationProvider
-        || !providersEqual(current.translationProviders, baseline.translationProviders);
+      return !translationEqual(current.translation, baseline.translation);
   }
 }
 
@@ -107,11 +199,7 @@ export function resetCategoryDraft(
     case 'mirrors':
       return { ...current, mirrors: baseline.mirrors };
     case 'translation':
-      return {
-        ...current,
-        activeTranslationProvider: baseline.activeTranslationProvider,
-        translationProviders: baseline.translationProviders,
-      };
+      return { ...current, translation: baseline.translation };
   }
 }
 
@@ -134,18 +222,131 @@ export function buildMirrorRequest(draft: SettingsDraft): SaveMirrorSettingsRequ
   };
 }
 
+export function buildAiProfileRequest(profile: AiProfileDraft): SaveAiProfileSettings {
+  return {
+    id: profile.id,
+    name: profile.name.trim(),
+    baseUrl: profile.baseUrl.trim(),
+    model: profile.model.trim(),
+    apiKey: profile.clearApiKey ? null : trimmedOrNull(profile.apiKey),
+    clearApiKey: profile.clearApiKey,
+    headers: profile.headers.map((header) => ({
+      id: header.id,
+      name: header.name.trim(),
+      value: header.clearValue ? null : trimmedOrNull(header.value),
+      clearValue: header.clearValue,
+    })),
+  };
+}
+
 export function buildTranslationRequest(draft: SettingsDraft): SaveTranslationSettingsRequest {
   return {
-    activeTranslationProvider: draft.activeTranslationProvider,
-    translationProviders: draft.translationProviders.map((provider) => ({
+    translationMode: draft.translation.mode,
+    activeAiProfileId: draft.translation.activeAiProfileId,
+    aiProfiles: draft.translation.aiProfiles.map(buildAiProfileRequest),
+    activeTranslationProvider: draft.translation.activeProviderId,
+    translationProviders: draft.translation.providers.map((provider) => ({
       providerId: provider.providerId,
       endpoint: trimmedOrNull(provider.endpoint),
       appId: trimmedOrNull(provider.appId),
       projectId: trimmedOrNull(provider.projectId),
       region: trimmedOrNull(provider.region),
-      credential: trimmedOrNull(provider.credential),
+      credential: provider.clearCredential ? null : trimmedOrNull(provider.credential),
       clearCredential: provider.clearCredential,
     })),
+  };
+}
+
+function mergeProviderDraft(
+  current: ProviderDraft,
+  submitted: ProviderDraft,
+  canonical: ProviderDraft,
+): ProviderDraft {
+  return {
+    ...canonical,
+    endpoint: current.endpoint === submitted.endpoint ? canonical.endpoint : current.endpoint,
+    appId: current.appId === submitted.appId ? canonical.appId : current.appId,
+    projectId: current.projectId === submitted.projectId ? canonical.projectId : current.projectId,
+    region: current.region === submitted.region ? canonical.region : current.region,
+    credentialStatus: canonical.credentialStatus,
+    credential: current.credential === submitted.credential ? canonical.credential : current.credential,
+    clearCredential: current.clearCredential === submitted.clearCredential
+      ? canonical.clearCredential
+      : current.clearCredential,
+  };
+}
+
+function mergeAiHeaderDraft(
+  current: AiHeaderDraft,
+  submitted: AiHeaderDraft,
+  canonical: AiHeaderDraft,
+): AiHeaderDraft {
+  return {
+    ...canonical,
+    name: current.name === submitted.name ? canonical.name : current.name,
+    valueStatus: canonical.valueStatus,
+    value: current.value === submitted.value ? canonical.value : current.value,
+    clearValue: current.clearValue === submitted.clearValue ? canonical.clearValue : current.clearValue,
+  };
+}
+
+function mergeAiProfileDraft(
+  current: AiProfileDraft,
+  submitted: AiProfileDraft,
+  canonical: AiProfileDraft,
+): AiProfileDraft {
+  const headers = current.headers.map((currentHeader) => {
+    const submittedHeader = submitted.headers.find((header) => header.id === currentHeader.id);
+    const canonicalHeader = canonical.headers.find((header) => header.id === currentHeader.id);
+    return submittedHeader && canonicalHeader
+      ? mergeAiHeaderDraft(currentHeader, submittedHeader, canonicalHeader)
+      : currentHeader;
+  });
+  return {
+    ...canonical,
+    name: current.name === submitted.name ? canonical.name : current.name,
+    baseUrl: current.baseUrl === submitted.baseUrl ? canonical.baseUrl : current.baseUrl,
+    model: current.model === submitted.model ? canonical.model : current.model,
+    apiKeyStatus: canonical.apiKeyStatus,
+    apiKey: current.apiKey === submitted.apiKey ? canonical.apiKey : current.apiKey,
+    clearApiKey: current.clearApiKey === submitted.clearApiKey ? canonical.clearApiKey : current.clearApiKey,
+    headers,
+  };
+}
+
+function mergeTranslationDraft(
+  current: TranslationSettingsDraft,
+  submitted: TranslationSettingsDraft,
+  canonical: TranslationSettingsDraft,
+): TranslationSettingsDraft {
+  const aiProfiles = current.aiProfiles.map((currentProfile) => {
+    const submittedProfile = submitted.aiProfiles.find((profile) => profile.id === currentProfile.id);
+    const canonicalProfile = canonical.aiProfiles.find((profile) => profile.id === currentProfile.id);
+    return submittedProfile && canonicalProfile
+      ? mergeAiProfileDraft(currentProfile, submittedProfile, canonicalProfile)
+      : currentProfile;
+  });
+  const providers = current.providers.map((currentProvider) => {
+    const submittedProvider = submitted.providers.find(
+      (provider) => provider.providerId === currentProvider.providerId,
+    );
+    const canonicalProvider = canonical.providers.find(
+      (provider) => provider.providerId === currentProvider.providerId,
+    );
+    return submittedProvider && canonicalProvider
+      ? mergeProviderDraft(currentProvider, submittedProvider, canonicalProvider)
+      : currentProvider;
+  });
+  return {
+    mode: current.mode === submitted.mode ? canonical.mode : current.mode,
+    activeAiProfileId: current.activeAiProfileId === submitted.activeAiProfileId
+      ? canonical.activeAiProfileId
+      : current.activeAiProfileId,
+    aiProfiles,
+    activeProviderId: current.activeProviderId === submitted.activeProviderId
+      ? canonical.activeProviderId
+      : current.activeProviderId,
+    providers,
   };
 }
 
@@ -178,40 +379,9 @@ export function reconcileCategorySaveSuccess(
     });
     draft = { ...baseline, mirrors };
   } else if (category === 'translation') {
-    const translationProviders = currentDraft.translationProviders.map((currentProvider) => {
-      const submittedProvider = submittedDraft.translationProviders.find(
-        (provider) => provider.providerId === currentProvider.providerId,
-      );
-      const canonicalProvider = baseline.translationProviders.find(
-        (provider) => provider.providerId === currentProvider.providerId,
-      );
-      if (!submittedProvider || !canonicalProvider) return currentProvider;
-      const credentialWasSubmitted = Boolean(submittedProvider.credential.trim()) || submittedProvider.clearCredential;
-      const credentialIntentChanged = currentProvider.credential !== submittedProvider.credential
-        || currentProvider.clearCredential !== submittedProvider.clearCredential;
-      return {
-        ...canonicalProvider,
-        endpoint: currentProvider.endpoint === submittedProvider.endpoint ? canonicalProvider.endpoint : currentProvider.endpoint,
-        appId: currentProvider.appId === submittedProvider.appId ? canonicalProvider.appId : currentProvider.appId,
-        projectId: currentProvider.projectId === submittedProvider.projectId ? canonicalProvider.projectId : currentProvider.projectId,
-        region: currentProvider.region === submittedProvider.region ? canonicalProvider.region : currentProvider.region,
-        credentialStatus: credentialIntentChanged
-          ? currentProvider.credentialStatus
-          : credentialWasSubmitted ? canonicalProvider.credentialStatus : currentProvider.credentialStatus,
-        credential: currentProvider.credential === submittedProvider.credential
-          ? canonicalProvider.credential
-          : currentProvider.credential,
-        clearCredential: currentProvider.clearCredential === submittedProvider.clearCredential
-          ? canonicalProvider.clearCredential
-          : currentProvider.clearCredential,
-      };
-    });
     draft = {
       ...baseline,
-      activeTranslationProvider: currentDraft.activeTranslationProvider === submittedDraft.activeTranslationProvider
-        ? baseline.activeTranslationProvider
-        : currentDraft.activeTranslationProvider,
-      translationProviders,
+      translation: mergeTranslationDraft(currentDraft.translation, submittedDraft.translation, baseline.translation),
     };
   }
 

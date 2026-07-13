@@ -1,11 +1,14 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { GroupView, ProjectView, ReleaseView, SourceKind } from '../models/release';
 import type {
+  AiTranslationTestResult,
   SaveMirrorSettingsRequest,
   SaveNetworkSettingsRequest,
   SaveTranslationSettingsRequest,
   Settings,
+  TestAiTranslationRequest,
 } from '../models/settings';
+import { buildAiProfileRequest, type SettingsDraft } from '../features/settings/settingsDraft';
 
 export function listGroups(): Promise<GroupView[]> { return invoke('list_groups'); }
 export function createGroup(name: string): Promise<GroupView> { return invoke('create_group', { name }); }
@@ -21,3 +24,11 @@ export function getSettings(): Promise<Settings> { return invoke('get_settings')
 export function saveNetworkSettings(request: SaveNetworkSettingsRequest): Promise<Settings> { return invoke('save_network_settings', { request }); }
 export function saveMirrorSettings(request: SaveMirrorSettingsRequest): Promise<Settings> { return invoke('save_mirror_settings', { request }); }
 export function saveTranslationSettings(request: SaveTranslationSettingsRequest): Promise<Settings> { return invoke('save_translation_settings', { request }); }
+export function testAiTranslation(request: TestAiTranslationRequest): Promise<AiTranslationTestResult> {
+  return invoke('test_ai_translation', { request });
+}
+export function buildAiTestRequest(draft: SettingsDraft, profileId: string): TestAiTranslationRequest {
+  const profile = draft.translation.aiProfiles.find((item) => item.id === profileId);
+  if (!profile) throw new Error(`Unknown AI translation profile: ${profileId}`);
+  return { profile: buildAiProfileRequest(profile) };
+}

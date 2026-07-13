@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  buildAiTestRequest,
   saveMirrorSettings,
   saveNetworkSettings,
   saveTranslationSettings,
+  testAiTranslation,
 } from './commands';
 import type {
   SaveMirrorSettingsRequest,
@@ -19,6 +21,9 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: invokeMock,
 }));
 
+const AI_PROFILE_ID = '00000000-0000-4000-8000-000000000101';
+const AI_HEADER_ID = '00000000-0000-4000-8000-000000000201';
+
 
 const savedSettings: Settings = {
   proxyUrl: 'http://proxy.example:8080',
@@ -31,6 +36,9 @@ const savedSettings: Settings = {
       sortOrder: 0,
     },
   ],
+  translationMode: 'provider',
+  activeAiProfileId: null,
+  aiProfiles: [],
   activeTranslationProvider: 'microsoft',
   translationProviders: [
     {
@@ -85,6 +93,9 @@ describe('settings category commands', () => {
 
   it('saves translation settings through the translation command and returns canonical settings', async () => {
     const request: SaveTranslationSettingsRequest = {
+      translationMode: 'provider',
+      activeAiProfileId: null,
+      aiProfiles: [],
       activeTranslationProvider: 'microsoft',
       translationProviders: [
         {
@@ -103,5 +114,121 @@ describe('settings category commands', () => {
     expect(result).toEqual(savedSettings);
     expect(invokeMock).toHaveBeenCalledOnce();
     expect(invokeMock).toHaveBeenCalledWith('save_translation_settings', { request });
+  });
+
+  it('tests an unsaved AI translation profile through the dedicated command', async () => {
+    const profile = {
+      id: AI_PROFILE_ID,
+      name: 'DeepSeek',
+      baseUrl: 'https://api.deepseek.example/v1',
+      model: 'deepseek-chat',
+      apiKey: 'draft-secret',
+      clearApiKey: false,
+      headers: [{
+        id: AI_HEADER_ID,
+        name: 'X-Workspace',
+        value: 'draft-header',
+        clearValue: false,
+      }],
+    };
+
+    await testAiTranslation({ profile });
+
+    expect(invokeMock).toHaveBeenCalledWith('test_ai_translation', { request: { profile } });
+  });
+
+  it('builds an AI test request from the requested unsaved profile', () => {
+    const draft = {
+      proxyUrl: '',
+      mirrors: [],
+      translation: {
+        mode: 'ai' as const,
+        activeAiProfileId: AI_PROFILE_ID,
+        aiProfiles: [{
+          id: AI_PROFILE_ID,
+          name: '  DeepSeek  ',
+          baseUrl: '  https://api.deepseek.example/v1/  ',
+          model: '  deepseek-chat  ',
+          apiKeyStatus: 'configured' as const,
+          apiKey: '  replacement  ',
+          clearApiKey: false,
+          headers: [{
+            id: AI_HEADER_ID,
+            name: '  X-Workspace  ',
+            valueStatus: 'configured' as const,
+            value: '  draft-header  ',
+            clearValue: false,
+          }],
+        }],
+        activeProviderId: 'libretranslate' as const,
+        providers: [],
+      },
+    };
+
+    expect(buildAiTestRequest(draft, AI_PROFILE_ID)).toEqual({
+      profile: {
+        id: AI_PROFILE_ID,
+        name: 'DeepSeek',
+        baseUrl: 'https://api.deepseek.example/v1/',
+        model: 'deepseek-chat',
+        apiKey: 'replacement',
+        clearApiKey: false,
+        headers: [{
+          id: AI_HEADER_ID,
+          name: 'X-Workspace',
+          value: 'draft-header',
+          clearValue: false,
+        }],
+      },
+    });
+    expect(() => buildAiTestRequest(draft, 'missing-profile')).toThrow(
+      'Unknown AI translation profile: missing-profile',
+    );
+  });
+
+  it('gives clear intent precedence over conflicting AI secrets in test requests', () => {
+    const draft = {
+      proxyUrl: '',
+      mirrors: [],
+      translation: {
+        mode: 'ai' as const,
+        activeAiProfileId: AI_PROFILE_ID,
+        aiProfiles: [{
+          id: AI_PROFILE_ID,
+          name: 'DeepSeek',
+          baseUrl: 'https://api.deepseek.example/v1',
+          model: 'deepseek-chat',
+          apiKeyStatus: 'configured' as const,
+          apiKey: 'replacement-api-key',
+          clearApiKey: true,
+          headers: [{
+            id: AI_HEADER_ID,
+            name: 'X-Workspace',
+            valueStatus: 'configured' as const,
+            value: 'replacement-header',
+            clearValue: true,
+          }],
+        }],
+        activeProviderId: 'baidu' as const,
+        providers: [{
+          providerId: 'baidu' as const,
+          endpoint: null,
+          appId: 'app-id',
+          projectId: null,
+          region: null,
+          credentialStatus: 'configured' as const,
+          credential: 'replacement-provider-secret',
+          clearCredential: true,
+        }],
+      },
+    };
+
+    expect(buildAiTestRequest(draft, AI_PROFILE_ID)).toMatchObject({
+      profile: {
+        apiKey: null,
+        clearApiKey: true,
+        headers: [{ value: null, clearValue: true }],
+      },
+    });
   });
 });

@@ -1,4 +1,5 @@
 export type TranslationProviderId = 'libretranslate' | 'baidu' | 'google' | 'microsoft';
+export type TranslationMode = 'provider' | 'ai';
 
 export type CredentialStatus = 'missing' | 'configured' | 'unavailable';
 
@@ -19,9 +20,27 @@ export type TranslationProviderSettings = {
   credentialStatus: CredentialStatus;
 };
 
+export type AiHeaderSettings = {
+  id: string;
+  name: string;
+  valueStatus: CredentialStatus;
+};
+
+export type AiProfileSettings = {
+  id: string;
+  name: string;
+  baseUrl: string;
+  model: string;
+  apiKeyStatus: CredentialStatus;
+  headers: AiHeaderSettings[];
+};
+
 export type Settings = {
   proxyUrl: string | null;
   mirrors: MirrorSettings[];
+  translationMode: TranslationMode;
+  activeAiProfileId: string | null;
+  aiProfiles: AiProfileSettings[];
   activeTranslationProvider: TranslationProviderId;
   translationProviders: TranslationProviderSettings[];
 };
@@ -43,10 +62,33 @@ export type SaveTranslationProviderSettings = {
   clearCredential: boolean;
 };
 
+export type SaveAiHeaderSettings = {
+  id: string;
+  name: string;
+  value: string | null;
+  clearValue: boolean;
+};
+
+export type SaveAiProfileSettings = {
+  id: string;
+  name: string;
+  baseUrl: string;
+  model: string;
+  apiKey: string | null;
+  clearApiKey: boolean;
+  headers: SaveAiHeaderSettings[];
+};
+
 export type SaveNetworkSettingsRequest = { proxyUrl: string | null };
 export type SaveMirrorSettingsRequest = { mirrors: SaveMirrorSettings[] };
 export type SaveTranslationSettingsRequest = {
+  translationMode: TranslationMode;
+  activeAiProfileId: string | null;
+  aiProfiles: SaveAiProfileSettings[];
   activeTranslationProvider: TranslationProviderId;
   translationProviders: SaveTranslationProviderSettings[];
 };
+
+export type TestAiTranslationRequest = { profile: SaveAiProfileSettings };
+export type AiTranslationTestResult = { latencyMs: number };
 
