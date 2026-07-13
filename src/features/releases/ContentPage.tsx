@@ -11,6 +11,7 @@ type Props = {
   project: ProjectView | null;
   releases: ReleaseView[];
   selectedReleaseId: string | null;
+  syncing: boolean;
   onSelectRelease(release: ReleaseView): void;
   onRetry(): void;
 };
@@ -23,7 +24,7 @@ function releaseFingerprint(release: ReleaseView | null): string {
     : '';
 }
 
-export function ContentPage({ project, releases, selectedReleaseId, onSelectRelease, onRetry }: Props) {
+export function ContentPage({ project, releases, selectedReleaseId, syncing, onSelectRelease, onRetry }: Props) {
   const { t, formatDate, formatDateTime, formatNumber } = useI18n();
   const [messageApi, messageContextHolder] = message.useMessage();
   const selectedRelease = releases.find((release) => release.id === selectedReleaseId) ?? null;
@@ -91,7 +92,10 @@ export function ContentPage({ project, releases, selectedReleaseId, onSelectRele
         <span aria-hidden="true"> · </span>
         <span>{t.lastSynced(project.lastSuccessAt ? formatDateTime(project.lastSuccessAt) : t.neverSynced)}</span>
       </span>
-      <button type="button" onClick={onRetry}>{t.syncNow}</button>
+      <button type="button" disabled={syncing} onClick={onRetry}>
+        {syncing ? t.syncStatus.syncing : t.syncNow}
+      </button>
+
     </header>
 
     {project.syncStatus === 'failed' ? <div className="project-sync-error" role="alert">

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { I18nProvider } from '../i18n/I18nProvider';
 import * as commands from '../lib/commands';
-import type { GroupView } from '../models/release';
+import type { GroupView, ProjectView } from '../models/release';
 import { App } from './App';
 
 
@@ -210,6 +210,48 @@ describe('reading-first workbench redesign', () => {
 
     expect(screen.getByText('已同步', { selector: '.project-toolbar__status' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '立即同步' })).toBeInTheDocument();
+  });
+  it('disables and relabels manual sync until the request settles', async () => {
+    const syncRequest = (Promise as PromiseWithResolversConstructor).withResolvers<ProjectView>();
+    const syncProject = vi.spyOn(commands, 'syncProject').mockReturnValueOnce(syncRequest.promise);
+    renderApp();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: '立即同步' }));
+
+    const syncingButton = await screen.findByRole('button', { name: '同步中' });
+    expect(syncingButton).toBeDisabled();
+    expect(syncProject).toHaveBeenCalledTimes(1);
+    expect(syncProject).toHaveBeenCalledWith('github');
+    await user.click(syncingButton);
+    expect(syncProject).toHaveBeenCalledTimes(1);
+
+    syncRequest.resolve({
+      id: 'github',
+      groupId: 'desktop',
+      source: 'github',
+      owner: 'cli',
+      repo: 'cli',
+      displayName: 'cli/cli',
+      repoUrl: 'https://github.com/cli/cli',
+      syncStatus: 'ready',
+      syncMessage: null,
+      lastSuccessAt: '2026-06-30T08:15:00Z',
+      latestReleaseId: 'gh-rel',
+    });
+    await waitFor(() => expect(screen.getByRole('button', { name: '立即同步' })).toBeEnabled());
+  });
+
+  it('restores manual sync after the request fails', async () => {
+    const syncRequest = (Promise as PromiseWithResolversConstructor).withResolvers<ProjectView>();
+    vi.spyOn(commands, 'syncProject').mockReturnValueOnce(syncRequest.promise);
+    renderApp();
+
+    await userEvent.click(await screen.findByRole('button', { name: '立即同步' }));
+    expect(await screen.findByRole('button', { name: '同步中' })).toBeDisabled();
+
+    syncRequest.reject(new Error('sync failed'));
+    await waitFor(() => expect(screen.getByRole('button', { name: '立即同步' })).toBeEnabled());
   });
   it('keeps populated project navigation discoverable when release loading fails', async () => {
     vi.spyOn(commands, 'listReleases').mockRejectedValueOnce(new Error('release load failed'));

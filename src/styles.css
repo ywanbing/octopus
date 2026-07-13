@@ -532,12 +532,17 @@ select:focus-visible,
   outline-color: var(--surface-raised);
 }
 
-.project-toolbar > button:hover {
+.project-toolbar > button:hover:not(:disabled) {
   background: var(--accent-hover);
 }
 
-.project-toolbar > button:active {
+.project-toolbar > button:active:not(:disabled) {
   background: var(--accent-active);
+}
+
+.project-toolbar > button:disabled {
+  cursor: wait;
+  opacity: 0.55;
 }
 
 .project-sync-error {

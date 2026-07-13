@@ -54,13 +54,23 @@ function AppShell() {
   const createGroupMutation = useMutation({ mutationFn: (name: string) => commands.createGroup(name.trim()), onSuccess: async () => { await qc.invalidateQueries({ queryKey: ['groups'] }); } });
   const addMutation = useMutation({ mutationFn: async (input: { groupId: string; source: SourceKind; owner: string; repo: string }) => { const project = await commands.addProject(input.groupId, input.source, input.owner, input.repo); await commands.syncProject(project.id); return project; }, onSuccess: async (project) => { await qc.invalidateQueries({ queryKey: ['groups'] }); ui.setProject(project.id); } });
   const syncMutation = useMutation({ mutationFn: (projectId: string) => commands.syncProject(projectId), onSuccess: async () => { await qc.invalidateQueries({ queryKey: ['groups'] }); await qc.invalidateQueries({ queryKey: ['releases', selectedProject?.id] }); } });
+  const selectedProjectIsSyncing = syncMutation.isPending
+    && syncMutation.variables === selectedProject?.id;
 
   const content = groupsQuery.isLoading ? <section className="content-page content-page--empty" data-testid="content-page"><Spin><div className="loading-panel">{t.loadingProjects}</div></Spin></section>
     : groupsQuery.isError ? <section className="content-page content-page--empty" data-testid="content-page"><Alert type="error" showIcon message={t.projectLoadFailed} description={t.projectLoadFailedDescription} action={<Button autoInsertSpace={false} onClick={() => groupsQuery.refetch()}>{t.retry}</Button>} /></section>
       : ensureDefaultGroupMutation.isError ? <section className="content-page content-page--empty" data-testid="content-page"><Alert type="error" showIcon message={t.defaultGroupCreateFailed} description={t.defaultGroupCreateFailedDescription} action={<Button autoInsertSpace={false} onClick={() => ensureDefaultGroupMutation.mutate()}>{t.retry}</Button>} /></section>
         : selectedProject && releasesQuery.isPending ? <section className="content-page content-page--empty" data-testid="content-page"><Spin><div className="loading-panel">{t.loadingReleases}</div></Spin></section>
           : selectedProject && releasesQuery.isError ? <section className="content-page content-page--empty" data-testid="content-page"><Alert type="error" showIcon message={t.releasesLoadFailed} description={t.releasesLoadFailedDescription} action={<Button autoInsertSpace={false} onClick={() => releasesQuery.refetch()}>{t.retry}</Button>} /></section>
-            : <ContentPage project={selectedProject} releases={releases} selectedReleaseId={selectedRelease?.id ?? null} onSelectRelease={(release: ReleaseView) => ui.setRelease(release.id)} onRetry={() => selectedProject && syncMutation.mutate(selectedProject.id)} />;
+            : <ContentPage
+                project={selectedProject}
+                releases={releases}
+                selectedReleaseId={selectedRelease?.id ?? null}
+                syncing={selectedProjectIsSyncing}
+                onSelectRelease={(release: ReleaseView) => ui.setRelease(release.id)}
+                onRetry={() => selectedProject && syncMutation.mutate(selectedProject.id)}
+              />;
+
 
   return <div className="app-shell" onContextMenu={(event) => event.preventDefault()}>
     <AppNavigation currentView={currentView} onChange={setCurrentView} />

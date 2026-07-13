@@ -114,6 +114,8 @@ function renderContentPage(overrides: Partial<ContentPageProps> = {}) {
     project,
     releases,
     selectedReleaseId: releases[0].id,
+    syncing: false,
+
     onSelectRelease: vi.fn(),
     onRetry: vi.fn(),
     ...overrides,
