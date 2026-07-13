@@ -1,5 +1,9 @@
 use octopus_lib::db::repository::Repository;
 use octopus_lib::providers::{CanonicalAsset, CanonicalRelease, SourceKind};
+use sha2::{Digest, Sha384};
+use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{Connection, Executor, SqliteConnection};
+use std::path::Path;
 
 async fn repo() -> Repository {
     Repository::new_in_memory().await.unwrap()
@@ -9,7 +13,14 @@ async fn repo() -> Repository {
 async fn migrations_create_all_tables_and_default_group() {
     let repo = repo().await;
     let tables = repo.table_names().await.unwrap();
-    for table in ["groups", "projects", "releases", "release_assets", "translations", "sync_state"] {
+    for table in [
+        "groups",
+        "projects",
+        "releases",
+        "release_assets",
+        "translations",
+        "sync_state",
+    ] {
         assert!(tables.contains(&table.to_string()), "missing {table}");
     }
     let groups = repo.list_groups().await.unwrap();
@@ -23,24 +34,99 @@ async fn file_database_path_is_created_when_missing() {
 
     let repo = Repository::new_file(&path).await.unwrap();
 
-
     assert!(path.exists());
     assert_eq!(repo.list_groups().await.unwrap()[0].name, "默认");
+}
+
+async fn seed_first_migration(path: &Path, migration: &str) {
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true);
+    let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+    connection.execute(migration).await.unwrap();
+    connection
+        .execute(
+            "CREATE TABLE _sqlx_migrations (
+                version BIGINT PRIMARY KEY,
+                description TEXT NOT NULL,
+                installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                success BOOLEAN NOT NULL,
+                checksum BLOB NOT NULL,
+                execution_time BIGINT NOT NULL
+            )",
+        )
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO _sqlx_migrations(version, description, success, checksum, execution_time)
+         VALUES(1, 'init', TRUE, ?, 0)",
+    )
+    .bind(Sha384::digest(migration.as_bytes()).to_vec())
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    connection.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn opens_database_created_from_crlf_first_migration() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("octopus.sqlite");
+    let migration = include_str!("../migrations/0001_init.sql")
+        .replace("\r\n", "\n")
+        .replace('\n', "\r\n");
+    seed_first_migration(&path, &migration).await;
+
+    let repo = Repository::new_file(&path).await.unwrap();
+
+    assert!(repo
+        .table_names()
+        .await
+        .unwrap()
+        .contains(&"app_settings".to_owned()));
+}
+
+#[tokio::test]
+async fn rejects_first_migration_with_non_line_ending_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("octopus.sqlite");
+    let migration = format!(
+        "{}\nCREATE TABLE unexpected_schema_change (id INTEGER);\n",
+        include_str!("../migrations/0001_init.sql").replace("\r\n", "\n")
+    );
+    seed_first_migration(&path, &migration).await;
+
+    assert!(Repository::new_file(&path).await.is_err());
 }
 
 #[tokio::test]
 async fn release_upsert_is_idempotent_per_project_and_tag() {
     let repo = repo().await;
     let group = repo.ensure_default_group().await.unwrap();
-    let github = repo.add_or_move_project(&group.id, SourceKind::Github, "octocat", "octopus").await.unwrap();
-    let gitee = repo.add_or_move_project(&group.id, SourceKind::Gitee, "octocat", "octopus").await.unwrap();
+    let github = repo
+        .add_or_move_project(&group.id, SourceKind::Github, "octocat", "octopus")
+        .await
+        .unwrap();
+    let gitee = repo
+        .add_or_move_project(&group.id, SourceKind::Gitee, "octocat", "octopus")
+        .await
+        .unwrap();
     let release = sample_release(SourceKind::Github, "v1.0.0");
 
-    repo.upsert_release_with_assets(&github.id, &release).await.unwrap();
-    repo.upsert_release_with_assets(&github.id, &release).await.unwrap();
-    repo.upsert_release_with_assets(&gitee.id, &sample_release(SourceKind::Gitee, "v1.0.0")).await.unwrap();
+    repo.upsert_release_with_assets(&github.id, &release)
+        .await
+        .unwrap();
+    repo.upsert_release_with_assets(&github.id, &release)
+        .await
+        .unwrap();
+    repo.upsert_release_with_assets(&gitee.id, &sample_release(SourceKind::Gitee, "v1.0.0"))
+        .await
+        .unwrap();
 
-    assert_eq!(repo.count_releases_for_project(&github.id).await.unwrap(), 1);
+    assert_eq!(
+        repo.count_releases_for_project(&github.id).await.unwrap(),
+        1
+    );
     assert_eq!(repo.count_assets_for_project(&github.id).await.unwrap(), 1);
     assert_eq!(repo.count_releases_for_project(&gitee.id).await.unwrap(), 1);
 }
@@ -49,7 +135,10 @@ async fn release_upsert_is_idempotent_per_project_and_tag() {
 async fn lists_releases_by_published_at_desc_and_preserves_original_body() {
     let repo = repo().await;
     let group = repo.ensure_default_group().await.unwrap();
-    let project = repo.add_or_move_project(&group.id, SourceKind::Github, "cli", "cli").await.unwrap();
+    let project = repo
+        .add_or_move_project(&group.id, SourceKind::Github, "cli", "cli")
+        .await
+        .unwrap();
     let mut older = sample_release(SourceKind::Github, "v1.0.0");
     older.published_at = Some("2026-01-01T00:00:00Z".into());
     older.original_body = "older body".into();
@@ -57,8 +146,12 @@ async fn lists_releases_by_published_at_desc_and_preserves_original_body() {
     newer.published_at = Some("2026-02-01T00:00:00Z".into());
     newer.original_body = "newer body".into();
 
-    repo.upsert_release_with_assets(&project.id, &older).await.unwrap();
-    repo.upsert_release_with_assets(&project.id, &newer).await.unwrap();
+    repo.upsert_release_with_assets(&project.id, &older)
+        .await
+        .unwrap();
+    repo.upsert_release_with_assets(&project.id, &newer)
+        .await
+        .unwrap();
 
     let releases = repo.list_releases(&project.id).await.unwrap();
     assert_eq!(releases[0].tag_name, "v2.0.0");
@@ -66,7 +159,6 @@ async fn lists_releases_by_published_at_desc_and_preserves_original_body() {
     assert_eq!(releases[0].original_body, "newer body");
     assert_eq!(releases[0].translation.status, "blocked");
 }
-
 
 #[tokio::test]
 async fn retains_only_the_50_most_recent_releases_per_project() {
@@ -95,16 +187,23 @@ async fn retains_only_the_50_most_recent_releases_per_project() {
         }
     }
 
-    repo
-        .upsert_release_with_assets(
-            &project_b.id,
-            &sample_release(SourceKind::Github, "independent"),
-        )
-        .await
-        .unwrap();
+    repo.upsert_release_with_assets(
+        &project_b.id,
+        &sample_release(SourceKind::Github, "independent"),
+    )
+    .await
+    .unwrap();
 
-    assert_eq!(repo.count_releases_for_project(&project_a.id).await.unwrap(), 50);
-    assert_eq!(repo.count_assets_for_project(&project_a.id).await.unwrap(), 50);
+    assert_eq!(
+        repo.count_releases_for_project(&project_a.id)
+            .await
+            .unwrap(),
+        50
+    );
+    assert_eq!(
+        repo.count_assets_for_project(&project_a.id).await.unwrap(),
+        50
+    );
 
     let releases = repo.list_releases(&project_a.id).await.unwrap();
     assert_eq!(releases.len(), 50);
@@ -113,9 +212,17 @@ async fn retains_only_the_50_most_recent_releases_per_project() {
     assert!(releases.iter().all(|release| release.tag_name != "v00"));
     assert!(repo.get_release(&oldest_release_id.unwrap()).await.is_err());
 
-    assert_eq!(repo.count_releases_for_project(&project_b.id).await.unwrap(), 1);
     assert_eq!(
-        repo.project_view(&project_a.id).await.unwrap().latest_release_id,
+        repo.count_releases_for_project(&project_b.id)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        repo.project_view(&project_a.id)
+            .await
+            .unwrap()
+            .latest_release_id,
         Some(releases[0].id.clone()),
     );
 }
