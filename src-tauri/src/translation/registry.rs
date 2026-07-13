@@ -1,6 +1,6 @@
 use super::provider::{
     BaiduTranslationProvider, GoogleTranslationProvider, InvalidConfigurationTranslationProvider,
-    LibreTranslateProvider, MicrosoftTranslationProvider, OpenAiTranslationProvider,
+    LibreTranslateProvider, MicrosoftTranslationProvider, OpenAiTranslationProvider, TranslationError,
     TranslationProvider, UnconfiguredTranslationProvider,
 };
 use crate::settings::{
@@ -156,7 +156,7 @@ impl TranslationRegistry {
                             let headers = profile
                                 .headers
                                 .iter()
-                                .filter_map(|header| {
+                                .map(|header| {
                                     credentials
                                         .get(&CredentialKey::AiHeaderValue {
                                             profile_id: profile.id.clone(),
@@ -164,7 +164,12 @@ impl TranslationRegistry {
                                         })
                                         .map(|value| (header.name.clone(), value.clone()))
                                 })
-                                .collect();
+                                .collect::<Option<Vec<_>>>();
+                            let Some(headers) = headers else {
+                                return Arc::new(InvalidConfigurationTranslationProvider::new(
+                                    TranslationError::Unconfigured,
+                                )) as Arc<dyn TranslationProvider>;
+                            };
                             match OpenAiTranslationProvider::new(
                                 ai_client,
                                 profile.base_url.clone(),

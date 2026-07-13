@@ -76,6 +76,43 @@ async fn ai_mode_persists_the_active_profile_uuid_as_translation_provider_id() {
     assert_eq!(release.translation.translated_body.as_deref(), Some("AI translated release notes"));
     request.assert_hits_async(1).await;
 }
+
+#[tokio::test]
+async fn ai_mode_with_a_persisted_header_missing_its_credential_is_unconfigured() {
+    let server = MockServer::start_async().await;
+    let request = server.mock_async(|when, then| {
+        when.method(POST).path("/v1/chat/completions");
+        then.status(200).json_body(serde_json::json!({
+            "choices": [{ "message": { "content": "must not be returned" } }]
+        }));
+    }).await;
+    let profile_id = "ai-profile-with-missing-header-credential";
+    let mut settings = octopus_lib::settings::SettingsRecord::default();
+    settings.translation_mode = TranslationMode::Ai;
+    settings.active_ai_profile_id = Some(profile_id.into());
+    settings.ai_profiles = vec![AiProfileRecord {
+        id: profile_id.into(),
+        name: "Missing Header Credential".into(),
+        base_url: format!("{}/v1", server.base_url()),
+        model: "gpt-4.1-mini".into(),
+        headers: vec![AiHeaderRecord { id: "workspace".into(), name: "X-Workspace".into() }],
+    }];
+    let registry = TranslationRegistry::production(
+        &settings,
+        &HashMap::new(),
+        reqwest::Client::new(),
+        reqwest::Client::new(),
+    );
+
+    let error = registry.active_provider().translate(TranslationRequest {
+        target_language: "zh-CN",
+        title: None,
+        body: "body",
+    }).await.unwrap_err();
+
+    assert_eq!(error, TranslationError::Unconfigured);
+    request.assert_hits_async(0).await;
+}
 #[tokio::test]
 async fn ready_translation_cache_is_scoped_to_dynamic_ai_profile_uuid() {
     let first_server = MockServer::start_async().await;
