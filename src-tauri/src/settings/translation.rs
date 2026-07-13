@@ -65,6 +65,64 @@ pub struct AiProfileInput {
     pub headers: Vec<AiHeaderInput>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestAiTranslationRequest {
+    pub profile: AiProfileInput,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiTranslationTestResult {
+    pub latency_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum AiTranslationTestError {
+    #[error("AI translation authentication failed")]
+    Authentication,
+    #[error("AI translation endpoint was not found")]
+    NotFound,
+    #[error("AI translation request was rate limited")]
+    RateLimited,
+    #[error("AI translation request timed out")]
+    Timeout,
+    #[error("AI translation provider returned an invalid response")]
+    Provider,
+    #[error("AI translation request is invalid")]
+    InvalidRequest,
+}
+
+impl AiTranslationTestError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Authentication => "authentication",
+            Self::NotFound => "not_found",
+            Self::RateLimited => "rate_limited",
+            Self::Timeout => "timeout",
+            Self::Provider => "provider",
+            Self::InvalidRequest => "invalid_request",
+        }
+    }
+}
+
+impl From<crate::translation::provider::TranslationError> for AiTranslationTestError {
+    fn from(error: crate::translation::provider::TranslationError) -> Self {
+        use crate::translation::provider::TranslationError;
+
+        match error {
+            TranslationError::Authentication => Self::Authentication,
+            TranslationError::NotFound => Self::NotFound,
+            TranslationError::RateLimited { .. } => Self::RateLimited,
+            TranslationError::Timeout => Self::Timeout,
+            TranslationError::InvalidRequest => Self::InvalidRequest,
+            TranslationError::Unconfigured
+            | TranslationError::Transient
+            | TranslationError::Provider => Self::Provider,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiHeaderView {

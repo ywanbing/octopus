@@ -1,17 +1,20 @@
 use async_trait::async_trait;
-use httpmock::MockServer;
+use httpmock::{Method::POST, MockServer};
 use octopus_lib::db::repository::Repository;
 use octopus_lib::runtime::RuntimeServices;
 use octopus_lib::settings::credentials::{CredentialError, CredentialKey, CredentialStore};
 use octopus_lib::settings::{
-    get_settings, save_mirror_settings, save_network_settings, save_translation_settings, AiHeaderInput,
-    AiProfileInput, CredentialStatus, MirrorSetting, MirrorSettingInput,
-    SaveMirrorSettingsRequest, SaveNetworkSettingsRequest, SaveTranslationSettingsRequest,
-    SettingsError, SettingsRecord, SettingsView, TranslationMode, TranslationProviderId,
+    get_settings, save_mirror_settings, save_network_settings, save_translation_settings,
+    test_ai_translation, AiHeaderInput, AiProfileInput, AiTranslationTestError,
+    AiTranslationTestResult,
+    CredentialStatus, MirrorSetting, MirrorSettingInput, SaveMirrorSettingsRequest,
+    SaveNetworkSettingsRequest, SaveTranslationSettingsRequest, SettingsError, SettingsRecord,
+    SettingsView, TestAiTranslationRequest, TranslationMode, TranslationProviderId,
     TranslationProviderInput, TranslationProviderRecord,
 };
-use octopus_lib::translation::provider::TranslationRequest;
+use octopus_lib::translation::provider::{TranslationError, TranslationRequest};
 use sqlx::{Connection, Row, SqliteConnection};
+use serde_json::json;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -1195,6 +1198,468 @@ async fn unavailable_active_ai_credentials_reject_runtime_rebuild_and_preserve_l
     credentialed_request.assert_async().await;
 }
 
+#[tokio::test]
+async fn test_ai_translation_uses_unsaved_values_without_persisting() {
+    let server = MockServer::start_async().await;
+    let response = server
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/v1/chat/completions")
+                .header("authorization", "Bearer draft-secret")
+                .header("x-draft", "yes")
+                .json_body(json!({
+                    "model": "gpt-4.1-mini",
+                    "stream": false,
+                    "messages": [
+                        { "role": "system", "content": octopus_lib::translation::provider::OPENAI_TRANSLATION_SYSTEM_PROMPT },
+                        { "role": "user", "content": "Hello" }
+                    ]
+                }));
+            then.status(200).json_body(json!({
+                "choices": [{ "message": { "content": "你好" } }]
+            }));
+        })
+        .await;
+    let harness = Harness::new().await;
+    let before = harness.repo.get_settings().await.unwrap();
+    let before_runtime = harness.runtime_snapshot().await;
+    let before_credentials = harness.store.snapshot();
+
+    let result = test_ai_translation(
+        &harness.repo,
+        &harness.runtime,
+        &harness.store,
+        &harness.save_lock,
+        TestAiTranslationRequest {
+            profile: ai_profile_input(&format!("{}/v1", server.base_url())),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(result.latency_ms < 30_000);
+    assert_eq!(harness.repo.get_settings().await.unwrap(), before);
+    assert_eq!(harness.runtime_snapshot().await, before_runtime);
+    assert_eq!(harness.store.snapshot(), before_credentials);
+    assert_eq!(harness.store.operation_count(), 0);
+    response.assert_hits_async(1).await;
+}
+
+#[tokio::test]
+async fn test_ai_translation_reuses_saved_secrets_for_unchanged_draft_fields() {
+    let server = MockServer::start_async().await;
+    let response = server
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/v1/chat/completions")
+                .header("authorization", "Bearer saved-secret")
+                .header("x-saved", "saved-header");
+            then.status(200).json_body(json!({
+                "choices": [{ "message": { "content": "你好" } }]
+            }));
+        })
+        .await;
+    let harness = Harness::new().await;
+    let mut saved = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
+    saved.ai_profiles[0].base_url = format!("{}/v1", server.base_url());
+    saved.ai_profiles[0].api_key = Some("saved-secret".into());
+    saved.ai_profiles[0].headers[0].name = "X-Saved".into();
+    saved.ai_profiles[0].headers[0].value = Some("saved-header".into());
+    harness.save_translation(saved).await.unwrap();
+    harness.store.reset_operation_count();
+    let before = harness.repo.get_settings().await.unwrap();
+    let before_runtime = harness.runtime_snapshot().await;
+    let before_credentials = harness.store.snapshot();
+    let mut profile = ai_profile_input(&format!("{}/v1", server.base_url()));
+    profile.api_key = None;
+    profile.headers[0].name = "X-Saved".into();
+    profile.headers[0].value = None;
+
+    test_ai_translation(
+        &harness.repo,
+        &harness.runtime,
+        &harness.store,
+        &harness.save_lock,
+        TestAiTranslationRequest { profile },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(harness.repo.get_settings().await.unwrap(), before);
+    assert_eq!(harness.runtime_snapshot().await, before_runtime);
+    assert_eq!(harness.store.snapshot(), before_credentials);
+    assert_eq!(harness.store.operation_count(), 0);
+    response.assert_hits_async(1).await;
+}
+
+#[tokio::test]
+async fn test_ai_translation_waits_for_paused_credential_commit_and_uses_committed_secrets() {
+    let server = MockServer::start_async().await;
+    let committed = server
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/v1/chat/completions")
+                .header("authorization", "Bearer committed-api-key")
+                .header("x-workspace", "committed-header");
+            then.status(200).json_body(json!({
+                "choices": [{ "message": { "content": "你好" } }]
+            }));
+        })
+        .await;
+    let stale = server
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/v1/chat/completions")
+                .header("authorization", "Bearer ai-secret")
+                .header("x-workspace", "header-secret");
+            then.status(500);
+        })
+        .await;
+    let mixed_api_key = server
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/v1/chat/completions")
+                .header("authorization", "Bearer committed-api-key")
+                .header("x-workspace", "header-secret");
+            then.status(500);
+        })
+        .await;
+    let mixed_header = server
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/v1/chat/completions")
+                .header("authorization", "Bearer ai-secret")
+                .header("x-workspace", "committed-header");
+            then.status(500);
+        })
+        .await;
+    let harness = Harness::new().await;
+    harness
+        .save_translation(ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID))
+        .await
+        .unwrap();
+    let mut replacement = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
+    replacement.ai_profiles[0].api_key = Some("committed-api-key".into());
+    replacement.ai_profiles[0].headers[0].value = Some("committed-header".into());
+    let (mutation_paused, resume_mutation) = harness.store.pause_on_operation(2);
+    let save = {
+        let harness = harness.clone();
+        tokio::spawn(async move { harness.save_translation(replacement).await })
+    };
+    mutation_paused.await.unwrap();
+    let mut profile = ai_profile_input(&format!("{}/v1", server.base_url()));
+    profile.api_key = None;
+    profile.headers[0].name = "X-Workspace".into();
+    profile.headers[0].value = None;
+    let mut connection_test = {
+        let harness = harness.clone();
+        tokio::spawn(async move {
+            harness
+                .test_ai_translation(TestAiTranslationRequest { profile })
+                .await
+        })
+    };
+
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut connection_test)
+            .await
+            .is_err(),
+        "the connection test must wait while credential changes are uncommitted"
+    );
+    resume_mutation.send(()).unwrap();
+
+    save.await.unwrap().unwrap();
+    connection_test.await.unwrap().unwrap();
+    committed.assert_hits_async(1).await;
+    stale.assert_hits_async(0).await;
+    mixed_api_key.assert_hits_async(0).await;
+    mixed_header.assert_hits_async(0).await;
+}
+
+#[tokio::test]
+async fn test_ai_translation_waits_for_paused_credential_rollback_and_uses_restored_secrets() {
+    let server = MockServer::start_async().await;
+    let restored = server
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/v1/chat/completions")
+                .header("authorization", "Bearer ai-secret")
+                .header("x-workspace", "header-secret");
+            then.status(200).json_body(json!({
+                "choices": [{ "message": { "content": "你好" } }]
+            }));
+        })
+        .await;
+    let transient = server
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/v1/chat/completions")
+                .header("authorization", "Bearer transient-api-key")
+                .header("x-workspace", "transient-header");
+            then.status(500);
+        })
+        .await;
+    let mixed_api_key = server
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/v1/chat/completions")
+                .header("authorization", "Bearer transient-api-key")
+                .header("x-workspace", "header-secret");
+            then.status(500);
+        })
+        .await;
+    let mixed_header = server
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/v1/chat/completions")
+                .header("authorization", "Bearer ai-secret")
+                .header("x-workspace", "transient-header");
+            then.status(500);
+        })
+        .await;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("octopus.sqlite");
+    let repo = Repository::new_file(&path).await.unwrap();
+    let harness = Harness {
+        runtime: runtime(&repo).await,
+        repo,
+        store: Arc::new(MemoryCredentialStore::default()),
+        save_lock: Arc::new(AsyncMutex::new(())),
+    };
+    harness
+        .save_translation(ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID))
+        .await
+        .unwrap();
+    let mut connection = SqliteConnection::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER fail_connection_test_snapshot_save BEFORE UPDATE ON app_settings BEGIN SELECT RAISE(FAIL, 'injected connection test snapshot failure'); END",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    let mut replacement = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
+    replacement.ai_profiles[0].api_key = Some("transient-api-key".into());
+    replacement.ai_profiles[0].headers[0].value = Some("transient-header".into());
+    let (mutation_paused, resume_mutation) = harness.store.pause_on_operation(2);
+    let save = {
+        let harness = harness.clone();
+        tokio::spawn(async move { harness.save_translation(replacement).await })
+    };
+    mutation_paused.await.unwrap();
+    let mut profile = ai_profile_input(&format!("{}/v1", server.base_url()));
+    profile.api_key = None;
+    profile.headers[0].name = "X-Workspace".into();
+    profile.headers[0].value = None;
+    let mut connection_test = {
+        let harness = harness.clone();
+        tokio::spawn(async move {
+            harness
+                .test_ai_translation(TestAiTranslationRequest { profile })
+                .await
+        })
+    };
+
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut connection_test)
+            .await
+            .is_err(),
+        "the connection test must wait until failed-save compensation finishes"
+    );
+    resume_mutation.send(()).unwrap();
+
+    let error = save
+        .await
+        .unwrap()
+        .expect_err("the database trigger must reject the save");
+    assert_eq!(error.code(), "settings_save_failed");
+    connection_test.await.unwrap().unwrap();
+    restored.assert_hits_async(1).await;
+    transient.assert_hits_async(0).await;
+    mixed_api_key.assert_hits_async(0).await;
+    mixed_header.assert_hits_async(0).await;
+}
+
+#[tokio::test]
+async fn test_ai_translation_releases_settings_lock_before_slow_http_io() {
+    let server = MockServer::start_async().await;
+    let slow_response = server
+        .mock_async(|when, then| {
+            when.method(POST).path("/v1/chat/completions");
+            then.status(200)
+                .delay(Duration::from_secs(1))
+                .json_body(json!({
+                    "choices": [{ "message": { "content": "你好" } }]
+                }));
+        })
+        .await;
+    let harness = Harness::new().await;
+    let connection_test = {
+        let harness = harness.clone();
+        let request = TestAiTranslationRequest {
+            profile: ai_profile_input(&format!("{}/v1", server.base_url())),
+        };
+        tokio::spawn(async move { harness.test_ai_translation(request).await })
+    };
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if slow_response.hits_async().await == 1 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the connection test must reach the slow HTTP response");
+
+    let saved = tokio::time::timeout(
+        Duration::from_millis(250),
+        harness.save_network(SaveNetworkSettingsRequest {
+            proxy_url: Some("http://lock-released.example:8080".into()),
+        }),
+    )
+    .await
+    .expect("a slow connection test must not retain the settings lock")
+    .unwrap();
+
+    assert_eq!(saved.proxy_url.as_deref(), Some("http://lock-released.example:8080"));
+    connection_test.await.unwrap().unwrap();
+    slow_response.assert_hits_async(1).await;
+}
+
+#[tokio::test]
+async fn test_ai_translation_reports_request_latency() {
+    let server = MockServer::start_async().await;
+    server
+        .mock_async(|when, then| {
+            when.method(POST).path("/chat/completions");
+            then.status(200)
+                .delay(Duration::from_millis(50))
+                .json_body(json!({
+                    "choices": [{ "message": { "content": "你好" } }]
+                }));
+        })
+        .await;
+    let harness = Harness::new().await;
+
+    let result = test_ai_translation(
+        &harness.repo,
+        &harness.runtime,
+        &harness.store,
+        &harness.save_lock,
+        TestAiTranslationRequest {
+            profile: ai_profile_input(&server.base_url()),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(result.latency_ms >= 40, "reported {} ms", result.latency_ms);
+    assert!(result.latency_ms < 30_000);
+}
+
+#[tokio::test]
+async fn test_ai_translation_maps_provider_outcomes_to_stable_codes() {
+    for (status, expected, code) in [
+        (401, AiTranslationTestError::Authentication, "authentication"),
+        (404, AiTranslationTestError::NotFound, "not_found"),
+        (429, AiTranslationTestError::RateLimited, "rate_limited"),
+    ] {
+        let server = MockServer::start_async().await;
+        let response = server
+            .mock_async(|when, then| {
+                when.method(POST).path("/chat/completions");
+                then.status(status);
+            })
+            .await;
+        let harness = Harness::new().await;
+        let before = harness.repo.get_settings().await.unwrap();
+        let before_runtime = harness.runtime_snapshot().await;
+
+        let error = test_ai_translation(
+            &harness.repo,
+            &harness.runtime,
+            &harness.store,
+            &harness.save_lock,
+            TestAiTranslationRequest {
+                profile: ai_profile_input(&server.base_url()),
+            },
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(error, expected);
+        assert_eq!(error.code(), code);
+        assert_eq!(harness.repo.get_settings().await.unwrap(), before);
+        assert_eq!(harness.runtime_snapshot().await, before_runtime);
+        response.assert_hits_async(1).await;
+    }
+
+    let server = MockServer::start_async().await;
+    server
+        .mock_async(|when, then| {
+            when.method(POST).path("/chat/completions");
+            then.status(200).json_body(json!({ "choices": [] }));
+        })
+        .await;
+    let harness = Harness::new().await;
+    let provider_error = test_ai_translation(
+        &harness.repo,
+        &harness.runtime,
+        &harness.store,
+        &harness.save_lock,
+        TestAiTranslationRequest {
+            profile: ai_profile_input(&server.base_url()),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(provider_error, AiTranslationTestError::Provider);
+    assert_eq!(provider_error.code(), "provider");
+
+    let mut invalid_profile = ai_profile_input("not a URL");
+    invalid_profile.api_key = None;
+    let invalid_request = test_ai_translation(
+        &harness.repo,
+        &harness.runtime,
+        &harness.store,
+        &harness.save_lock,
+        TestAiTranslationRequest {
+            profile: invalid_profile,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(invalid_request, AiTranslationTestError::InvalidRequest);
+    assert_eq!(invalid_request.code(), "invalid_request");
+}
+
+#[test]
+fn test_ai_translation_maps_timeout_to_stable_code() {
+    let timeout = AiTranslationTestError::from(TranslationError::Timeout);
+
+    assert_eq!(timeout, AiTranslationTestError::Timeout);
+    assert_eq!(timeout.code(), "timeout");
+}
+
+fn ai_profile_input(base_url: &str) -> AiProfileInput {
+    AiProfileInput {
+        id: PROFILE_ONE_ID.into(),
+        name: "Draft AI".into(),
+        base_url: base_url.into(),
+        model: "gpt-4.1-mini".into(),
+        api_key: Some("draft-secret".into()),
+        clear_api_key: false,
+        headers: vec![AiHeaderInput {
+            id: HEADER_ONE_ID.into(),
+            name: "X-Draft".into(),
+            value: Some("yes".into()),
+            clear_value: false,
+        }],
+    }
+}
+
 #[derive(Clone)]
 struct Harness {
     repo: Repository,
@@ -1243,6 +1708,20 @@ impl Harness {
 
     async fn get_settings(&self) -> Result<SettingsView, SettingsError> {
         get_settings(&self.repo, &self.store, &self.save_lock).await
+    }
+
+    async fn test_ai_translation(
+        &self,
+        request: TestAiTranslationRequest,
+    ) -> Result<AiTranslationTestResult, AiTranslationTestError> {
+        test_ai_translation(
+            &self.repo,
+            &self.runtime,
+            &self.store,
+            &self.save_lock,
+            request,
+        )
+        .await
     }
 
     async fn runtime_snapshot(&self) -> RuntimeRouting {
@@ -1316,6 +1795,10 @@ impl MemoryCredentialStore {
 
     fn value(&self, key: &CredentialKey) -> Option<String> {
         lock_unpoisoned(&self.values).get(key).cloned()
+    }
+
+    fn snapshot(&self) -> HashMap<CredentialKey, String> {
+        lock_unpoisoned(&self.values).clone()
     }
 
     fn fail_on_operation(&self, operation: usize) {

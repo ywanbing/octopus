@@ -24,6 +24,7 @@ pub struct CommandError { code: String, message: String }
 impl CommandError { fn new(code: &str, message: impl Into<String>) -> Self { Self { code: code.into(), message: message.into() } } }
 impl From<db::repository::RepositoryError> for CommandError { fn from(value: db::repository::RepositoryError) -> Self { Self::new("database_error", value.to_string()) } }
 impl From<settings::SettingsError> for CommandError { fn from(value: settings::SettingsError) -> Self { Self::new(value.code(), value.to_string()) } }
+impl From<settings::AiTranslationTestError> for CommandError { fn from(value: settings::AiTranslationTestError) -> Self { Self::new(value.code(), value.to_string()) } }
 impl From<downloads::DownloadError> for CommandError { fn from(value: downloads::DownloadError) -> Self { Self::new(value.code(), value.to_string()) } }
 impl From<translation::TranslationCommandError> for CommandError {
     fn from(value: translation::TranslationCommandError) -> Self {
@@ -100,6 +101,12 @@ async fn save_translation_settings(request: settings::SaveTranslationSettingsReq
     settings::save_translation_settings(&state.repo, &state.runtime, &state.credential_store, &state.settings_save_lock, request).await.map_err(Into::into)
 }
 
+
+#[tauri::command]
+async fn test_ai_translation(request: settings::TestAiTranslationRequest, state: tauri::State<'_, AppState>) -> Result<settings::AiTranslationTestResult, CommandError> {
+    settings::test_ai_translation(&state.repo, &state.runtime, &state.credential_store, &state.settings_save_lock, request).await.map_err(Into::into)
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -118,7 +125,32 @@ pub fn run() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![list_groups, create_group, add_project, sync_project, list_releases, get_release, move_project, translate_release, download_asset, get_settings, save_network_settings, save_mirror_settings, save_translation_settings])
+        .invoke_handler(tauri::generate_handler![list_groups, create_group, add_project, sync_project, list_releases, get_release, move_project, translate_release, download_asset, get_settings, save_network_settings, save_mirror_settings, save_translation_settings, test_ai_translation])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ai_translation_command_maps_stable_error_codes() {
+        for (error, expected) in [
+            (settings::AiTranslationTestError::Authentication, "authentication"),
+            (settings::AiTranslationTestError::NotFound, "not_found"),
+            (settings::AiTranslationTestError::RateLimited, "rate_limited"),
+            (settings::AiTranslationTestError::Timeout, "timeout"),
+            (settings::AiTranslationTestError::Provider, "provider"),
+            (settings::AiTranslationTestError::InvalidRequest, "invalid_request"),
+        ] {
+            let command_error: CommandError = error.into();
+            assert_eq!(command_error.code, expected);
+        }
+    }
+
+    #[test]
+    fn test_ai_translation_is_a_tauri_command() {
+        let _command_name = __tauri_command_name_test_ai_translation!();
+    }
 }

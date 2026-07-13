@@ -2,18 +2,20 @@ pub mod credentials;
 mod translation;
 
 pub use translation::{
-    AiHeaderInput, AiHeaderRecord, AiHeaderView, AiProfileInput, AiProfileRecord, AiProfileView,
+    AiHeaderInput, AiHeaderRecord, AiHeaderView, AiProfileInput, AiProfileRecord,
+    AiProfileView, AiTranslationTestError, AiTranslationTestResult, TestAiTranslationRequest,
     TranslationMode,
 };
 
 use crate::db::repository::Repository;
 use crate::runtime::RuntimeServices;
+use crate::translation::provider::{OpenAiTranslationProvider, TranslationProvider, TranslationRequest};
 use credentials::{credential_keys, CredentialError, CredentialKey, CredentialStore};
 use reqwest::header::{HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::str::FromStr;
 use std::sync::Arc;
+use std::time::Instant;
 use tokio::sync::{Mutex, RwLock};
 use url::Url;
 use uuid::Uuid;
@@ -223,6 +225,122 @@ pub async fn save_translation_settings<S: CredentialStore + ?Sized>(
         validated.credential_deltas,
     )
     .await
+}
+
+pub async fn test_ai_translation<S: CredentialStore + ?Sized>(
+    repo: &Repository,
+    runtime: &Arc<RwLock<RuntimeServices>>,
+    store: &Arc<S>,
+    save_lock: &Arc<Mutex<()>>,
+    request: TestAiTranslationRequest,
+) -> Result<AiTranslationTestResult, AiTranslationTestError> {
+    let (profile, api_key, headers, client) = {
+        let guard = save_lock.lock().await;
+        let existing = repo
+            .get_settings()
+            .await
+            .map_err(|_| AiTranslationTestError::Provider)?;
+        let profile_id = request.profile.id.clone();
+        let existing_profile = existing
+            .ai_profiles
+            .iter()
+            .find(|profile| profile.id == profile_id);
+        let validated = validate_translation(
+            SaveTranslationSettingsRequest {
+                translation_mode: TranslationMode::Ai,
+                active_ai_profile_id: Some(profile_id.clone()),
+                ai_profiles: vec![request.profile],
+                active_translation_provider: existing.active_translation_provider,
+                translation_providers: existing
+                    .translation_providers
+                    .iter()
+                    .map(|provider| TranslationProviderInput {
+                        provider_id: provider.provider_id,
+                        endpoint: provider.endpoint.clone(),
+                        app_id: provider.app_id.clone(),
+                        project_id: provider.project_id.clone(),
+                        region: provider.region.clone(),
+                        credential: None,
+                        clear_credential: false,
+                    })
+                    .collect(),
+            },
+            &existing,
+        )
+        .map_err(|_| AiTranslationTestError::InvalidRequest)?;
+        let profile = validated
+            .ai_profiles
+            .into_iter()
+            .next()
+            .ok_or(AiTranslationTestError::InvalidRequest)?;
+        let api_key_key = CredentialKey::AiApiKey(profile_id.clone());
+        let api_key = resolve_test_credential(
+            store,
+            &api_key_key,
+            &validated.credential_deltas,
+            existing_profile.is_some(),
+        )
+        .await?;
+        let mut headers = Vec::with_capacity(profile.headers.len());
+        for header in &profile.headers {
+            let key = CredentialKey::AiHeaderValue {
+                profile_id: profile_id.clone(),
+                header_id: header.id.clone(),
+            };
+            let was_saved = existing_profile.is_some_and(|saved_profile| {
+                saved_profile
+                    .headers
+                    .iter()
+                    .any(|saved_header| saved_header.id == header.id)
+            });
+            if let Some(value) = resolve_test_credential(
+                store,
+                &key,
+                &validated.credential_deltas,
+                was_saved,
+            )
+            .await?
+            {
+                headers.push((header.name.clone(), value));
+            }
+        }
+        let client = { runtime.read().await.network().ai.clone() };
+        drop(guard);
+        (profile, api_key, headers, client)
+    };
+    let provider = OpenAiTranslationProvider::new(
+        client,
+        profile.base_url,
+        profile.model,
+        api_key,
+        headers,
+    )?;
+    let started = Instant::now();
+    provider
+        .translate(TranslationRequest {
+            target_language: "zh-CN",
+            title: None,
+            body: "Hello",
+        })
+        .await?;
+    let latency_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+    Ok(AiTranslationTestResult { latency_ms })
+}
+
+async fn resolve_test_credential<S: CredentialStore + ?Sized>(
+    store: &Arc<S>,
+    key: &CredentialKey,
+    deltas: &HashMap<CredentialKey, Option<String>>,
+    was_saved: bool,
+) -> Result<Option<String>, AiTranslationTestError> {
+    match deltas.get(key) {
+        Some(value) => Ok(value.clone()),
+        None if was_saved => store
+            .get(key)
+            .await
+            .map_err(|_| AiTranslationTestError::Provider),
+        None => Ok(None),
+    }
 }
 
 async fn persist_settings_candidate<S: CredentialStore + ?Sized>(
