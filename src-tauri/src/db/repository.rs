@@ -14,6 +14,21 @@ use std::path::{Path, PathBuf};
 use tauri::Manager;
 use uuid::Uuid;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetDownloadSnapshot {
+    pub asset_id: String,
+    pub project_name: String,
+    pub release_tag: String,
+    pub file_name: String,
+    pub original_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadMirrorSnapshot {
+    pub name: String,
+    pub url_template: String,
+}
+
 const RELEASE_RETENTION_LIMIT: i64 = 50;
 #[cfg(debug_assertions)]
 pub fn debug_data_dir_override() -> Option<PathBuf> {
@@ -426,32 +441,45 @@ impl Repository {
             },
         })
     }
-    pub async fn load_asset_download(
+    pub async fn load_asset_download_snapshot(
         &self,
         asset_id: &str,
-    ) -> Result<AssetDownloadRecord, RepositoryError> {
-        let row = sqlx::query("SELECT download_url FROM release_assets WHERE id=?")
+    ) -> Result<AssetDownloadSnapshot, RepositoryError> {
+        let row = sqlx::query("SELECT a.id AS asset_id,p.display_name AS project_name,r.tag_name AS release_tag,a.name AS file_name,a.download_url AS original_url FROM release_assets a JOIN releases r ON r.id=a.release_id JOIN projects p ON p.id=r.project_id WHERE a.id=?")
             .bind(asset_id)
             .fetch_optional(&self.pool)
             .await?
             .ok_or(RepositoryError::NotFound)?;
-        Ok(AssetDownloadRecord {
-            url: row.get("download_url"),
+        Ok(AssetDownloadSnapshot {
+            asset_id: row.get("asset_id"),
+            project_name: row.get("project_name"),
+            release_tag: row.get("release_tag"),
+            file_name: row.get("file_name"),
+            original_url: row.get("original_url"),
         })
     }
-    pub async fn load_mirror_download(
+
+    pub async fn load_download_mirror(
         &self,
         mirror_id: &str,
-    ) -> Result<MirrorDownloadRecord, RepositoryError> {
-        let row = sqlx::query("SELECT url_template FROM download_mirrors WHERE id=? AND enabled=1")
+    ) -> Result<DownloadMirrorSnapshot, RepositoryError> {
+        let row = sqlx::query("SELECT name,url_template FROM download_mirrors WHERE id=? AND enabled=1")
             .bind(mirror_id)
             .fetch_optional(&self.pool)
             .await?
             .ok_or(RepositoryError::NotFound)?;
-        Ok(MirrorDownloadRecord {
+        Ok(DownloadMirrorSnapshot {
+            name: row.get("name"),
             url_template: row.get("url_template"),
         })
     }
+    pub async fn load_download_directory(&self) -> Result<Option<String>, RepositoryError> {
+        let row = sqlx::query("SELECT download_directory FROM app_settings WHERE id=1")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(row.get("download_directory"))
+    }
+
     pub async fn load_translation_job(
         &self,
         release_id: &str,
@@ -573,11 +601,18 @@ impl Repository {
         &self,
         task: &NewDownloadTask,
     ) -> Result<DownloadTaskView, RepositoryError> {
-        let id = Uuid::new_v4().to_string();
+        self.insert_download_task_with_id(&Uuid::new_v4().to_string(), task).await
+    }
+
+    pub async fn insert_download_task_with_id(
+        &self,
+        id: &str,
+        task: &NewDownloadTask,
+    ) -> Result<DownloadTaskView, RepositoryError> {
         let timestamp = now();
         let total_bytes = task.total_bytes.map(sqlite_download_bytes).transpose()?;
         sqlx::query("INSERT INTO download_tasks(id,asset_id,project_name,release_tag,file_name,source_id,source_kind,source_name,resolved_url,destination_path,temporary_path,status,bytes_written,total_bytes,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'queued',0,?,?,?)")
-            .bind(&id)
+            .bind(id)
             .bind(&task.asset_id)
             .bind(&task.project_name)
             .bind(&task.release_tag)
@@ -593,7 +628,7 @@ impl Repository {
             .bind(&timestamp)
             .execute(&self.pool)
             .await?;
-        Ok(self.get_download_task(&id).await?.into())
+        Ok(self.get_download_task(id).await?.into())
     }
 
     pub async fn list_download_tasks(&self) -> Result<Vec<DownloadTaskView>, RepositoryError> {

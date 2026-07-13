@@ -2,9 +2,137 @@ use octopus_lib::db::models::{
     DownloadFailure, DownloadStatus, DownloadTaskView, NewDownloadTask,
 };
 use octopus_lib::db::repository::{Repository, RepositoryError};
+use octopus_lib::downloads::create_download_task;
 use octopus_lib::providers::{CanonicalAsset, CanonicalRelease, SourceKind};
+use octopus_lib::settings::SettingsRecord;
 use sqlx::{Connection, SqliteConnection};
 use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[tokio::test]
+async fn create_task_reserves_incrementing_final_names_and_unique_hidden_parts() {
+    let repo = Repository::new_in_memory().await.unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let asset_id = reservation_fixture(&repo, directory.path(), "octopus.zip").await;
+    let expected_directory = fs::canonicalize(directory.path()).unwrap();
+
+    let first = create_download_task(&repo, &asset_id, "original").await.unwrap();
+    let second = create_download_task(&repo, &asset_id, "original").await.unwrap();
+    let third = create_download_task(&repo, &asset_id, "original").await.unwrap();
+
+    assert_eq!(first.file_name, "octopus.zip");
+    assert_eq!(second.file_name, "octopus (1).zip");
+    assert_eq!(third.file_name, "octopus (2).zip");
+    for task in [&first, &second, &third] {
+        let destination = PathBuf::from(&task.destination_path);
+        let temporary = PathBuf::from(&task.temporary_path);
+        assert_eq!(destination.parent(), Some(expected_directory.as_path()));
+        assert_eq!(temporary.parent(), Some(expected_directory.as_path()));
+        assert_eq!(
+            temporary.file_name().and_then(|name| name.to_str()),
+            Some(format!(".{}.{}.octopus-part", task.file_name, task.id).as_str())
+        );
+        assert!(!destination.exists());
+        assert!(temporary.is_file());
+    }
+}
+
+#[tokio::test]
+async fn create_task_concurrently_reserves_unique_names_without_clobbering() {
+    let repo = Repository::new_in_memory().await.unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let asset_id = reservation_fixture(&repo, directory.path(), "octopus.zip").await;
+    let mut joins = Vec::new();
+    for _ in 0..16 {
+        let repo = repo.clone();
+        let asset_id = asset_id.clone();
+        joins.push(tokio::spawn(async move {
+            create_download_task(&repo, &asset_id, "original").await
+        }));
+    }
+
+    let mut tasks = Vec::new();
+    for join in joins {
+        tasks.push(join.await.unwrap().unwrap());
+    }
+    let final_names = tasks.iter().map(|task| task.file_name.clone()).collect::<HashSet<_>>();
+    let temporary_paths = tasks
+        .iter()
+        .map(|task| task.temporary_path.clone())
+        .collect::<HashSet<_>>();
+
+    assert_eq!(final_names.len(), tasks.len());
+    assert_eq!(temporary_paths.len(), tasks.len());
+    assert!(tasks.iter().all(|task| Path::new(&task.temporary_path).is_file()));
+    assert!(tasks.iter().all(|task| !Path::new(&task.destination_path).exists()));
+}
+
+#[tokio::test]
+async fn create_task_sanitizes_untrusted_asset_names_inside_the_default_directory() {
+    for asset_name in [
+        "../escape.zip",
+        "..\\escape.zip",
+        "/absolute/escape.zip",
+        "C:\\absolute\\escape.zip",
+        "..",
+    ] {
+        let repo = Repository::new_in_memory().await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let asset_id = reservation_fixture(&repo, directory.path(), asset_name).await;
+        let expected_directory = fs::canonicalize(directory.path()).unwrap();
+
+        let task = create_download_task(&repo, &asset_id, "original").await.unwrap();
+        let destination = PathBuf::from(&task.destination_path);
+        let temporary = PathBuf::from(&task.temporary_path);
+
+        assert_eq!(destination.parent(), Some(expected_directory.as_path()), "source name: {asset_name}");
+        assert_eq!(temporary.parent(), Some(expected_directory.as_path()), "source name: {asset_name}");
+        assert!(!task.file_name.contains(['/', '\\']), "source name: {asset_name}");
+        assert!(!task.file_name.contains(".."), "source name: {asset_name}");
+        assert_eq!(Path::new(&task.file_name).components().count(), 1);
+        assert!(temporary.is_file());
+    }
+}
+
+#[tokio::test]
+async fn create_task_rejects_missing_and_non_directory_defaults_without_artifacts() {
+    let parent = tempfile::tempdir().unwrap();
+    let missing = parent.path().join("missing");
+    let file = parent.path().join("not-a-directory");
+    fs::write(&file, b"sentinel").unwrap();
+
+    for invalid in [&missing, &file] {
+        let repo = Repository::new_in_memory().await.unwrap();
+        let asset_id = reservation_fixture(&repo, invalid, "octopus.zip").await;
+
+        let error = create_download_task(&repo, &asset_id, "original").await.unwrap_err();
+
+        assert_eq!(error.code(), "invalid_download_directory");
+        assert!(repo.list_download_tasks().await.unwrap().is_empty());
+    }
+    assert_eq!(fs::read(file).unwrap(), b"sentinel");
+    assert!(!missing.exists());
+}
+
+#[tokio::test]
+async fn create_task_removes_its_reserved_part_when_database_insert_fails() {
+    let root = tempfile::tempdir().unwrap();
+    let database = root.path().join("octopus.sqlite");
+    let directory = root.path().join("downloads");
+    fs::create_dir(&directory).unwrap();
+    let repo = Repository::new_file(&database).await.unwrap();
+    let asset_id = reservation_fixture(&repo, &directory, "octopus.zip").await;
+    let mut connection = SqliteConnection::connect(&format!("sqlite:{}", database.display()))
+        .await
+        .unwrap();
+    sqlx::query("DROP TABLE download_tasks").execute(&mut connection).await.unwrap();
+
+    let error = create_download_task(&repo, &asset_id, "original").await.unwrap_err();
+
+    assert_eq!(error.code(), "download_failed");
+    assert!(fs::read_dir(directory).unwrap().next().is_none());
+}
 
 #[tokio::test]
 async fn repository_inserts_and_lists_complete_snapshots_newest_first() {
@@ -225,6 +353,40 @@ async fn repository_snapshot_survives_project_deletion_without_foreign_keys() {
     assert_eq!(historical.asset_id, asset_id);
     assert_eq!(historical.project_name, "owner/repo");
     assert_eq!(historical.release_tag, "v1.0.0");
+}
+
+async fn reservation_fixture(repo: &Repository, directory: &Path, asset_name: &str) -> String {
+    let group = repo.ensure_default_group().await.unwrap();
+    let project = repo
+        .add_or_move_project(&group.id, SourceKind::Github, "octocat", "octopus")
+        .await
+        .unwrap();
+    let release = CanonicalRelease {
+        source: SourceKind::Github,
+        external_id: "reservation-release".into(),
+        tag_name: "v1.0.0".into(),
+        title: Some("Reservation release".into()),
+        original_body: String::new(),
+        published_at: Some("2026-01-01T00:00:00Z".into()),
+        source_url: None,
+        author_name: None,
+        is_draft: false,
+        is_prerelease: false,
+        metadata_json: "{}".into(),
+        assets: vec![CanonicalAsset {
+            external_id: "reservation-asset".into(),
+            name: asset_name.into(),
+            download_url: "https://downloads.example/octopus.zip".into(),
+            content_type: Some("application/zip".into()),
+            size_bytes: Some(1_000),
+            download_count: Some(0),
+        }],
+    };
+    let release_id = repo.upsert_release_with_assets(&project.id, &release).await.unwrap();
+    let mut settings = SettingsRecord::default();
+    settings.download_directory = Some(directory.to_string_lossy().into_owned());
+    repo.persist_settings(&settings).await.unwrap();
+    repo.get_release(&release_id).await.unwrap().assets[0].id.clone()
 }
 
 fn new_task(name: &str, source_kind: &str) -> NewDownloadTask {

@@ -1,6 +1,8 @@
 use httpmock::prelude::*;
 use octopus_lib::db::repository::Repository;
-use octopus_lib::downloads::{download_asset, DownloadError};
+use octopus_lib::downloads::{
+    download_asset, resolve_download, DownloadError, DownloadRoute, DownloadSourceKind,
+};
 use octopus_lib::network::NetworkClients;
 use octopus_lib::providers::{CanonicalAsset, CanonicalRelease, SourceKind};
 use octopus_lib::settings::{MirrorSetting, SettingsRecord};
@@ -100,6 +102,69 @@ async fn release_asset_dto_hides_canonical_url_and_orders_original_before_enable
         {"id":"early", "kind":"mirror", "name":"Early mirror"},
         {"id":"late", "kind":"mirror", "name":"Late mirror"}
     ]));
+}
+
+#[tokio::test]
+async fn resolve_original_returns_complete_snapshot_and_canonical_route() {
+    let canonical = "https://downloads.example.test/releases/octopus.bin";
+    let (repo, _, asset_id) = release_fixture(canonical.into(), vec![]).await;
+
+    let resolved = resolve_download(&repo, &asset_id, "original").await.unwrap();
+
+    assert_eq!(resolved.asset_id, asset_id);
+    assert_eq!(resolved.project_name, "octocat/octopus");
+    assert_eq!(resolved.release_tag, "v1.0.0");
+    assert_eq!(resolved.file_name, "octopus.bin");
+    assert_eq!(resolved.source_id, "original");
+    assert_eq!(resolved.source_kind, DownloadSourceKind::Original);
+    assert_eq!(resolved.source_name, None);
+    assert_eq!(resolved.resolved_url.as_str(), canonical);
+    assert_eq!(resolved.route, DownloadRoute::Canonical);
+}
+
+#[tokio::test]
+async fn resolve_enabled_mirror_replaces_all_placeholders_and_uses_no_proxy_route() {
+    let canonical = "https://downloads.example.test/releases/a%2Fb?q=x%2Fy";
+    let template = "https://mirror.example/raw/{url}/again/{url}";
+    let (repo, _, asset_id) = release_fixture(
+        canonical.into(),
+        vec![mirror("raw", "Raw Mirror", template.into(), true, 0)],
+    )
+    .await;
+
+    let resolved = resolve_download(&repo, &asset_id, "raw").await.unwrap();
+
+    assert_eq!(resolved.source_id, "raw");
+    assert_eq!(resolved.source_kind, DownloadSourceKind::Mirror);
+    assert_eq!(resolved.source_name.as_deref(), Some("Raw Mirror"));
+    assert_eq!(
+        resolved.resolved_url.as_str(),
+        format!("https://mirror.example/raw/{canonical}/again/{canonical}")
+    );
+    assert_eq!(resolved.route, DownloadRoute::NoProxy);
+}
+
+#[tokio::test]
+async fn resolve_rejects_missing_asset_and_missing_or_disabled_mirror() {
+    let (repo, _, asset_id) = release_fixture(
+        "https://downloads.example.test/asset".into(),
+        vec![mirror(
+            "disabled",
+            "Disabled",
+            "https://mirror.example/{url}".into(),
+            false,
+            0,
+        )],
+    )
+    .await;
+
+    let missing_asset = resolve_download(&repo, "missing", "original").await.unwrap_err();
+    let missing_mirror = resolve_download(&repo, &asset_id, "missing").await.unwrap_err();
+    let disabled_mirror = resolve_download(&repo, &asset_id, "disabled").await.unwrap_err();
+
+    assert_eq!(code(&missing_asset), "asset_not_found");
+    assert_eq!(code(&missing_mirror), "mirror_not_found");
+    assert_eq!(code(&disabled_mirror), "mirror_not_found");
 }
 
 #[tokio::test]

@@ -1,18 +1,55 @@
+use crate::db::models::{DownloadTaskView, NewDownloadTask};
 use crate::db::repository::{Repository, RepositoryError};
 use crate::network::NetworkClients;
 use futures_util::StreamExt;
 use serde::Serialize;
+use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use tempfile::Builder;
 use tokio::io::AsyncWriteExt;
 use url::Url;
+use uuid::Uuid;
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadResult {
     pub path: String,
     pub bytes_written: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadSourceKind {
+    Original,
+    Mirror,
+}
+
+impl DownloadSourceKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Original => "original",
+            Self::Mirror => "mirror",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadRoute {
+    Canonical,
+    NoProxy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedDownload {
+    pub asset_id: String,
+    pub project_name: String,
+    pub release_tag: String,
+    pub file_name: String,
+    pub source_id: String,
+    pub source_kind: DownloadSourceKind,
+    pub source_name: Option<String>,
+    pub resolved_url: Url,
+    pub route: DownloadRoute,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -25,6 +62,8 @@ pub enum DownloadError {
     InvalidUrl,
     #[error("destination already exists")]
     DestinationExists,
+    #[error("invalid download directory: {0}")]
+    InvalidDownloadDirectory(String),
     #[error("download failed: {0}")]
     DownloadFailed(String),
 }
@@ -36,7 +75,88 @@ impl DownloadError {
             Self::MirrorNotFound => "mirror_not_found",
             Self::InvalidUrl => "invalid_download_url",
             Self::DestinationExists => "destination_exists",
+            Self::InvalidDownloadDirectory(_) => "invalid_download_directory",
             Self::DownloadFailed(_) => "download_failed",
+        }
+    }
+}
+
+pub async fn resolve_download(
+    repo: &Repository,
+    asset_id: &str,
+    source_id: &str,
+) -> Result<ResolvedDownload, DownloadError> {
+    let asset = repo
+        .load_asset_download_snapshot(asset_id)
+        .await
+        .map_err(map_asset_error)?;
+    let (source_kind, source_name, url, route) = if source_id == "original" {
+        (
+            DownloadSourceKind::Original,
+            None,
+            asset.original_url.clone(),
+            DownloadRoute::Canonical,
+        )
+    } else {
+        let mirror = repo
+            .load_download_mirror(source_id)
+            .await
+            .map_err(map_mirror_error)?;
+        (
+            DownloadSourceKind::Mirror,
+            Some(mirror.name),
+            mirror.url_template.replace("{url}", &asset.original_url),
+            DownloadRoute::NoProxy,
+        )
+    };
+    let resolved_url = parse_download_url(&url)?;
+
+    Ok(ResolvedDownload {
+        asset_id: asset.asset_id,
+        project_name: asset.project_name,
+        release_tag: asset.release_tag,
+        file_name: asset.file_name,
+        source_id: source_id.to_owned(),
+        source_kind,
+        source_name,
+        resolved_url,
+        route,
+    })
+}
+
+pub async fn create_download_task(
+    repo: &Repository,
+    asset_id: &str,
+    source_id: &str,
+) -> Result<DownloadTaskView, DownloadError> {
+    let resolved = resolve_download(repo, asset_id, source_id).await?;
+    let directory = repo
+        .load_download_directory()
+        .await
+        .map_err(download_repository)?;
+    let directory = validate_download_directory(directory.as_deref())?;
+    let task_id = Uuid::new_v4().to_string();
+    let safe_name = sanitize_file_name(&resolved.file_name);
+    let (file_name, destination_path, temporary_path) =
+        reserve_download_paths(&directory, &safe_name, &task_id)?;
+    let task = NewDownloadTask {
+        asset_id: resolved.asset_id,
+        project_name: resolved.project_name,
+        release_tag: resolved.release_tag,
+        file_name,
+        source_id: resolved.source_id,
+        source_kind: resolved.source_kind.as_str().into(),
+        source_name: resolved.source_name,
+        resolved_url: resolved.resolved_url.into(),
+        destination_path: path_string(&destination_path),
+        temporary_path: path_string(&temporary_path),
+        total_bytes: None,
+    };
+    match repo.insert_download_task_with_id(&task_id, &task).await {
+        Ok(task) => Ok(task),
+        Err(error) => {
+            let _ = fs::remove_file(&temporary_path);
+            Err(download_repository(error))
         }
     }
 }
@@ -48,17 +168,12 @@ pub async fn download_asset(
     source_id: &str,
     destination: impl AsRef<Path>,
 ) -> Result<DownloadResult, DownloadError> {
-    let asset = repo.load_asset_download(asset_id).await.map_err(map_asset_error)?;
-    let (url, client) = if source_id == "original" {
-        (asset.url, clients.canonical.clone())
-    } else {
-        let mirror = repo.load_mirror_download(source_id).await.map_err(map_mirror_error)?;
-        (mirror.url_template.replace("{url}", &asset.url), clients.no_proxy.clone())
+    let resolved = resolve_download(repo, asset_id, source_id).await?;
+    let client = match resolved.route {
+        DownloadRoute::Canonical => clients.canonical.clone(),
+        DownloadRoute::NoProxy => clients.no_proxy.clone(),
     };
-    let parsed = Url::parse(&url).map_err(|_| DownloadError::InvalidUrl)?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(DownloadError::InvalidUrl);
-    }
+    let parsed = resolved.resolved_url;
 
     let destination = destination.as_ref();
     if destination.exists() {
@@ -91,6 +206,142 @@ pub async fn download_asset(
         }
     })?;
     Ok(DownloadResult { path: path_string(destination), bytes_written })
+}
+
+fn parse_download_url(value: &str) -> Result<Url, DownloadError> {
+    let parsed = Url::parse(value).map_err(|_| DownloadError::InvalidUrl)?;
+    if matches!(parsed.scheme(), "http" | "https") {
+        Ok(parsed)
+    } else {
+        Err(DownloadError::InvalidUrl)
+    }
+}
+
+fn validate_download_directory(value: Option<&str>) -> Result<PathBuf, DownloadError> {
+    let value = value
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| DownloadError::InvalidDownloadDirectory("not configured".into()))?;
+    let path = PathBuf::from(value);
+    let metadata = fs::metadata(&path).map_err(invalid_download_directory)?;
+    if !metadata.is_dir() {
+        return Err(DownloadError::InvalidDownloadDirectory(format!(
+            "not a directory: {}",
+            path.display()
+        )));
+    }
+    fs::canonicalize(&path).map_err(invalid_download_directory)
+}
+
+fn sanitize_file_name(value: &str) -> String {
+    let normalized = value.replace('\\', "/");
+    let base = Path::new(&normalized)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("download");
+    let mut safe = base
+        .chars()
+        .map(|character| {
+            if character.is_control() || matches!(character, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                '_'
+            } else {
+                character
+            }
+        })
+        .collect::<String>();
+    while safe.contains("..") {
+        safe = safe.replace("..", "_");
+    }
+    safe = safe.trim_matches(['.', ' ']).to_owned();
+    if safe.is_empty() {
+        "download".into()
+    } else {
+        safe
+    }
+}
+
+fn reserve_download_paths(
+    directory: &Path,
+    file_name: &str,
+    task_id: &str,
+) -> Result<(String, PathBuf, PathBuf), DownloadError> {
+    for index in 0_u64.. {
+        let candidate = indexed_file_name(file_name, index);
+        let destination = directory.join(&candidate);
+        let marker = directory.join(format!(".{candidate}.octopus-reserve"));
+        let marker_file = match OpenOptions::new().write(true).create_new(true).open(&marker) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(invalid_download_directory(error)),
+        };
+        let marker = ReservationMarker { path: marker, file: Some(marker_file) };
+        if destination.try_exists().map_err(download_io)? || has_part_reservation(directory, &candidate)? {
+            drop(marker);
+            continue;
+        }
+        let temporary = directory.join(format!(".{candidate}.{task_id}.octopus-part"));
+        match OpenOptions::new().write(true).create_new(true).open(&temporary) {
+            Ok(file) => {
+                drop(file);
+                drop(marker);
+                return Ok((candidate, destination, temporary));
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                drop(marker);
+            }
+            Err(error) => {
+                drop(marker);
+                return Err(invalid_download_directory(error));
+            }
+        }
+    }
+    unreachable!("download name index is unbounded")
+}
+
+fn indexed_file_name(file_name: &str, index: u64) -> String {
+    if index == 0 {
+        return file_name.to_owned();
+    }
+    let path = Path::new(file_name);
+    let stem = path.file_stem().and_then(|value| value.to_str()).unwrap_or("download");
+    match path.extension().and_then(|value| value.to_str()) {
+        Some(extension) if !extension.is_empty() => format!("{stem} ({index}).{extension}"),
+        _ => format!("{stem} ({index})"),
+    }
+}
+
+fn has_part_reservation(directory: &Path, file_name: &str) -> Result<bool, DownloadError> {
+    let prefix = format!(".{file_name}.");
+    for entry in fs::read_dir(directory).map_err(invalid_download_directory)? {
+        let entry = entry.map_err(invalid_download_directory)?;
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".octopus-part"))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+struct ReservationMarker {
+    path: PathBuf,
+    file: Option<fs::File>,
+}
+
+impl Drop for ReservationMarker {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn invalid_download_directory(error: io::Error) -> DownloadError {
+    DownloadError::InvalidDownloadDirectory(error.to_string())
+}
+
+fn download_repository(error: RepositoryError) -> DownloadError {
+    DownloadError::DownloadFailed(error.to_string())
 }
 
 fn map_asset_error(error: RepositoryError) -> DownloadError {
