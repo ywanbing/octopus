@@ -10,6 +10,8 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::process::Command;
 use std::sync::mpsc;
 use std::thread;
 
@@ -273,6 +275,37 @@ async fn streams_large_chunked_response_without_truncation() {
     assert_eq!(fs::read(&result.path).unwrap(), payload);
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn existing_unwritable_directory_fails_before_http_request() {
+    let server = MockServer::start_async().await;
+    let hit = server
+        .mock_async(|when, then| {
+            when.method(GET).path("/blocked");
+            then.status(200).body("must not be requested");
+        })
+        .await;
+    let (repo, clients, asset_id) =
+        release_fixture(format!("{}/blocked", server.base_url()), vec![]).await;
+    let directory = tempfile::tempdir().unwrap();
+    let denied = WindowsWriteDeniedDirectory::new(directory.path());
+
+    let error = download_asset(
+        &repo,
+        &clients,
+        &asset_id,
+        "original",
+        directory.path().join("asset.bin"),
+    )
+    .await
+    .unwrap_err();
+
+    denied.restore();
+    assert_eq!(code(&error), "download_failed");
+    hit.assert_hits_async(0).await;
+    assert!(entries(directory.path()).is_empty());
+}
+
 #[tokio::test]
 async fn existing_destination_is_unchanged_and_returns_destination_exists() {
     let server = MockServer::start_async().await;
@@ -365,6 +398,57 @@ fn capturing_server(payload: Vec<u8>) -> (String, tokio::sync::oneshot::Receiver
         socket.write_all(&payload).unwrap();
     });
     (format!("http://{address}"), target_rx)
+}
+
+#[cfg(windows)]
+struct WindowsWriteDeniedDirectory {
+    path: PathBuf,
+    restored: bool,
+}
+
+#[cfg(windows)]
+impl WindowsWriteDeniedDirectory {
+    fn new(path: &Path) -> Self {
+        let output = Command::new("icacls")
+            .arg(path)
+            .args(["/deny", "*S-1-1-0:(W)", "/Q"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "icacls deny failed: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Self { path: path.to_owned(), restored: false }
+    }
+
+    fn restore(mut self) {
+        let output = Command::new("icacls")
+            .arg(&self.path)
+            .args(["/remove:d", "*S-1-1-0", "/Q"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "icacls restore failed: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        self.restored = true;
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsWriteDeniedDirectory {
+    fn drop(&mut self) {
+        if !self.restored {
+            let _ = Command::new("icacls")
+                .arg(&self.path)
+                .args(["/remove:d", "*S-1-1-0", "/Q"])
+                .output();
+        }
+    }
 }
 
 fn read_request(socket: &mut std::net::TcpStream) -> String {

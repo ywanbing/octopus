@@ -6,10 +6,13 @@ use serde::Serialize;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use tempfile::Builder;
 use tokio::io::AsyncWriteExt;
 use url::Url;
 use uuid::Uuid;
+
+static DOWNLOAD_RESERVATION_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -264,34 +267,23 @@ fn reserve_download_paths(
     file_name: &str,
     task_id: &str,
 ) -> Result<(String, PathBuf, PathBuf), DownloadError> {
+    let _reservation = DOWNLOAD_RESERVATION_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     for index in 0_u64.. {
         let candidate = indexed_file_name(file_name, index);
         let destination = directory.join(&candidate);
-        let marker = directory.join(format!(".{candidate}.octopus-reserve"));
-        let marker_file = match OpenOptions::new().write(true).create_new(true).open(&marker) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(invalid_download_directory(error)),
-        };
-        let marker = ReservationMarker { path: marker, file: Some(marker_file) };
-        if destination.try_exists().map_err(download_io)? || has_part_reservation(directory, &candidate)? {
-            drop(marker);
+        if path_entry_exists(&destination)? || has_part_reservation(directory, &candidate)? {
             continue;
         }
         let temporary = directory.join(format!(".{candidate}.{task_id}.octopus-part"));
         match OpenOptions::new().write(true).create_new(true).open(&temporary) {
             Ok(file) => {
                 drop(file);
-                drop(marker);
                 return Ok((candidate, destination, temporary));
             }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                drop(marker);
-            }
-            Err(error) => {
-                drop(marker);
-                return Err(invalid_download_directory(error));
-            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(invalid_download_directory(error)),
         }
     }
     unreachable!("download name index is unbounded")
@@ -310,29 +302,37 @@ fn indexed_file_name(file_name: &str, index: u64) -> String {
 }
 
 fn has_part_reservation(directory: &Path, file_name: &str) -> Result<bool, DownloadError> {
-    let prefix = format!(".{file_name}.");
     for entry in fs::read_dir(directory).map_err(invalid_download_directory)? {
         let entry = entry.map_err(invalid_download_directory)?;
-        if entry
+        let reserved = entry
             .file_name()
             .to_str()
-            .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".octopus-part"))
-        {
+            .is_some_and(|name| part_file_reserves(name, file_name));
+        if reserved {
             return Ok(true);
         }
     }
     Ok(false)
 }
 
-struct ReservationMarker {
-    path: PathBuf,
-    file: Option<fs::File>,
+fn part_file_reserves(entry_name: &str, file_name: &str) -> bool {
+    let Some(inner) = entry_name
+        .strip_prefix('.')
+        .and_then(|name| name.strip_suffix(".octopus-part"))
+    else {
+        return false;
+    };
+    let Some((reserved_name, task_id)) = inner.rsplit_once('.') else {
+        return false;
+    };
+    reserved_name == file_name && Uuid::parse_str(task_id).is_ok()
 }
 
-impl Drop for ReservationMarker {
-    fn drop(&mut self) {
-        drop(self.file.take());
-        let _ = fs::remove_file(&self.path);
+fn path_entry_exists(path: &Path) -> Result<bool, DownloadError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(invalid_download_directory(error)),
     }
 }
 

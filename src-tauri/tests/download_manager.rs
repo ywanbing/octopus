@@ -9,6 +9,8 @@ use sqlx::{Connection, SqliteConnection};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::process::Command;
 
 #[tokio::test]
 async fn create_task_reserves_incrementing_final_names_and_unique_hidden_parts() {
@@ -36,6 +38,23 @@ async fn create_task_reserves_incrementing_final_names_and_unique_hidden_parts()
         assert!(!destination.exists());
         assert!(temporary.is_file());
     }
+}
+
+#[tokio::test]
+async fn create_task_ignores_part_reserved_for_a_longer_prefixed_name() {
+    let repo = Repository::new_in_memory().await.unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let asset_id = reservation_fixture(&repo, directory.path(), "octopus.zip").await;
+    let unrelated = directory.path().join(format!(
+        ".octopus.zip.extra.{}.octopus-part",
+        uuid::Uuid::new_v4()
+    ));
+    fs::write(&unrelated, b"other task").unwrap();
+
+    let task = create_download_task(&repo, &asset_id, "original").await.unwrap();
+
+    assert_eq!(task.file_name, "octopus.zip");
+    assert_eq!(fs::read(unrelated).unwrap(), b"other task");
 }
 
 #[tokio::test]
@@ -113,6 +132,22 @@ async fn create_task_rejects_missing_and_non_directory_defaults_without_artifact
     }
     assert_eq!(fs::read(file).unwrap(), b"sentinel");
     assert!(!missing.exists());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn create_task_rejects_an_existing_unwritable_default_directory() {
+    let repo = Repository::new_in_memory().await.unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let asset_id = reservation_fixture(&repo, directory.path(), "octopus.zip").await;
+    let denied = WindowsWriteDeniedDirectory::new(directory.path());
+
+    let error = create_download_task(&repo, &asset_id, "original").await.unwrap_err();
+
+    denied.restore();
+    assert_eq!(error.code(), "invalid_download_directory");
+    assert!(repo.list_download_tasks().await.unwrap().is_empty());
+    assert!(fs::read_dir(directory.path()).unwrap().next().is_none());
 }
 
 #[tokio::test]
@@ -353,6 +388,57 @@ async fn repository_snapshot_survives_project_deletion_without_foreign_keys() {
     assert_eq!(historical.asset_id, asset_id);
     assert_eq!(historical.project_name, "owner/repo");
     assert_eq!(historical.release_tag, "v1.0.0");
+}
+
+#[cfg(windows)]
+struct WindowsWriteDeniedDirectory {
+    path: PathBuf,
+    restored: bool,
+}
+
+#[cfg(windows)]
+impl WindowsWriteDeniedDirectory {
+    fn new(path: &Path) -> Self {
+        let output = Command::new("icacls")
+            .arg(path)
+            .args(["/deny", "*S-1-1-0:(W)", "/Q"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "icacls deny failed: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Self { path: path.to_owned(), restored: false }
+    }
+
+    fn restore(mut self) {
+        let output = Command::new("icacls")
+            .arg(&self.path)
+            .args(["/remove:d", "*S-1-1-0", "/Q"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "icacls restore failed: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        self.restored = true;
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsWriteDeniedDirectory {
+    fn drop(&mut self) {
+        if !self.restored {
+            let _ = Command::new("icacls")
+                .arg(&self.path)
+                .args(["/remove:d", "*S-1-1-0", "/Q"])
+                .output();
+        }
+    }
 }
 
 async fn reservation_fixture(repo: &Repository, directory: &Path, asset_name: &str) -> String {
