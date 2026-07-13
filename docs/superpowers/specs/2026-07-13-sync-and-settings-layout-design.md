@@ -26,7 +26,7 @@
 
 ### 同步按钮反馈
 
-`AppShell` 中的 React Query `syncMutation` 继续作为同步请求状态的唯一来源。页面根据当前选中项目是否正在同步，将布尔状态传给 `ContentPage`。
+`AppShell` 中的 React Query mutation cache 继续作为同步请求状态的唯一来源。手动同步 mutation 使用共享 `mutationKey`，页面通过 `useIsMutating` 按项目 ID 查询所有 pending mutation，再将当前项目是否正在同步传给 `ContentPage`；项目切换或并发同步不会丢失先前项目的 pending 状态。
 
 `ContentPage` 在该状态为真时：
 
@@ -56,6 +56,8 @@
 ### 自动化测试
 
 - 使用延迟完成的同步 Promise 验证：首次点击后按钮立即显示“同步中” / “Syncing”、具有禁用语义，并且再次点击不会触发第二个同步请求。
+- 使用两个延迟同步请求验证 A → B → A 项目切换：两个项目分别保持禁用，返回 A 时不会重复触发第三个请求。
+
 - 验证请求结束后按钮恢复“立即同步” / “Sync now”及可点击状态。
 - 验证语言按钮的计算样式中第一项伸展比例高于其他项，并保留完整英文标签。
 - 验证设置详情容器水平居中子内容，同时面板最大宽度仍为 760px。

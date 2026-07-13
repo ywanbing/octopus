@@ -29,7 +29,7 @@
 - Test: `src/app/App.test.tsx:195-244`
 
 **Interfaces:**
-- Consumes: `syncMutation.isPending: boolean` 与 `syncMutation.variables: string | undefined`。
+- Consumes: 共享 `syncProjectMutationKey` 与 `useIsMutating` 返回的项目级 pending mutation 数量。
 - Produces: `ContentPage` 新增必填属性 `syncing: boolean`；为真时同步按钮显示 `t.syncStatus.syncing` 并禁用。
 
 - [ ] **Step 1: 写出同步期间按钮反馈的失败测试**
@@ -85,6 +85,31 @@ import type { GroupView, ProjectView } from '../models/release';
     syncRequest.reject(new Error('sync failed'));
     await waitFor(() => expect(screen.getByRole('button', { name: '立即同步' })).toBeEnabled());
   });
+
+  it('keeps each project disabled while its own sync remains pending', async () => {
+    const githubSync = (Promise as PromiseWithResolversConstructor).withResolvers<ProjectView>();
+    const giteeSync = (Promise as PromiseWithResolversConstructor).withResolvers<ProjectView>();
+    const syncProject = vi.spyOn(commands, 'syncProject')
+      .mockReturnValueOnce(githubSync.promise)
+      .mockReturnValueOnce(giteeSync.promise);
+    renderApp();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: '立即同步' }));
+    expect(await screen.findByRole('button', { name: '同步中' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: /mindspore\/mindspore/ }));
+    await screen.findByText('Gitee release body');
+    await user.click(screen.getByRole('button', { name: '立即同步' }));
+    expect(await screen.findByRole('button', { name: '同步中' })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: /cli\/cli/ }));
+    expect(await screen.findByRole('button', { name: '同步中' })).toBeDisabled();
+    expect(syncProject).toHaveBeenCalledTimes(2);
+
+    githubSync.resolve({ id: 'github', groupId: 'desktop', source: 'github', owner: 'cli', repo: 'cli', displayName: 'cli/cli', repoUrl: 'https://github.com/cli/cli', syncStatus: 'ready', syncMessage: null, lastSuccessAt: '2026-06-30T08:15:00Z', latestReleaseId: 'gh-rel' });
+    giteeSync.resolve({ id: 'gitee', groupId: 'desktop', source: 'gitee', owner: 'mindspore', repo: 'mindspore', displayName: 'mindspore/mindspore', repoUrl: 'https://gitee.com/mindspore/mindspore', syncStatus: 'ready', syncMessage: null, lastSuccessAt: '2026-06-30T08:15:00Z', latestReleaseId: 'gt-rel' });
+    await waitFor(() => expect(screen.getByRole('button', { name: '立即同步' })).toBeEnabled());
+  });
 ```
 
 - [ ] **Step 2: 运行单个测试并确认按预期失败**
@@ -92,19 +117,23 @@ import type { GroupView, ProjectView } from '../models/release';
 Run:
 
 ```bash
-npm test -- src/app/App.test.tsx -t "manual sync"
+npm test -- src/app/App.test.tsx -t "manual sync|each project disabled"
 ```
 
-Expected: 两个测试均 FAIL，因为按钮仍保持“立即同步”且没有 `disabled` 状态。
+Expected: 三个测试均 FAIL，因为按钮仍保持“立即同步”且没有按项目保留 `disabled` 状态。
 
 - [ ] **Step 3: 将 mutation pending 状态传给内容页**
 
-在 `src/app/App.tsx` 的 `syncMutation` 后加入当前项目判断，并在 `ContentPage` 调用中传入：
+在 `src/app/App.tsx` 导入 `useIsMutating`，定义共享 mutation key，并按当前项目过滤所有 pending mutation：
 
 ```tsx
-  const syncMutation = useMutation({ mutationFn: (projectId: string) => commands.syncProject(projectId), onSuccess: async () => { await qc.invalidateQueries({ queryKey: ['groups'] }); await qc.invalidateQueries({ queryKey: ['releases', selectedProject?.id] }); } });
-  const selectedProjectIsSyncing = syncMutation.isPending
-    && syncMutation.variables === selectedProject?.id;
+const syncProjectMutationKey = ['sync-project'] as const;
+
+const syncMutation = useMutation({ mutationKey: syncProjectMutationKey, mutationFn: (projectId: string) => commands.syncProject(projectId), onSuccess: async () => { await qc.invalidateQueries({ queryKey: ['groups'] }); await qc.invalidateQueries({ queryKey: ['releases', selectedProject?.id] }); } });
+const selectedProjectIsSyncing = useIsMutating({
+  mutationKey: syncProjectMutationKey,
+  predicate: (mutation) => mutation.state.variables === selectedProject?.id,
+}) > 0;
 ```
 
 将 `content` 分支中的 `ContentPage` 改为：
