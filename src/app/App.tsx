@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, ConfigProvider, Spin } from 'antd';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { create } from 'zustand';
@@ -15,6 +15,7 @@ import { AppNavigation, type AppView } from './AppNavigation';
 
 type UiState = { selectedProjectId: string | null; selectedReleaseId: string | null; setProject(id: string): void; setRelease(id: string): void; reset(): void };
 const useUi = create<UiState>((set) => ({ selectedProjectId: null, selectedReleaseId: null, setProject: (id) => set({ selectedProjectId: id, selectedReleaseId: null }), setRelease: (id) => set({ selectedReleaseId: id }), reset: () => set({ selectedProjectId: null, selectedReleaseId: null }) }));
+const syncProjectMutationKey = ['sync-project'] as const;
 
 export function App() {
   const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
@@ -53,9 +54,11 @@ function AppShell() {
 
   const createGroupMutation = useMutation({ mutationFn: (name: string) => commands.createGroup(name.trim()), onSuccess: async () => { await qc.invalidateQueries({ queryKey: ['groups'] }); } });
   const addMutation = useMutation({ mutationFn: async (input: { groupId: string; source: SourceKind; owner: string; repo: string }) => { const project = await commands.addProject(input.groupId, input.source, input.owner, input.repo); await commands.syncProject(project.id); return project; }, onSuccess: async (project) => { await qc.invalidateQueries({ queryKey: ['groups'] }); ui.setProject(project.id); } });
-  const syncMutation = useMutation({ mutationFn: (projectId: string) => commands.syncProject(projectId), onSuccess: async () => { await qc.invalidateQueries({ queryKey: ['groups'] }); await qc.invalidateQueries({ queryKey: ['releases', selectedProject?.id] }); } });
-  const selectedProjectIsSyncing = syncMutation.isPending
-    && syncMutation.variables === selectedProject?.id;
+  const syncMutation = useMutation({ mutationKey: syncProjectMutationKey, mutationFn: (projectId: string) => commands.syncProject(projectId), onSuccess: async () => { await qc.invalidateQueries({ queryKey: ['groups'] }); await qc.invalidateQueries({ queryKey: ['releases', selectedProject?.id] }); } });
+  const selectedProjectIsSyncing = useIsMutating({
+    mutationKey: syncProjectMutationKey,
+    predicate: (mutation) => mutation.state.variables === selectedProject?.id,
+  }) > 0;
 
   const content = groupsQuery.isLoading ? <section className="content-page content-page--empty" data-testid="content-page"><Spin><div className="loading-panel">{t.loadingProjects}</div></Spin></section>
     : groupsQuery.isError ? <section className="content-page content-page--empty" data-testid="content-page"><Alert type="error" showIcon message={t.projectLoadFailed} description={t.projectLoadFailedDescription} action={<Button autoInsertSpace={false} onClick={() => groupsQuery.refetch()}>{t.retry}</Button>} /></section>

@@ -253,6 +253,41 @@ describe('reading-first workbench redesign', () => {
     syncRequest.reject(new Error('sync failed'));
     await waitFor(() => expect(screen.getByRole('button', { name: '立即同步' })).toBeEnabled());
   });
+
+  it('keeps each project disabled while its own sync remains pending', async () => {
+    const githubSync = (Promise as PromiseWithResolversConstructor).withResolvers<ProjectView>();
+    const giteeSync = (Promise as PromiseWithResolversConstructor).withResolvers<ProjectView>();
+    const syncProject = vi.spyOn(commands, 'syncProject')
+      .mockReturnValueOnce(githubSync.promise)
+      .mockReturnValueOnce(giteeSync.promise);
+    renderApp();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: '立即同步' }));
+    expect(await screen.findByRole('button', { name: '同步中' })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: /mindspore\/mindspore/ }));
+    await screen.findByText('Gitee release body');
+    await user.click(screen.getByRole('button', { name: '立即同步' }));
+    expect(await screen.findByRole('button', { name: '同步中' })).toBeDisabled();
+    expect(syncProject).toHaveBeenNthCalledWith(2, 'gitee');
+
+    await user.click(screen.getByRole('button', { name: /cli\/cli/ }));
+    expect(await screen.findByRole('button', { name: '同步中' })).toBeDisabled();
+    expect(syncProject).toHaveBeenCalledTimes(2);
+
+    githubSync.resolve({
+      id: 'github', groupId: 'desktop', source: 'github', owner: 'cli', repo: 'cli',
+      displayName: 'cli/cli', repoUrl: 'https://github.com/cli/cli', syncStatus: 'ready',
+      syncMessage: null, lastSuccessAt: '2026-06-30T08:15:00Z', latestReleaseId: 'gh-rel',
+    });
+    giteeSync.resolve({
+      id: 'gitee', groupId: 'desktop', source: 'gitee', owner: 'mindspore', repo: 'mindspore',
+      displayName: 'mindspore/mindspore', repoUrl: 'https://gitee.com/mindspore/mindspore', syncStatus: 'ready',
+      syncMessage: null, lastSuccessAt: '2026-06-30T08:15:00Z', latestReleaseId: 'gt-rel',
+    });
+    await waitFor(() => expect(screen.getByRole('button', { name: '立即同步' })).toBeEnabled());
+  });
   it('keeps populated project navigation discoverable when release loading fails', async () => {
     vi.spyOn(commands, 'listReleases').mockRejectedValueOnce(new Error('release load failed'));
 
