@@ -47,10 +47,10 @@ const profiles: TranslationSettingsDraft['aiProfiles'] = [
   },
 ];
 
-const onChange = vi.fn<(value: TranslationSettingsDraft) => void>();
-const onViewedAiProfileChange = vi.fn<(id: string | null) => void>();
-const onViewedProviderChange = vi.fn<(id: TranslationProviderId) => void>();
-const onTestAiProfile = vi.fn<(profileId: string) => Promise<AiTranslationTestResult>>();
+const onChange = vi.fn<[TranslationSettingsDraft], void>();
+const onViewedAiProfileChange = vi.fn<[string | null], void>();
+const onViewedProviderChange = vi.fn<[TranslationProviderId], void>();
+const onTestAiProfile = vi.fn<[string], Promise<AiTranslationTestResult>>();
 
 interface PanelOptions {
   value?: Partial<TranslationSettingsDraft>;
@@ -73,8 +73,8 @@ function createDraft(overrides: Partial<TranslationSettingsDraft> = {}): Transla
 
 function PanelHarness({ options }: { options: PanelOptions }) {
   const [value, setValue] = useState(() => createDraft(options.value));
-  const [viewedAiProfileId, setViewedAiProfileId] = useState(options.viewedAiProfileId ?? value.aiProfiles[0]?.id ?? null);
-  const [viewedProviderId, setViewedProviderId] = useState(options.viewedProviderId ?? value.activeProviderId);
+  const [viewedAiProfileId, setViewedAiProfileId] = useState<string | null>(options.viewedAiProfileId ?? value.aiProfiles[0]?.id ?? null);
+  const [viewedProviderId, setViewedProviderId] = useState<TranslationProviderId>(options.viewedProviderId ?? value.activeProviderId);
   const [errors, setErrors] = useState<TranslationValidationIssue[]>(options.errors ?? []);
 
   return <TranslationSettingsPanel
@@ -222,7 +222,7 @@ describe('TranslationSettingsPanel', () => {
 
     const profileName = screen.getByRole('textbox', { name: /configuration name/i });
     expect(profileName).toHaveFocus();
-    const next = onChange.mock.calls.at(-1)?.[0];
+    const next = onChange.mock.calls[onChange.mock.calls.length - 1]?.[0];
     expect(next?.aiProfiles).toHaveLength(1);
     expect(next?.aiProfiles[0].id).toMatch(/^[0-9a-f-]{36}$/i);
   });
@@ -237,7 +237,7 @@ describe('TranslationSettingsPanel', () => {
     await user.type(screen.getByRole('textbox', { name: /base url/i }), 'http://localhost:11434/v1');
     await user.click(screen.getByRole('button', { name: /test connection/i }));
 
-    const profileId = onChange.mock.calls.at(-1)?.[0].aiProfiles[0].id;
+    const profileId = onChange.mock.calls[onChange.mock.calls.length - 1]?.[0].aiProfiles[0].id;
     expect(onTestAiProfile).toHaveBeenCalledWith(profileId);
     expect(screen.queryByText(/current configuration is invalid/i)).not.toBeInTheDocument();
   });
@@ -477,7 +477,7 @@ describe('TranslationSettingsPanel', () => {
       controlId: translationProviderFieldId('baidu', 'appId'),
     };
     const panelOnChange = vi.fn();
-    const panelOnViewedProviderChange = vi.fn<(id: TranslationProviderId) => void>();
+    const panelOnViewedProviderChange = vi.fn<[TranslationProviderId], void>();
     function ControlledPanel({ errors }: { errors: TranslationValidationIssue[] }) {
       const [viewedAiProfileId, setViewedAiProfileId] = useState<string | null>('profile-a');
       const [viewedProviderId, setViewedProviderId] = useState<TranslationProviderId>('google');
