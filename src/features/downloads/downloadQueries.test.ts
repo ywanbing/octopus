@@ -143,6 +143,21 @@ describe('download snapshot merging', () => {
       'oldest',
     ]);
   });
+
+  it('rejects an event older than the cached snapshot without status ranking', () => {
+    const cached = task({
+      status: 'paused',
+      bytesWritten: 20,
+      updatedAt: '2026-07-13T10:00:01.000Z',
+    });
+    const staleEvent = task({
+      status: 'downloading',
+      bytesWritten: 10,
+      updatedAt: '2026-07-13T10:00:00.000Z',
+    });
+
+    expect(mergeDownloadTask([cached], staleEvent)).toEqual([cached]);
+  });
 });
 
 describe('download event lifecycle', () => {
@@ -219,6 +234,25 @@ describe('download command cache bridge', () => {
 
     client.setQueryData<DownloadTask[]>(downloadsQueryKey, (current) => mergeDownloadTask(current, result));
     expect(client.getQueryData(downloadsQueryKey)).toEqual([result]);
+  });
+
+  it.each([
+    ['downloading at the same timestamp', 'downloading', '2026-07-13T10:00:00.000Z'],
+    ['completed at a later timestamp', 'completed', '2026-07-13T10:00:01.000Z'],
+  ] as const)('does not let a late queued command result overwrite an event that is %s', async (_case, status, updatedAt) => {
+    let resolveCommand!: (result: DownloadTask) => void;
+    const commandResult = new Promise<DownloadTask>((resolve) => {
+      resolveCommand = resolve;
+    });
+    const client = createClient();
+    const command = cacheDownloadCommandResult(client, commandResult);
+    const eventTask = task({ status, updatedAt });
+
+    client.setQueryData<DownloadTask[]>(downloadsQueryKey, (current) => mergeDownloadTask(current, eventTask));
+    resolveCommand(task({ status: 'queued', updatedAt: '2026-07-13T10:00:00.000Z' }));
+    await command;
+
+    expect(client.getQueryData(downloadsQueryKey)).toEqual([eventTask]);
   });
 });
 

@@ -13,6 +13,7 @@ import {
 } from './settingsDraft';
 
 const settingsFixture = {
+  downloadDirectory: 'C:\\Downloads',
   proxyUrl: 'https://proxy.example',
   mirrors: [
     {

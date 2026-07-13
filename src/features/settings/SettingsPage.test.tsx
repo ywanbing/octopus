@@ -18,6 +18,7 @@ vi.mock('../../lib/commands', () => ({
 }));
 
 const loadedSettings = {
+  downloadDirectory: 'C:\\Downloads',
   proxyUrl: 'http://proxy.example:8080',
   mirrors: [
     { id: 'mirror-1', name: 'Primary', urlTemplate: 'https://mirror.example/{url}', enabled: true, sortOrder: 0 },

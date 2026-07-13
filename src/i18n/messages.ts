@@ -109,9 +109,10 @@ export type MessageDictionary = {
   noAssets: string;
   emptyReleaseNotes: string;
   originalDownloadSource: string;
+  downloadStarting: string;
+  downloadQueued: string;
   downloadFailed: string;
   downloadFrom(filename: string, source: string): string;
-  downloadSaved(path: string): string;
   addProjectLoading: string;
   group: string;
   source: string;
@@ -239,9 +240,10 @@ export const messages: Record<Locale, MessageDictionary> = {
     noAssets: '没有附件',
     emptyReleaseNotes: '该版本没有发布说明',
     originalDownloadSource: '原始地址',
+    downloadStarting: '正在加入下载…',
+    downloadQueued: '已加入下载。',
     downloadFailed: '下载失败，请重试。',
     downloadFrom: (filename, source) => `从 ${source} 下载 ${filename}`,
-    downloadSaved: (path) => `已保存到 ${path}`,
     addProjectLoading: '正在创建默认分组，请稍候再添加项目。',
     group: '分组',
     source: '来源',
@@ -374,9 +376,10 @@ export const messages: Record<Locale, MessageDictionary> = {
     noAssets: 'No assets',
     emptyReleaseNotes: 'This release has no notes.',
     originalDownloadSource: 'Original',
+    downloadStarting: 'Adding to downloads…',
+    downloadQueued: 'Added to downloads.',
     downloadFailed: 'Download failed. Try again.',
     downloadFrom: (filename, source) => `Download ${filename} from ${source}`,
-    downloadSaved: (path) => `Saved to ${path}`,
     addProjectLoading: 'Creating the default group. Please wait before adding a project.',
     group: 'Group',
     source: 'Source',

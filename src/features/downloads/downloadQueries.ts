@@ -24,13 +24,20 @@ export const downloadsQueryOptions = queryOptions({
   },
 });
 
+export type DownloadMergeSource = 'event' | 'snapshot';
+
 export function mergeDownloadTask(
   current: readonly DownloadTask[] | undefined,
   changed: DownloadTask,
+  source: DownloadMergeSource = 'event',
 ): DownloadTask[] {
   const tasks = current ?? [];
   const existingIndex = tasks.findIndex(({ id }) => id === changed.id);
   if (existingIndex >= 0) {
+    const timestampComparison = changed.updatedAt.localeCompare(tasks[existingIndex].updatedAt);
+    if (timestampComparison < 0 || (source === 'snapshot' && timestampComparison === 0)) {
+      return tasks.slice();
+    }
     const next = tasks.slice();
     next[existingIndex] = changed;
     return next;
@@ -58,7 +65,7 @@ export async function cacheDownloadCommandResult(
   commandResult: Promise<DownloadTask>,
 ): Promise<DownloadTask> {
   const task = await commandResult;
-  queryClient.setQueryData<DownloadTask[]>(downloadsQueryKey, (current) => mergeDownloadTask(current, task));
+  queryClient.setQueryData<DownloadTask[]>(downloadsQueryKey, (current) => mergeDownloadTask(current, task, 'snapshot'));
   return task;
 }
 
