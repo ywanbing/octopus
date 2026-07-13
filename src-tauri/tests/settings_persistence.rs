@@ -263,6 +263,222 @@ async fn ai_translation_save_round_trips_secret_statuses_without_plaintext() {
 }
 
 #[tokio::test]
+async fn clearing_a_saved_ai_header_removes_metadata_secret_and_runtime_header_and_resaves_cleanly() {
+    let server = MockServer::start_async().await;
+    let stale_header = server
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/v1/chat/completions")
+                .header("x-workspace", "header-secret");
+            then.status(500);
+        })
+        .await;
+    let without_header = server
+        .mock_async(|when, then| {
+            when.method(POST).path("/v1/chat/completions");
+            then.status(200).json_body(json!({
+                "choices": [{ "message": { "content": "header removed" } }]
+            }));
+        })
+        .await;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("octopus.sqlite");
+    let repo = Repository::new_file(&path).await.unwrap();
+    let harness = Harness {
+        runtime: runtime(&repo).await,
+        repo,
+        store: Arc::new(MemoryCredentialStore::default()),
+        save_lock: Arc::new(AsyncMutex::new(())),
+    };
+    let mut configured = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
+    configured.ai_profiles[0].base_url = format!("{}/v1", server.base_url());
+    harness.save_translation(configured).await.unwrap();
+    let mut connection = SqliteConnection::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    let configured_rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM ai_translation_headers WHERE profile_id=? AND id=?",
+    )
+    .bind(PROFILE_ONE_ID)
+    .bind(HEADER_ONE_ID)
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(configured_rows, 1);
+
+    let view = harness
+        .save_translation(clear_header_request(&format!("{}/v1", server.base_url())))
+        .await
+        .unwrap();
+    let canonical = harness.get_settings().await.unwrap();
+    let stored = harness.repo.get_settings().await.unwrap();
+
+    assert!(view.ai_profiles[0].headers.is_empty());
+    assert!(canonical.ai_profiles[0].headers.is_empty());
+    assert!(stored.ai_profiles[0].headers.is_empty());
+    let remaining_rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM ai_translation_headers WHERE profile_id=? AND id=?",
+    )
+    .bind(PROFILE_ONE_ID)
+    .bind(HEADER_ONE_ID)
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(remaining_rows, 0);
+    assert_eq!(
+        harness.store.value(&CredentialKey::AiHeaderValue {
+            profile_id: PROFILE_ONE_ID.into(),
+            header_id: HEADER_ONE_ID.into(),
+        }),
+        None
+    );
+
+    let provider = { harness.runtime.read().await.translation_registry().active_provider() };
+    let result = provider
+        .translate(TranslationRequest {
+            target_language: "zh-CN",
+            title: None,
+            body: "release notes",
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.translated_body, "header removed");
+    stale_header.assert_hits_async(0).await;
+    without_header.assert_hits_async(1).await;
+
+    let resaved = harness
+        .save_translation(translation_request_from_view(&canonical))
+        .await
+        .expect("the canonical state must be valid for a subsequent save");
+    assert!(resaved.ai_profiles[0].headers.is_empty());
+}
+
+#[tokio::test]
+async fn failed_header_credential_deletion_preserves_metadata_secret_and_runtime() {
+    let server = MockServer::start_async().await;
+    let credentialed_request = server
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/v1/chat/completions")
+                .header("x-workspace", "header-secret");
+            then.status(200).json_body(json!({
+                "choices": [{ "message": { "content": "old runtime" } }]
+            }));
+        })
+        .await;
+    let harness = Harness::new().await;
+    let mut configured = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
+    configured.ai_profiles[0].base_url = format!("{}/v1", server.base_url());
+    harness.save_translation(configured).await.unwrap();
+    harness.store.fail_on_operation(1);
+
+    let error = harness
+        .save_translation(clear_header_request(&format!("{}/v1", server.base_url())))
+        .await
+        .expect_err("the injected credential deletion failure must reject the clear");
+
+    assert_eq!(error.code(), "settings_save_failed");
+    assert_eq!(harness.repo.get_settings().await.unwrap().ai_profiles[0].headers.len(), 1);
+    assert_eq!(
+        harness
+            .store
+            .value(&CredentialKey::AiHeaderValue {
+                profile_id: PROFILE_ONE_ID.into(),
+                header_id: HEADER_ONE_ID.into(),
+            })
+            .as_deref(),
+        Some("header-secret")
+    );
+    let provider = { harness.runtime.read().await.translation_registry().active_provider() };
+    let result = provider
+        .translate(TranslationRequest {
+            target_language: "zh-CN",
+            title: None,
+            body: "release notes",
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.translated_body, "old runtime");
+    credentialed_request.assert_hits_async(1).await;
+}
+
+#[tokio::test]
+async fn failed_database_save_after_header_clear_restores_metadata_secret_and_runtime() {
+    let server = MockServer::start_async().await;
+    let credentialed_request = server
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/v1/chat/completions")
+                .header("x-workspace", "header-secret");
+            then.status(200).json_body(json!({
+                "choices": [{ "message": { "content": "old runtime" } }]
+            }));
+        })
+        .await;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("octopus.sqlite");
+    let repo = Repository::new_file(&path).await.unwrap();
+    let harness = Harness {
+        runtime: runtime(&repo).await,
+        repo,
+        store: Arc::new(MemoryCredentialStore::default()),
+        save_lock: Arc::new(AsyncMutex::new(())),
+    };
+    let mut configured = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
+    configured.ai_profiles[0].base_url = format!("{}/v1", server.base_url());
+    harness.save_translation(configured).await.unwrap();
+    let mut connection = SqliteConnection::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER fail_header_clear BEFORE UPDATE ON app_settings BEGIN SELECT RAISE(FAIL, 'injected header clear failure'); END",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    harness.store.reset_operation_count();
+
+    let error = harness
+        .save_translation(clear_header_request(&format!("{}/v1", server.base_url())))
+        .await
+        .expect_err("the injected database failure must reject the clear");
+
+    assert_eq!(error.code(), "settings_save_failed");
+    assert_eq!(harness.store.operation_count(), 2);
+    assert_eq!(harness.repo.get_settings().await.unwrap().ai_profiles[0].headers.len(), 1);
+    let remaining_rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM ai_translation_headers WHERE profile_id=? AND id=?",
+    )
+    .bind(PROFILE_ONE_ID)
+    .bind(HEADER_ONE_ID)
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(remaining_rows, 1);
+    assert_eq!(
+        harness
+            .store
+            .value(&CredentialKey::AiHeaderValue {
+                profile_id: PROFILE_ONE_ID.into(),
+                header_id: HEADER_ONE_ID.into(),
+            })
+            .as_deref(),
+        Some("header-secret")
+    );
+    let provider = { harness.runtime.read().await.translation_registry().active_provider() };
+    let result = provider
+        .translate(TranslationRequest {
+            target_language: "zh-CN",
+            title: None,
+            body: "release notes",
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.translated_body, "old runtime");
+    credentialed_request.assert_hits_async(1).await;
+}
+
+#[tokio::test]
 async fn ai_translation_validation_rejects_invalid_profiles_headers_and_active_selection_atomically() {
     let mut cases = Vec::new();
 
@@ -1951,6 +2167,58 @@ fn ai_translation_request(profile_id: &str, header_id: &str) -> SaveTranslationS
         }],
         active_translation_provider: TranslationProviderId::LibreTranslate,
         translation_providers: provider_inputs(),
+    }
+}
+
+fn clear_header_request(base_url: &str) -> SaveTranslationSettingsRequest {
+    let mut request = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
+    request.ai_profiles[0].base_url = base_url.into();
+    request.ai_profiles[0].api_key = None;
+    request.ai_profiles[0].headers[0].value = None;
+    request.ai_profiles[0].headers[0].clear_value = true;
+    request
+}
+
+fn translation_request_from_view(view: &SettingsView) -> SaveTranslationSettingsRequest {
+    SaveTranslationSettingsRequest {
+        translation_mode: view.translation_mode,
+        active_ai_profile_id: view.active_ai_profile_id.clone(),
+        ai_profiles: view
+            .ai_profiles
+            .iter()
+            .map(|profile| AiProfileInput {
+                id: profile.id.clone(),
+                name: profile.name.clone(),
+                base_url: profile.base_url.clone(),
+                model: profile.model.clone(),
+                api_key: None,
+                clear_api_key: false,
+                headers: profile
+                    .headers
+                    .iter()
+                    .map(|header| AiHeaderInput {
+                        id: header.id.clone(),
+                        name: header.name.clone(),
+                        value: None,
+                        clear_value: false,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        active_translation_provider: view.active_translation_provider,
+        translation_providers: view
+            .translation_providers
+            .iter()
+            .map(|provider| TranslationProviderInput {
+                provider_id: provider.provider_id,
+                endpoint: provider.endpoint.clone(),
+                app_id: provider.app_id.clone(),
+                project_id: provider.project_id.clone(),
+                region: provider.region.clone(),
+                credential: None,
+                clear_credential: false,
+            })
+            .collect(),
     }
 }
 

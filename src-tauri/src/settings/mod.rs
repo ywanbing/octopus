@@ -669,6 +669,7 @@ fn validate_translation(
                 credential_deltas.insert(key, Some(value));
             } else if header.clear_value {
                 credential_deltas.insert(key, None);
+                continue;
             } else if existing_profile
                 .is_none_or(|profile| !profile.headers.iter().any(|saved| saved.id == header.id))
             {
