@@ -1,3 +1,4 @@
+use async_trait::async_trait;
 use crate::db::models::{DownloadFailure, DownloadStatus, DownloadTaskView};
 use crate::db::repository::{Repository, RepositoryError};
 use crate::downloads::{create_download_task, DownloadError};
@@ -5,19 +6,48 @@ use crate::network::NetworkClients;
 use futures_util::StreamExt;
 use std::collections::{HashMap, HashSet};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tempfile::TempPath;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{oneshot, watch, Mutex, RwLock};
 use tokio::task::JoinHandle;
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
+const CLEANUP_MARKER_SUFFIX: &str = ".octopus-cleanup";
+const CLEANUP_LINKED_MARKER_SUFFIX: &str = ".octopus-cleanup-linked";
+const CLEANUP_QUARANTINED_MARKER_SUFFIX: &str = ".octopus-cleanup-quarantined";
+const CLEANUP_ROLLBACK_MARKER_SUFFIX: &str = ".octopus-cleanup-rollback";
+const CLEANUP_COMPLETED_MARKER_SUFFIX: &str = ".octopus-cleanup-completed";
+const CLEANUP_QUARANTINE_SUFFIX: &str = ".octopus-cleanup-quarantine";
 
 pub trait DownloadNotifier: Send + Sync {
     fn notify(&self, task: DownloadTaskView);
+}
+
+#[async_trait]
+pub trait DownloadFileOps: Send + Sync {
+    async fn remove_file(&self, path: &Path) -> io::Result<()>;
+    async fn rename_noclobber(&self, from: &Path, to: &Path) -> io::Result<()>;
+    async fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()>;
+}
+
+struct SystemDownloadFileOps;
+
+#[async_trait]
+impl DownloadFileOps for SystemDownloadFileOps {
+    async fn remove_file(&self, path: &Path) -> io::Result<()> {
+        tokio::fs::remove_file(path).await
+    }
+    async fn rename_noclobber(&self, from: &Path, to: &Path) -> io::Result<()> {
+        rename_noclobber(from, to).await
+    }
+
+
+    async fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+        tokio::fs::hard_link(from, to).await
+    }
 }
 
 pub trait Clock: Send + Sync {
@@ -59,6 +89,8 @@ pub enum DownloadManagerError {
         operation: &'static str,
         status: DownloadStatus,
     },
+    #[error("download cleanup must finish before retry")]
+    CleanupRequired,
     #[error("download worker is not available")]
     ControlUnavailable,
 }
@@ -70,6 +102,7 @@ impl DownloadManagerError {
             Self::Repository(_) => "download_repository_error",
             Self::Setup(error) => error.code(),
             Self::InvalidState { .. } => "invalid_download_state",
+            Self::CleanupRequired => "download_cleanup_required",
             Self::ControlUnavailable => "download_control_unavailable",
         }
     }
@@ -86,6 +119,15 @@ enum DownloadCommand {
 enum WorkerResult {
     Paused,
     Canceled,
+    Completed,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum CleanupMarkerPhase {
+    Prepared,
+    Linked,
+    Quarantined,
+    Rollback,
     Completed,
 }
 
@@ -109,6 +151,7 @@ pub struct DownloadManager {
     controls: Mutex<HashMap<String, DownloadControl>>,
     notifier: Arc<dyn DownloadNotifier>,
     clock: Arc<dyn Clock>,
+    file_ops: Arc<dyn DownloadFileOps>,
 }
 
 impl DownloadManager {
@@ -118,12 +161,29 @@ impl DownloadManager {
         notifier: Arc<dyn DownloadNotifier>,
         clock: Arc<dyn Clock>,
     ) -> Arc<Self> {
+        Self::new_with_file_ops(
+            repo,
+            network,
+            notifier,
+            clock,
+            Arc::new(SystemDownloadFileOps),
+        )
+    }
+
+    pub fn new_with_file_ops(
+        repo: Repository,
+        network: Arc<RwLock<NetworkClients>>,
+        notifier: Arc<dyn DownloadNotifier>,
+        clock: Arc<dyn Clock>,
+        file_ops: Arc<dyn DownloadFileOps>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             repo,
             network,
             controls: Mutex::new(HashMap::new()),
             notifier,
             clock,
+            file_ops,
         })
     }
 
@@ -153,6 +213,15 @@ impl DownloadManager {
                 ],
             )
             .await?;
+        if find_cleanup_marker(Path::new(&previous.temporary_path))
+            .await
+            .map_err(|error| {
+                DownloadManagerError::Repository(RepositoryError::Io(error))
+            })?
+            .is_some()
+        {
+            return Err(DownloadManagerError::CleanupRequired);
+        }
         self.create(&previous.asset_id, &previous.source_id).await
     }
 
@@ -164,16 +233,43 @@ impl DownloadManager {
             .into_iter()
             .map(|record| record.id)
             .collect::<HashSet<_>>();
-        let candidates = self
-            .repo
-            .list_download_tasks()
-            .await?
-            .into_iter()
-            .filter(|task| task.status == DownloadStatus::Interrupted)
-            .collect::<Vec<_>>();
+        let candidates = self.repo.list_download_tasks().await?;
         let mut interrupted = Vec::with_capacity(new_ids.len());
         let mut cleanup_error = None;
         for view in candidates {
+            let marker = match find_cleanup_marker(Path::new(&view.temporary_path)).await {
+                Ok(marker) => marker,
+                Err(error) => {
+                    if cleanup_error.is_none() {
+                        cleanup_error = Some(error);
+                    }
+                    if view.status == DownloadStatus::Interrupted {
+                        interrupted.push(view);
+                    }
+                    continue;
+                }
+            };
+            if let Some((marker, phase)) = marker {
+                let report_interrupted = view.status != DownloadStatus::Completed;
+                if report_interrupted {
+                    self.notifier.notify(view.clone());
+                }
+                if let Err(error) = self
+                    .recover_cleanup_obligation(&view, &marker, phase)
+                    .await
+                {
+                    if cleanup_error.is_none() {
+                        cleanup_error = Some(error);
+                    }
+                }
+                if report_interrupted {
+                    interrupted.push(view);
+                }
+                continue;
+            }
+            if view.status != DownloadStatus::Interrupted {
+                continue;
+            }
             let is_new = new_ids.contains(&view.id);
             if !is_new {
                 match tokio::fs::try_exists(&view.temporary_path).await {
@@ -187,7 +283,11 @@ impl DownloadManager {
                 }
             }
             self.notifier.notify(view.clone());
-            if let Err(error) = tokio::fs::remove_file(&view.temporary_path).await {
+            if let Err(error) = self
+                .file_ops
+                .remove_file(Path::new(&view.temporary_path))
+                .await
+            {
                 if error.kind() != io::ErrorKind::NotFound && cleanup_error.is_none() {
                     cleanup_error = Some(error);
                 }
@@ -199,6 +299,241 @@ impl DownloadManager {
         } else {
             Ok(interrupted)
         }
+    }
+
+    async fn recover_cleanup_obligation(
+        &self,
+        task: &DownloadTaskView,
+        marker: &Path,
+        phase: CleanupMarkerPhase,
+    ) -> io::Result<()> {
+        match phase {
+            CleanupMarkerPhase::Prepared => {
+                let temporary = Path::new(&task.temporary_path);
+                if !tokio::fs::try_exists(temporary).await? {
+                    return Err(cleanup_ownership_error(task));
+                }
+                let linked_marker = cleanup_linked_marker_path(temporary);
+                transition_cleanup_marker(marker, &linked_marker).await?;
+                self.recover_linked_obligation(task, &linked_marker)
+                    .await
+            }
+            CleanupMarkerPhase::Linked => {
+                self.recover_linked_obligation(task, marker).await
+            }
+            CleanupMarkerPhase::Quarantined => {
+                self.recover_quarantined_obligation(task, marker).await
+            }
+            CleanupMarkerPhase::Rollback => {
+                self.recover_rollback_obligation(task, marker).await
+            }
+            CleanupMarkerPhase::Completed => {
+                self.recover_completed_obligation(task, marker).await
+            }
+        }
+    }
+
+    async fn recover_linked_obligation(
+        &self,
+        task: &DownloadTaskView,
+        marker: &Path,
+    ) -> io::Result<()> {
+        let temporary = Path::new(&task.temporary_path);
+        if !tokio::fs::try_exists(temporary).await? {
+            return Err(cleanup_ownership_error(task));
+        }
+        let destination = Path::new(&task.destination_path);
+        if task.status == DownloadStatus::Completed {
+            if !tokio::fs::try_exists(destination).await?
+                || !files_share_identity(temporary, destination).await?
+            {
+                return Err(cleanup_ownership_error(task));
+            }
+            let completed_marker = cleanup_completed_marker_path(temporary);
+            transition_cleanup_marker(marker, &completed_marker).await?;
+            return self
+                .recover_completed_obligation(task, &completed_marker)
+                .await;
+        }
+
+        let quarantine = cleanup_quarantine_path(temporary);
+        let destination_exists = tokio::fs::try_exists(destination).await?;
+        let quarantine_exists = tokio::fs::try_exists(&quarantine).await?;
+        if quarantine_exists {
+            if destination_exists {
+                return Err(quarantine_collision_error(task, &quarantine));
+            }
+            match files_share_identity(temporary, &quarantine).await {
+                Ok(true) => {
+                    let quarantined_marker = cleanup_quarantined_marker_path(temporary);
+                    transition_cleanup_marker(marker, &quarantined_marker).await?;
+                    return self
+                        .recover_quarantined_obligation(task, &quarantined_marker)
+                        .await;
+                }
+                Ok(false) => {
+                    self.file_ops
+                        .rename_noclobber(&quarantine, destination)
+                        .await
+                        .map_err(|error| {
+                            io::Error::new(
+                                error.kind(),
+                                format!(
+                                    "quarantined file for download {} did not match its part and could not be restored without clobbering {}: {error}",
+                                    task.id,
+                                    destination.display()
+                                ),
+                            )
+                        })?;
+                    let rollback_marker = cleanup_rollback_marker_path(temporary);
+                    transition_cleanup_marker(marker, &rollback_marker).await?;
+                    return self
+                        .recover_rollback_obligation(task, &rollback_marker)
+                        .await;
+                }
+                Err(_) => return Err(cleanup_ownership_error(task)),
+            }
+        }
+        if !destination_exists {
+            let rollback_marker = cleanup_rollback_marker_path(temporary);
+            transition_cleanup_marker(marker, &rollback_marker).await?;
+            return self
+                .recover_rollback_obligation(task, &rollback_marker)
+                .await;
+        }
+
+        self.file_ops
+            .rename_noclobber(destination, &quarantine)
+            .await?;
+        let quarantined_marker = cleanup_quarantined_marker_path(temporary);
+        transition_cleanup_marker(marker, &quarantined_marker).await?;
+        self.recover_quarantined_obligation(task, &quarantined_marker)
+            .await
+    }
+
+    async fn recover_quarantined_obligation(
+        &self,
+        task: &DownloadTaskView,
+        marker: &Path,
+    ) -> io::Result<()> {
+        let temporary = Path::new(&task.temporary_path);
+        if !tokio::fs::try_exists(temporary).await? {
+            return Err(cleanup_ownership_error(task));
+        }
+        let quarantine = cleanup_quarantine_path(temporary);
+        if task.status == DownloadStatus::Completed {
+            let destination = Path::new(&task.destination_path);
+            if tokio::fs::try_exists(&quarantine).await? {
+                if !files_share_identity(temporary, &quarantine).await? {
+                    return Err(cleanup_ownership_error(task));
+                }
+                self.file_ops
+                    .rename_noclobber(&quarantine, destination)
+                    .await
+                    .map_err(|error| {
+                        io::Error::new(
+                            error.kind(),
+                            format!(
+                                "completed download {} could not be restored from quarantine without clobbering {}: {error}",
+                                task.id,
+                                destination.display()
+                            ),
+                        )
+                    })?;
+            } else if !tokio::fs::try_exists(destination).await?
+                || !files_share_identity(temporary, destination).await?
+            {
+                return Err(cleanup_ownership_error(task));
+            }
+            let completed_marker = cleanup_completed_marker_path(temporary);
+            transition_cleanup_marker(marker, &completed_marker).await?;
+            return self
+                .recover_completed_obligation(task, &completed_marker)
+                .await;
+        }
+        if !tokio::fs::try_exists(&quarantine).await? {
+            let rollback_marker = cleanup_rollback_marker_path(temporary);
+            transition_cleanup_marker(marker, &rollback_marker).await?;
+            return self
+                .recover_rollback_obligation(task, &rollback_marker)
+                .await;
+        }
+
+        match files_share_identity(temporary, &quarantine).await {
+            Ok(true) => match self.file_ops.remove_file(&quarantine).await {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            },
+            Ok(false) => {
+                let destination = Path::new(&task.destination_path);
+                if let Err(error) = self
+                    .file_ops
+                    .rename_noclobber(&quarantine, destination)
+                    .await
+                {
+                    return Err(io::Error::new(
+                        error.kind(),
+                        format!(
+                            "quarantined file for download {} did not match its part and could not be restored without clobbering {}: {error}",
+                            task.id,
+                            destination.display()
+                        ),
+                    ));
+                }
+            }
+            Err(error) => {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!(
+                        "cannot verify quarantined cleanup object for download {}: {error}",
+                        task.id
+                    ),
+                ))
+            }
+        }
+
+        let rollback_marker = cleanup_rollback_marker_path(temporary);
+        transition_cleanup_marker(marker, &rollback_marker).await?;
+        self.recover_rollback_obligation(task, &rollback_marker)
+            .await
+    }
+
+    async fn recover_rollback_obligation(
+        &self,
+        task: &DownloadTaskView,
+        marker: &Path,
+    ) -> io::Result<()> {
+        match self
+            .file_ops
+            .remove_file(Path::new(&task.temporary_path))
+            .await
+        {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        remove_file_if_exists(marker).await
+    }
+
+    async fn recover_completed_obligation(
+        &self,
+        task: &DownloadTaskView,
+        marker: &Path,
+    ) -> io::Result<()> {
+        if task.status != DownloadStatus::Completed {
+            return Err(cleanup_ownership_error(task));
+        }
+        match self
+            .file_ops
+            .remove_file(Path::new(&task.temporary_path))
+            .await
+        {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        remove_file_if_exists(marker).await
     }
 
     pub async fn pause(&self, task_id: &str) -> Result<DownloadTaskView, DownloadManagerError> {
@@ -493,8 +828,7 @@ impl DownloadManager {
         if part_length > 0 {
             request = request.header(reqwest::header::RANGE, format!("bytes={part_length}-"));
         }
-        let send = request.send();
-        tokio::pin!(send);
+        let mut send = Box::pin(request.send());
         let response = loop {
             tokio::select! {
                 biased;
@@ -505,9 +839,13 @@ impl DownloadManager {
                     let command = *command_rx.borrow_and_update();
                     match command {
                         DownloadCommand::Pause => {
+                            drop(send);
                             return self.pause_task(task_id, task.bytes_written, task.total_bytes, None).await;
                         }
-                        DownloadCommand::Cancel => return self.cancel_task(task_id).await,
+                        DownloadCommand::Cancel => {
+                            drop(send);
+                            return self.cancel_task(task_id).await;
+                        }
                         DownloadCommand::Run => {}
                     }
                 }
@@ -603,9 +941,11 @@ impl DownloadManager {
                     let command = *command_rx.borrow_and_update();
                     match command {
                         DownloadCommand::Pause => {
+                            drop(stream);
                             return self.pause_task(task_id, bytes_written, total, Some(&mut file)).await;
                         }
                         DownloadCommand::Cancel => {
+                            drop(stream);
                             drop(file);
                             return self.cancel_task(task_id).await;
                         }
@@ -647,6 +987,7 @@ impl DownloadManager {
                 }
             }
         }
+        drop(stream);
 
         if expected_body_length.is_some_and(|expected| received != expected) {
             self.rollback_transfer(task_id, &mut file, base_length, task.total_bytes).await?;
@@ -717,7 +1058,33 @@ impl DownloadManager {
             }
         }
         drop(file);
-        persist_noclobber(temporary, destination.clone()).await?;
+        let marker = cleanup_marker_path(&temporary);
+        create_cleanup_marker(&marker).await?;
+        if let Err(link_error) = self.file_ops.hard_link(&temporary, &destination).await {
+            let failure = if link_error.kind() == io::ErrorKind::AlreadyExists {
+                DownloadFailure {
+                    code: "destination_exists".into(),
+                    message: format!("destination already exists: {}", destination.display()),
+                }
+            } else {
+                disk_failure(link_error)
+            };
+            return match remove_file_if_exists(&marker).await {
+                Ok(()) => Err(failure),
+                Err(marker_error) => Err(cleanup_required(format!(
+                    "download link failed ({}); failed to clear cleanup marker ({marker_error})",
+                    failure.message
+                ))),
+            };
+        }
+        let linked_marker = cleanup_linked_marker_path(&temporary);
+        transition_cleanup_marker(&marker, &linked_marker)
+            .await
+            .map_err(|error| {
+                cleanup_required(format!(
+                    "failed to persist linked cleanup phase ({error})"
+                ))
+            })?;
         let completed = match self
             .repo
             .update_download_status(task_id, DownloadStatus::Completed, None)
@@ -725,14 +1092,38 @@ impl DownloadManager {
         {
             Ok(completed) => completed,
             Err(error) => {
-                match tokio::fs::remove_file(&destination).await {
-                    Ok(()) => {}
-                    Err(remove_error) if remove_error.kind() == io::ErrorKind::NotFound => {}
-                    Err(remove_error) => return Err(disk_failure(remove_error)),
+                let rollback_task: DownloadTaskView = self
+                    .repo
+                    .get_download_task(task_id)
+                    .await
+                    .map_err(repository_failure)?
+                    .into();
+                if let Err(cleanup_error) = self
+                    .recover_linked_obligation(&rollback_task, &linked_marker)
+                    .await
+                {
+                    return Err(cleanup_required(format!(
+                        "completed database transition failed ({error}); failed to quarantine and roll back completed file ({cleanup_error})"
+                    )));
                 }
                 return Err(repository_failure(error));
             }
         };
+        let completed_marker = cleanup_completed_marker_path(&temporary);
+        if transition_cleanup_marker(&linked_marker, &completed_marker)
+            .await
+            .is_ok()
+        {
+            match self.file_ops.remove_file(&temporary).await {
+                Ok(()) => {
+                    let _ = remove_file_if_exists(&completed_marker).await;
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    let _ = remove_file_if_exists(&completed_marker).await;
+                }
+                Err(_) => {}
+            }
+        }
         self.notifier.notify(completed);
         Ok(WorkerResult::Completed)
     }
@@ -785,7 +1176,7 @@ impl DownloadManager {
             .get_download_task(task_id)
             .await
             .map_err(repository_failure)?;
-        match tokio::fs::remove_file(&task.temporary_path).await {
+        match self.file_ops.remove_file(Path::new(&task.temporary_path)).await {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(disk_failure(error)),
@@ -802,7 +1193,7 @@ impl DownloadManager {
     async fn fail(&self, task_id: &str, failure: DownloadFailure) {
         if !preserves_part(&failure.code) {
             if let Ok(task) = self.repo.get_download_task(task_id).await {
-                let _ = tokio::fs::remove_file(task.temporary_path).await;
+                let _ = self.file_ops.remove_file(Path::new(&task.temporary_path)).await;
             }
         }
         if let Ok(failed) = self
@@ -815,29 +1206,319 @@ impl DownloadManager {
     }
 }
 
-async fn persist_noclobber(
-    temporary: PathBuf,
-    destination: PathBuf,
-) -> Result<(), DownloadFailure> {
+fn cleanup_marker_path_with_suffix(temporary: &Path, suffix: &str) -> PathBuf {
+    let mut marker = temporary.as_os_str().to_os_string();
+    marker.push(suffix);
+    PathBuf::from(marker)
+}
+
+fn cleanup_marker_path(temporary: &Path) -> PathBuf {
+    cleanup_marker_path_with_suffix(temporary, CLEANUP_MARKER_SUFFIX)
+}
+
+fn cleanup_linked_marker_path(temporary: &Path) -> PathBuf {
+    cleanup_marker_path_with_suffix(temporary, CLEANUP_LINKED_MARKER_SUFFIX)
+}
+
+fn cleanup_quarantined_marker_path(temporary: &Path) -> PathBuf {
+    cleanup_marker_path_with_suffix(temporary, CLEANUP_QUARANTINED_MARKER_SUFFIX)
+}
+
+fn cleanup_rollback_marker_path(temporary: &Path) -> PathBuf {
+    cleanup_marker_path_with_suffix(temporary, CLEANUP_ROLLBACK_MARKER_SUFFIX)
+}
+
+fn cleanup_completed_marker_path(temporary: &Path) -> PathBuf {
+    cleanup_marker_path_with_suffix(temporary, CLEANUP_COMPLETED_MARKER_SUFFIX)
+}
+
+fn cleanup_quarantine_path(temporary: &Path) -> PathBuf {
+    cleanup_marker_path_with_suffix(temporary, CLEANUP_QUARANTINE_SUFFIX)
+}
+
+async fn find_cleanup_marker(
+    temporary: &Path,
+) -> io::Result<Option<(PathBuf, CleanupMarkerPhase)>> {
+    let candidates = [
+        (cleanup_marker_path(temporary), CleanupMarkerPhase::Prepared),
+        (
+            cleanup_linked_marker_path(temporary),
+            CleanupMarkerPhase::Linked,
+        ),
+        (
+            cleanup_quarantined_marker_path(temporary),
+            CleanupMarkerPhase::Quarantined,
+        ),
+        (
+            cleanup_rollback_marker_path(temporary),
+            CleanupMarkerPhase::Rollback,
+        ),
+        (
+            cleanup_completed_marker_path(temporary),
+            CleanupMarkerPhase::Completed,
+        ),
+    ];
+    let mut found = None;
+    for (path, phase) in candidates {
+        if tokio::fs::try_exists(&path).await? {
+            if found.is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "multiple cleanup markers exist for {}",
+                        temporary.display()
+                    ),
+                ));
+            }
+            found = Some((path, phase));
+        }
+    }
+    Ok(found)
+}
+
+async fn transition_cleanup_marker(from: &Path, to: &Path) -> io::Result<()> {
+    rename_noclobber(from, to).await?;
+    tokio::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(to)
+        .await?
+        .sync_all()
+        .await
+}
+
+async fn create_cleanup_marker(marker: &Path) -> Result<(), DownloadFailure> {
+    let file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(marker)
+        .await
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                cleanup_required(format!(
+                    "cleanup marker already exists: {}",
+                    marker.display()
+                ))
+            } else {
+                disk_failure(error)
+            }
+        })?;
+    file.sync_all().await.map_err(disk_failure)
+}
+
+async fn remove_file_if_exists(path: &Path) -> io::Result<()> {
+    match tokio::fs::remove_file(path).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn cleanup_required(message: String) -> DownloadFailure {
+    DownloadFailure {
+        code: "cleanup_required".into(),
+        message,
+    }
+}
+
+
+fn cleanup_ownership_error(task: &DownloadTaskView) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("cannot prove cleanup ownership for download {}", task.id),
+    )
+}
+
+fn quarantine_collision_error(task: &DownloadTaskView, quarantine: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!(
+            "cleanup quarantine already exists for download {}: {}",
+            task.id,
+            quarantine.display()
+        ),
+    )
+}
+
+#[cfg(windows)]
+async fn rename_noclobber(from: &Path, to: &Path) -> io::Result<()> {
+    let from = from.to_owned();
+    let to = to.to_owned();
+    tokio::task::spawn_blocking(move || windows_rename_noclobber(&from, &to))
+        .await
+        .map_err(|error| io::Error::other(format!("file quarantine task failed: {error}")))?
+}
+
+#[cfg(windows)]
+fn windows_rename_noclobber(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    let mut from = from.as_os_str().encode_wide().collect::<Vec<_>>();
+    let mut to = to.as_os_str().encode_wide().collect::<Vec<_>>();
+    from.push(0);
+    to.push(0);
+    let result = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0x0000_0008) };
+    if result == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn rename_noclobber(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let sync_path = to.to_owned();
+
+    let from = std::ffi::CString::new(from.as_os_str().as_bytes()).map_err(|_| {
+        io::Error::new(io::ErrorKind::InvalidInput, "source path contains NUL")
+    })?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes()).map_err(|_| {
+        io::Error::new(io::ErrorKind::InvalidInput, "destination path contains NUL")
+    })?;
+    let result = unsafe { renameat2(-100, from.as_ptr(), -100, to.as_ptr(), 1) };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    sync_parent_directory(&sync_path).await
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+async fn rename_noclobber(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let sync_path = to.to_owned();
+
+    let from = std::ffi::CString::new(from.as_os_str().as_bytes()).map_err(|_| {
+        io::Error::new(io::ErrorKind::InvalidInput, "source path contains NUL")
+    })?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes()).map_err(|_| {
+        io::Error::new(io::ErrorKind::InvalidInput, "destination path contains NUL")
+    })?;
+    let result = unsafe { renamex_np(from.as_ptr(), to.as_ptr(), 0x0000_0004) };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    sync_parent_directory(&sync_path).await
+}
+
+#[cfg(unix)]
+async fn sync_parent_directory(path: &Path) -> io::Result<()> {
+    let parent = path.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("path has no parent directory: {}", path.display()),
+        )
+    })?;
+    let parent = parent.to_owned();
+    tokio::task::spawn_blocking(move || std::fs::File::open(parent)?.sync_all())
+        .await
+        .map_err(|error| io::Error::other(format!("directory sync task failed: {error}")))?
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos", target_os = "ios")))]
+async fn rename_noclobber(_from: &Path, _to: &Path) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "atomic no-clobber rename is unsupported on this platform",
+    ))
+}
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" {
+    fn renameat2(
+        old_directory: i32,
+        old_path: *const std::ffi::c_char,
+        new_directory: i32,
+        new_path: *const std::ffi::c_char,
+        flags: u32,
+    ) -> i32;
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+unsafe extern "C" {
+    fn renamex_np(
+        old_path: *const std::ffi::c_char,
+        new_path: *const std::ffi::c_char,
+        flags: u32,
+    ) -> i32;
+}
+
+#[cfg(unix)]
+async fn files_share_identity(left: &Path, right: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+
+    let left = tokio::fs::metadata(left).await?;
+    let right = tokio::fs::metadata(right).await?;
+    Ok(left.dev() == right.dev() && left.ino() == right.ino())
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct WindowsFileTime {
+    low: u32,
+    high: u32,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct WindowsFileInformation {
+    attributes: u32,
+    creation_time: WindowsFileTime,
+    last_access_time: WindowsFileTime,
+    last_write_time: WindowsFileTime,
+    volume_serial_number: u32,
+    file_size_high: u32,
+    file_size_low: u32,
+    number_of_links: u32,
+    file_index_high: u32,
+    file_index_low: u32,
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetFileInformationByHandle(
+        file: *mut std::ffi::c_void,
+        information: *mut WindowsFileInformation,
+    ) -> i32;
+    fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+}
+
+#[cfg(windows)]
+fn windows_file_identity(path: &Path) -> io::Result<(u32, u64)> {
+    use std::os::windows::io::AsRawHandle;
+
+    let file = std::fs::File::open(path)?;
+    let mut information = std::mem::MaybeUninit::<WindowsFileInformation>::uninit();
+    let result = unsafe {
+        GetFileInformationByHandle(file.as_raw_handle(), information.as_mut_ptr())
+    };
+    if result == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let information = unsafe { information.assume_init() };
+    let index =
+        (u64::from(information.file_index_high) << 32) | u64::from(information.file_index_low);
+    Ok((information.volume_serial_number, index))
+}
+
+#[cfg(windows)]
+async fn files_share_identity(left: &Path, right: &Path) -> io::Result<bool> {
+    let left = left.to_owned();
+    let right = right.to_owned();
     tokio::task::spawn_blocking(move || {
-        TempPath::from_path(temporary)
-            .persist_noclobber(&destination)
-            .map_err(|error| {
-                if error.error.kind() == io::ErrorKind::AlreadyExists {
-                    DownloadFailure {
-                        code: "destination_exists".into(),
-                        message: format!("destination already exists: {}", destination.display()),
-                    }
-                } else {
-                    disk_failure(error.error)
-                }
-            })
+        Ok(windows_file_identity(&left)? == windows_file_identity(&right)?)
     })
     .await
-    .map_err(|error| DownloadFailure {
-        code: "disk_error".into(),
-        message: format!("file persistence task failed: {error}"),
-    })?
+    .map_err(|error| io::Error::other(format!("file identity task failed: {error}")))?
+}
+
+#[cfg(not(any(unix, windows)))]
+async fn files_share_identity(_left: &Path, _right: &Path) -> io::Result<bool> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "filesystem identity comparison is unsupported on this platform",
+    ))
 }
 
 fn repository_failure(error: RepositoryError) -> DownloadFailure {
@@ -904,6 +1585,10 @@ fn control_closed_failure() -> DownloadFailure {
 fn preserves_part(code: &str) -> bool {
     matches!(
         code,
-        "temporary_length_mismatch" | "content_range_mismatch" | "content_length_mismatch"
+        "temporary_length_mismatch"
+            | "content_range_mismatch"
+            | "content_length_mismatch"
+            | "cleanup_required"
+            | "destination_exists"
     )
 }

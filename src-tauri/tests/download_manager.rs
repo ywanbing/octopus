@@ -1,23 +1,25 @@
+use async_trait::async_trait;
 use octopus_lib::db::models::{
     DownloadFailure, DownloadStatus, DownloadTaskView, NewDownloadTask,
 };
 use octopus_lib::db::repository::{Repository, RepositoryError};
 use octopus_lib::downloads::create_download_task;
-use octopus_lib::download_manager::{Clock, DownloadManager, DownloadManagerError, DownloadNotifier};
+use octopus_lib::download_manager::{Clock, DownloadFileOps, DownloadManager, DownloadManagerError, DownloadNotifier};
 use octopus_lib::network::NetworkClients;
 use octopus_lib::providers::{CanonicalAsset, CanonicalRelease, SourceKind};
 use octopus_lib::settings::SettingsRecord;
 use sqlx::{Connection, SqliteConnection};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex as StdMutex};
 use std::thread;
 use std::time::Duration;
-use tokio::sync::RwLock;
+use tokio::sync::{Notify, RwLock};
 #[cfg(windows)]
 use std::process::Command;
 
@@ -577,11 +579,11 @@ async fn worker_returns_queued_then_downloads_and_completes_without_frontend_lif
     assert_eq!(queued.status, DownloadStatus::Queued);
     assert!(!Path::new(&queued.destination_path).exists());
     let completed = wait_for_status(&repo, &queued.id, DownloadStatus::Completed).await;
+    wait_for_control_removal(&manager, &queued.id).await;
     assert_eq!(completed.bytes_written, payload.len() as u64);
     assert_eq!(completed.total_bytes, Some(payload.len() as u64));
     assert_eq!(fs::read(&completed.destination_path).unwrap(), *payload);
     assert!(!Path::new(&completed.temporary_path).exists());
-    wait_for_control_removal(&manager, &queued.id).await;
     assert_eq!(
         notifier.statuses(&queued.id),
         vec![
@@ -1180,7 +1182,7 @@ async fn failure_on_final_name_race_is_no_clobber_and_keeps_external_file() {
 
     assert_eq!(failed.error_code.as_deref(), Some("destination_exists"));
     assert_eq!(fs::read(&task.destination_path).unwrap(), b"external winner");
-    assert!(!Path::new(&task.temporary_path).exists());
+    assert!(Path::new(&task.temporary_path).is_file());
 }
 
 #[tokio::test]
@@ -1515,6 +1517,636 @@ async fn completed_db_transition_failure_removes_the_persisted_final_file() {
     assert!(!Path::new(&task.temporary_path).exists());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn completion_cleanup_obligation_survives_double_rollback_failure_and_recovery() {
+    let payload = Arc::new(vec![0x68; 8 * 1_024]);
+    let payload_for_server = payload.clone();
+    let server = LocalHttpServer::start(move |_request, mut stream| {
+        write_response(
+            &mut stream,
+            "200 OK",
+            &[("Content-Length", payload_for_server.len().to_string())],
+            &[payload_for_server.as_slice()],
+            Duration::ZERO,
+        );
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let (_unused, repo, _notifier, asset_id) = manager_fixture(
+        &server.url("/cleanup-obligation"),
+        directory.path(),
+        Arc::new(StepClock::new(0, 250)),
+    )
+    .await;
+    let settings = repo.get_settings().await.unwrap();
+    let notifier = Arc::new(FinalProgressBarrierNotifier::default());
+    let file_ops = Arc::new(FaultingFileOps::default());
+    let manager = DownloadManager::new_with_file_ops(
+        repo.clone(),
+        Arc::new(RwLock::new(NetworkClients::build(&settings).unwrap())),
+        notifier.clone(),
+        Arc::new(StepClock::new(0, 250)),
+        file_ops.clone(),
+    );
+    let task = manager.create(&asset_id, "original").await.unwrap();
+    notifier.wait_until_blocked().await;
+    file_ops.fail_rollback_for(PathBuf::from(&task.destination_path));
+    repo.update_download_status(&task.id, DownloadStatus::Paused, None)
+        .await
+        .unwrap();
+    notifier.release();
+
+    let pending = wait_for_status(&repo, &task.id, DownloadStatus::Failed).await;
+    wait_for_control_removal(&manager, &task.id).await;
+    let marker = cleanup_linked_marker_for_test(&task.temporary_path);
+    assert_eq!(pending.error_code.as_deref(), Some("cleanup_required"));
+    assert!(notifier.cleanup_obligation.load(Ordering::SeqCst));
+    assert!(Path::new(&task.destination_path).is_file());
+    assert!(Path::new(&task.temporary_path).is_file());
+    assert!(marker.is_file());
+    assert_eq!(
+        manager.retry(&task.id).await.unwrap_err().code(),
+        "download_cleanup_required"
+    );
+
+    let recovering = DownloadManager::new_with_file_ops(
+        repo.clone(),
+        Arc::new(RwLock::new(NetworkClients::build(&settings).unwrap())),
+        notifier,
+        Arc::new(StepClock::new(0, 250)),
+        file_ops.clone(),
+    );
+    assert!(recovering.recover_interrupted().await.is_err());
+    assert!(Path::new(&task.destination_path).is_file());
+    assert!(marker.is_file());
+    assert_eq!(
+        recovering.retry(&task.id).await.unwrap_err().code(),
+        "download_cleanup_required"
+    );
+
+    file_ops.allow_rollback();
+    let recovered = recovering.recover_interrupted().await.unwrap();
+    assert_eq!(
+        recovered
+            .iter()
+            .map(|task| task.id.as_str())
+            .collect::<Vec<_>>(),
+        vec![task.id.as_str()]
+    );
+    assert!(!Path::new(&task.destination_path).exists());
+    assert!(!Path::new(&task.temporary_path).exists());
+    assert!(!marker.exists());
+
+    let retried = recovering.retry(&task.id).await.unwrap();
+    let completed = wait_for_status(&repo, &retried.id, DownloadStatus::Completed).await;
+    wait_for_control_removal(&recovering, &retried.id).await;
+    assert_eq!(fs::read(&completed.destination_path).unwrap(), *payload);
+    assert_no_cleanup_markers_for_test(&completed.temporary_path);
+}
+
+#[tokio::test]
+async fn prepared_cleanup_without_part_never_deletes_an_external_destination() {
+    let server = LocalHttpServer::start(move |_request, mut stream| {
+        write_response(
+            &mut stream,
+            "200 OK",
+            &[("Content-Length", "4".into())],
+            &[b"data"],
+            Duration::ZERO,
+        );
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let (manager, repo, _notifier, asset_id) = manager_fixture(
+        &server.url("/prepared-external"),
+        directory.path(),
+        Arc::new(StepClock::new(0, 250)),
+    )
+    .await;
+    let task = create_download_task(&repo, &asset_id, "original")
+        .await
+        .unwrap();
+    fs::remove_file(&task.temporary_path).unwrap();
+    fs::write(&task.destination_path, b"external winner").unwrap();
+    let marker = cleanup_marker_for_test(&task.temporary_path);
+    fs::write(&marker, b"").unwrap();
+
+    assert!(manager.recover_interrupted().await.is_err());
+    assert_eq!(fs::read(&task.destination_path).unwrap(), b"external winner");
+    assert!(!Path::new(&task.temporary_path).exists());
+    assert!(marker.is_file());
+    assert_eq!(
+        manager.retry(&task.id).await.unwrap_err().code(),
+        "download_cleanup_required"
+    );
+}
+
+#[tokio::test]
+async fn prepared_and_linked_crash_points_recover_owned_hard_links() {
+    let server = LocalHttpServer::start(move |_request, mut stream| {
+        write_response(
+            &mut stream,
+            "200 OK",
+            &[("Content-Length", "4".into())],
+            &[b"data"],
+            Duration::ZERO,
+        );
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let (manager, repo, _notifier, asset_id) = manager_fixture(
+        &server.url("/linked-recovery"),
+        directory.path(),
+        Arc::new(StepClock::new(0, 250)),
+    )
+    .await;
+
+    for suffix in [".octopus-cleanup", ".octopus-cleanup-linked"] {
+        let task = create_download_task(&repo, &asset_id, "original")
+            .await
+            .unwrap();
+        fs::write(&task.temporary_path, b"owned payload").unwrap();
+        fs::hard_link(&task.temporary_path, &task.destination_path).unwrap();
+        let marker = PathBuf::from(format!("{}{suffix}", task.temporary_path));
+        fs::write(&marker, b"").unwrap();
+
+        let recovered = manager.recover_interrupted().await.unwrap();
+
+        assert!(recovered.iter().any(|view| view.id == task.id));
+        assert!(!Path::new(&task.destination_path).exists());
+        assert!(!Path::new(&task.temporary_path).exists());
+        assert!(!marker.exists());
+    }
+
+    let rollback = create_download_task(&repo, &asset_id, "original")
+        .await
+        .unwrap();
+    fs::write(&rollback.temporary_path, b"rollback payload").unwrap();
+    let rollback_marker = PathBuf::from(format!(
+        "{}.octopus-cleanup-rollback",
+        rollback.temporary_path
+    ));
+    fs::write(&rollback_marker, b"").unwrap();
+
+    manager.recover_interrupted().await.unwrap();
+
+    assert!(!Path::new(&rollback.destination_path).exists());
+    assert!(!Path::new(&rollback.temporary_path).exists());
+    assert!(!rollback_marker.exists());
+}
+
+#[tokio::test]
+async fn completed_crash_phase_keeps_destination_and_retires_part() {
+    let server = LocalHttpServer::start(move |_request, mut stream| {
+        write_response(
+            &mut stream,
+            "200 OK",
+            &[("Content-Length", "4".into())],
+            &[b"data"],
+            Duration::ZERO,
+        );
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let (manager, repo, _notifier, asset_id) = manager_fixture(
+        &server.url("/completed-phase"),
+        directory.path(),
+        Arc::new(StepClock::new(0, 250)),
+    )
+    .await;
+    for suffix in [
+        ".octopus-cleanup-linked",
+        ".octopus-cleanup-completed",
+    ] {
+        let task = create_download_task(&repo, &asset_id, "original")
+            .await
+            .unwrap();
+        fs::write(&task.temporary_path, b"completed payload").unwrap();
+        fs::hard_link(&task.temporary_path, &task.destination_path).unwrap();
+        repo.mark_download_started(&task.id, None).await.unwrap();
+        repo.update_download_status(&task.id, DownloadStatus::Completed, None)
+            .await
+            .unwrap();
+        let marker = PathBuf::from(format!("{}{suffix}", task.temporary_path));
+        fs::write(&marker, b"").unwrap();
+
+        manager.recover_interrupted().await.unwrap();
+
+        assert_eq!(fs::read(&task.destination_path).unwrap(), b"completed payload");
+        assert!(!Path::new(&task.temporary_path).exists());
+        assert!(!marker.exists());
+    }
+
+    let quarantined = create_download_task(&repo, &asset_id, "original")
+        .await
+        .unwrap();
+    fs::write(&quarantined.temporary_path, b"completed quarantine").unwrap();
+    fs::hard_link(
+        &quarantined.temporary_path,
+        &quarantined.destination_path,
+    )
+    .unwrap();
+    repo.mark_download_started(&quarantined.id, None)
+        .await
+        .unwrap();
+    repo.update_download_status(&quarantined.id, DownloadStatus::Completed, None)
+        .await
+        .unwrap();
+    let quarantine = cleanup_quarantine_for_test(&quarantined.temporary_path);
+    fs::rename(&quarantined.destination_path, &quarantine).unwrap();
+    let marker = PathBuf::from(format!(
+        "{}.octopus-cleanup-quarantined",
+        quarantined.temporary_path
+    ));
+    fs::write(&marker, b"").unwrap();
+
+    manager.recover_interrupted().await.unwrap();
+
+    assert_eq!(
+        fs::read(&quarantined.destination_path).unwrap(),
+        b"completed quarantine"
+    );
+    assert!(!Path::new(&quarantined.temporary_path).exists());
+    assert!(!quarantine.exists());
+    assert!(!marker.exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rollback_operates_on_quarantine_after_external_replaces_final_name() {
+    let payload = Arc::new(vec![0x79; 8 * 1_024]);
+    let payload_for_server = payload.clone();
+    let server = LocalHttpServer::start(move |_request, mut stream| {
+        write_response(
+            &mut stream,
+            "200 OK",
+            &[("Content-Length", payload_for_server.len().to_string())],
+            &[payload_for_server.as_slice()],
+            Duration::ZERO,
+        );
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let (_unused, repo, _notifier, asset_id) = manager_fixture(
+        &server.url("/quarantine-race"),
+        directory.path(),
+        Arc::new(StepClock::new(0, 250)),
+    )
+    .await;
+    let settings = repo.get_settings().await.unwrap();
+    let notifier = Arc::new(FinalProgressBarrierNotifier::default());
+    let file_ops = Arc::new(FaultingFileOps::default());
+    let manager = DownloadManager::new_with_file_ops(
+        repo.clone(),
+        Arc::new(RwLock::new(NetworkClients::build(&settings).unwrap())),
+        notifier.clone(),
+        Arc::new(StepClock::new(0, 250)),
+        file_ops.clone(),
+    );
+    let task = manager.create(&asset_id, "original").await.unwrap();
+    notifier.wait_until_blocked().await;
+    file_ops.replace_final_during_rollback(
+        PathBuf::from(&task.destination_path),
+        b"external replacement".to_vec(),
+    );
+    repo.update_download_status(&task.id, DownloadStatus::Paused, None)
+        .await
+        .unwrap();
+    notifier.release();
+
+    let failed = wait_for_status(&repo, &task.id, DownloadStatus::Failed).await;
+    wait_for_control_removal(&manager, &task.id).await;
+
+    assert_eq!(failed.error_code.as_deref(), Some("repository_error"));
+    assert_eq!(fs::read(&task.destination_path).unwrap(), b"external replacement");
+    assert!(!Path::new(&task.temporary_path).exists());
+    assert!(!cleanup_quarantine_for_test(&task.temporary_path).exists());
+    assert_no_cleanup_markers_for_test(&task.temporary_path);
+}
+
+#[tokio::test]
+async fn startup_recovery_operates_on_quarantine_after_external_replaces_final_name() {
+    let server = LocalHttpServer::start(move |_request, mut stream| {
+        write_response(
+            &mut stream,
+            "200 OK",
+            &[("Content-Length", "4".into())],
+            &[b"data"],
+            Duration::ZERO,
+        );
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let (_unused, repo, _notifier, asset_id) = manager_fixture(
+        &server.url("/startup-quarantine-race"),
+        directory.path(),
+        Arc::new(StepClock::new(0, 250)),
+    )
+    .await;
+    let task = create_download_task(&repo, &asset_id, "original")
+        .await
+        .unwrap();
+    fs::write(&task.temporary_path, b"owned payload").unwrap();
+    fs::hard_link(&task.temporary_path, &task.destination_path).unwrap();
+    let marker = cleanup_linked_marker_for_test(&task.temporary_path);
+    fs::write(&marker, b"").unwrap();
+    let settings = repo.get_settings().await.unwrap();
+    let file_ops = Arc::new(FaultingFileOps::default());
+    file_ops.replace_final_during_rollback(
+        PathBuf::from(&task.destination_path),
+        b"external replacement".to_vec(),
+    );
+    let manager = DownloadManager::new_with_file_ops(
+        repo,
+        Arc::new(RwLock::new(NetworkClients::build(&settings).unwrap())),
+        Arc::new(RecordingNotifier::default()),
+        Arc::new(StepClock::new(0, 250)),
+        file_ops,
+    );
+
+    manager.recover_interrupted().await.unwrap();
+
+    assert_eq!(fs::read(&task.destination_path).unwrap(), b"external replacement");
+    assert!(!Path::new(&task.temporary_path).exists());
+    assert!(!cleanup_quarantine_for_test(&task.temporary_path).exists());
+    assert_no_cleanup_markers_for_test(&task.temporary_path);
+}
+
+#[tokio::test]
+async fn mismatched_quarantine_and_new_final_winner_are_both_preserved() {
+    let server = LocalHttpServer::start(move |_request, mut stream| {
+        write_response(
+            &mut stream,
+            "200 OK",
+            &[("Content-Length", "4".into())],
+            &[b"data"],
+            Duration::ZERO,
+        );
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let (_unused, repo, _notifier, asset_id) = manager_fixture(
+        &server.url("/mismatched-quarantine"),
+        directory.path(),
+        Arc::new(StepClock::new(0, 250)),
+    )
+    .await;
+    let task = create_download_task(&repo, &asset_id, "original")
+        .await
+        .unwrap();
+    fs::write(&task.temporary_path, b"owned payload").unwrap();
+    fs::write(&task.destination_path, b"external before quarantine").unwrap();
+    let marker = cleanup_linked_marker_for_test(&task.temporary_path);
+    fs::write(&marker, b"").unwrap();
+    let settings = repo.get_settings().await.unwrap();
+    let file_ops = Arc::new(FaultingFileOps::default());
+    file_ops.replace_final_during_rollback(
+        PathBuf::from(&task.destination_path),
+        b"new external winner".to_vec(),
+    );
+    let manager = DownloadManager::new_with_file_ops(
+        repo.clone(),
+        Arc::new(RwLock::new(NetworkClients::build(&settings).unwrap())),
+        Arc::new(RecordingNotifier::default()),
+        Arc::new(StepClock::new(0, 250)),
+        file_ops,
+    );
+
+    let error = manager.recover_interrupted().await.unwrap_err();
+
+    assert!(error.to_string().contains("could not be restored without clobbering"));
+    assert_eq!(fs::read(&task.destination_path).unwrap(), b"new external winner");
+    assert_eq!(
+        fs::read(cleanup_quarantine_for_test(&task.temporary_path)).unwrap(),
+        b"external before quarantine"
+    );
+    assert_eq!(fs::read(&task.temporary_path).unwrap(), b"owned payload");
+    assert!(PathBuf::from(format!(
+        "{}.octopus-cleanup-quarantined",
+        task.temporary_path
+    ))
+    .exists());
+    assert_eq!(
+        manager.retry(&task.id).await.unwrap_err().code(),
+        "download_cleanup_required"
+    );
+}
+
+#[tokio::test]
+async fn linked_recovery_resumes_after_destination_was_quarantined_before_phase_change() {
+    let server = LocalHttpServer::start(move |_request, mut stream| {
+        write_response(
+            &mut stream,
+            "200 OK",
+            &[("Content-Length", "4".into())],
+            &[b"data"],
+            Duration::ZERO,
+        );
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let (manager, repo, _notifier, asset_id) = manager_fixture(
+        &server.url("/quarantine-crash"),
+        directory.path(),
+        Arc::new(StepClock::new(0, 250)),
+    )
+    .await;
+    let task = create_download_task(&repo, &asset_id, "original")
+        .await
+        .unwrap();
+    fs::write(&task.temporary_path, b"owned payload").unwrap();
+    fs::hard_link(&task.temporary_path, &task.destination_path).unwrap();
+    let marker = cleanup_linked_marker_for_test(&task.temporary_path);
+    fs::write(&marker, b"").unwrap();
+    let quarantine = cleanup_quarantine_for_test(&task.temporary_path);
+    fs::rename(&task.destination_path, &quarantine).unwrap();
+
+    manager.recover_interrupted().await.unwrap();
+
+    assert!(!Path::new(&task.destination_path).exists());
+    assert!(!Path::new(&task.temporary_path).exists());
+    assert!(!quarantine.exists());
+    assert!(!marker.exists());
+}
+
+#[tokio::test]
+async fn linked_recovery_never_overwrites_a_preexisting_quarantine() {
+    let server = LocalHttpServer::start(move |_request, mut stream| {
+        write_response(
+            &mut stream,
+            "200 OK",
+            &[("Content-Length", "4".into())],
+            &[b"data"],
+            Duration::ZERO,
+        );
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let (manager, repo, _notifier, asset_id) = manager_fixture(
+        &server.url("/quarantine-exists"),
+        directory.path(),
+        Arc::new(StepClock::new(0, 250)),
+    )
+    .await;
+    let task = create_download_task(&repo, &asset_id, "original")
+        .await
+        .unwrap();
+    fs::write(&task.temporary_path, b"owned payload").unwrap();
+    fs::hard_link(&task.temporary_path, &task.destination_path).unwrap();
+    let marker = cleanup_linked_marker_for_test(&task.temporary_path);
+    fs::write(&marker, b"").unwrap();
+    let quarantine = cleanup_quarantine_for_test(&task.temporary_path);
+    fs::write(&quarantine, b"external quarantine").unwrap();
+
+    assert!(manager.recover_interrupted().await.is_err());
+    assert_eq!(fs::read(&task.destination_path).unwrap(), b"owned payload");
+    assert_eq!(fs::read(&task.temporary_path).unwrap(), b"owned payload");
+    assert_eq!(fs::read(&quarantine).unwrap(), b"external quarantine");
+    assert!(marker.exists());
+    assert_eq!(
+        manager.retry(&task.id).await.unwrap_err().code(),
+        "download_cleanup_required"
+    );
+}
+
+#[derive(Clone, Copy)]
+enum ControlAction {
+    Pause,
+    Cancel,
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pre_response_cancel_releases_connection_before_canceled_notification() {
+    assert_control_releases_connection_before_notification(false, ControlAction::Cancel).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn streaming_cancel_releases_connection_before_canceled_notification() {
+    assert_control_releases_connection_before_notification(true, ControlAction::Cancel).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pre_response_pause_releases_connection_before_paused_notification() {
+    assert_control_releases_connection_before_notification(false, ControlAction::Pause).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn streaming_pause_releases_connection_before_paused_notification() {
+    assert_control_releases_connection_before_notification(true, ControlAction::Pause).await;
+}
+
+async fn assert_control_releases_connection_before_notification(
+    send_response: bool,
+    action: ControlAction,
+) {
+    let (started_tx, started_rx) = mpsc::channel();
+    let (disconnected_tx, disconnected_rx) = mpsc::channel();
+    let (probe_tx, probe_rx) = mpsc::channel();
+    let probe_rx = StdMutex::new(Some(probe_rx));
+    let disconnected = Arc::new(AtomicBool::new(false));
+    let disconnected_for_server = disconnected.clone();
+    let server = LocalHttpServer::start(move |_request, mut stream| {
+        if send_response {
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 1073741824\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+            stream.write_all(&vec![0x7a; 1_024]).unwrap();
+        } else {
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1073741824\r\n")
+                .unwrap();
+        }
+        stream.flush().unwrap();
+        started_tx.send(()).unwrap();
+        probe_rx
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+            .expect("server probe must be released once")
+            .recv()
+            .unwrap();
+        let block = [0x7a; 64 * 1_024];
+        while stream.write_all(&block).is_ok() {}
+        disconnected_for_server.store(true, Ordering::SeqCst);
+        disconnected_tx.send(()).unwrap();
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("control-order.sqlite");
+    let file_repo = Repository::new_file(&database).await.unwrap();
+    let (_unused, repo, _notifier, asset_id) = manager_fixture_with_repo(
+        file_repo,
+        &server.url(if send_response {
+            "/stream-control"
+        } else {
+            "/connect-control"
+        }),
+        directory.path(),
+        Arc::new(StepClock::new(0, 0)),
+    )
+    .await;
+    let settings = repo.get_settings().await.unwrap();
+    let expected = match action {
+        ControlAction::Pause => DownloadStatus::Paused,
+        ControlAction::Cancel => DownloadStatus::Canceled,
+    };
+    let (notified_tx, notified_rx) = mpsc::channel();
+    let notifier = Arc::new(DisconnectBeforeStatusNotifier::new(
+        disconnected,
+        expected,
+        notified_tx,
+    ));
+    let manager = DownloadManager::new(
+        repo.clone(),
+        Arc::new(RwLock::new(NetworkClients::build(&settings).unwrap())),
+        notifier.clone(),
+        Arc::new(StepClock::new(0, 0)),
+    );
+    let task = manager.create(&asset_id, "original").await.unwrap();
+    wait_for_channel(started_rx, "server did not observe request").await;
+    if send_response {
+        wait_for_temp_len(&task.temporary_path, 1).await;
+    }
+
+    wait_for_status(&repo, &task.id, DownloadStatus::Downloading).await;
+    let mut write_lock =
+        SqliteConnection::connect(&format!("sqlite:{}", database.display()))
+            .await
+            .unwrap();
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut write_lock)
+        .await
+        .unwrap();
+    let control_manager = manager.clone();
+    let task_id = task.id.clone();
+    let control = tokio::spawn(async move {
+        match action {
+            ControlAction::Pause => control_manager.pause(&task_id).await,
+            ControlAction::Cancel => control_manager.cancel(&task_id).await,
+        }
+    });
+    probe_tx.send(()).unwrap();
+
+    wait_for_channel(
+        disconnected_rx,
+        "client connection remained open while the terminal DB transition was locked",
+    )
+    .await;
+    let locked_task: (String, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT status,error_code,error_message FROM download_tasks WHERE id=?",
+    )
+    .bind(&task.id)
+    .fetch_one(&mut write_lock)
+    .await
+    .unwrap();
+    assert_eq!(locked_task.0, "downloading", "locked snapshot: {locked_task:?}");
+    sqlx::query("COMMIT")
+        .execute(&mut write_lock)
+        .await
+        .unwrap();
+
+    let controlled = control.await.unwrap().unwrap();
+    wait_for_channel(notified_rx, "control notification was not emitted").await;
+    assert_eq!(controlled.status, expected);
+    assert!(notifier.notified_after_disconnect.load(Ordering::SeqCst));
+    match action {
+        ControlAction::Pause => assert!(Path::new(&task.temporary_path).is_file()),
+        ControlAction::Cancel => assert!(!Path::new(&task.temporary_path).exists()),
+    }
+    assert!(!Path::new(&task.destination_path).exists());
+}
+
 #[tokio::test]
 async fn recovery_retries_cleanup_for_an_already_interrupted_task() {
     let server = LocalHttpServer::start(move |_request, mut stream| {
@@ -1549,22 +2181,204 @@ async fn recovery_retries_cleanup_for_an_already_interrupted_task() {
 }
 
 #[derive(Default)]
+struct FaultingFileOps {
+    rollback_target: StdMutex<Option<PathBuf>>,
+    fail_rollback: AtomicBool,
+    replacement: StdMutex<Option<(PathBuf, Vec<u8>)>>,
+}
+
+impl FaultingFileOps {
+    fn fail_rollback_for(&self, path: PathBuf) {
+        *self
+            .rollback_target
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(path);
+        self.fail_rollback.store(true, Ordering::SeqCst);
+    }
+
+    fn allow_rollback(&self) {
+        self.fail_rollback.store(false, Ordering::SeqCst);
+    }
+
+    fn replace_final_during_rollback(&self, path: PathBuf, contents: Vec<u8>) {
+        *self
+            .replacement
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((path, contents));
+    }
+
+    fn take_replacement(&self, path: &Path) -> Option<Vec<u8>> {
+        let mut replacement = self
+            .replacement
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if replacement
+            .as_ref()
+            .is_some_and(|(target, _)| target == path)
+        {
+            replacement.take().map(|(_, contents)| contents)
+        } else {
+            None
+        }
+    }
+
+    fn rejects(&self, path: &Path) -> bool {
+        self.fail_rollback.load(Ordering::SeqCst)
+            && self
+                .rollback_target
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .as_deref()
+                == Some(path)
+    }
+}
+
+#[async_trait]
+impl DownloadFileOps for FaultingFileOps {
+    async fn remove_file(&self, path: &Path) -> io::Result<()> {
+        if let Some(replacement) = self.take_replacement(path) {
+            tokio::fs::remove_file(path).await?;
+            tokio::fs::write(path, replacement).await?;
+            tokio::fs::remove_file(path).await
+        } else if self.rejects(path) {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "injected destination delete denial",
+            ))
+        } else {
+            tokio::fs::remove_file(path).await
+        }
+    }
+
+    async fn rename_noclobber(&self, from: &Path, to: &Path) -> io::Result<()> {
+        if self.rejects(from) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "injected destination quarantine denial",
+            ));
+        }
+        tokio::fs::hard_link(from, to).await?;
+        tokio::fs::remove_file(from).await?;
+        if let Some(replacement) = self.take_replacement(from) {
+            tokio::fs::write(from, replacement).await?;
+        }
+        Ok(())
+    }
+
+
+    async fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+        tokio::fs::hard_link(from, to).await
+    }
+}
+
+struct DisconnectBeforeStatusNotifier {
+    disconnected: Arc<AtomicBool>,
+    expected: DownloadStatus,
+    notified_tx: StdMutex<Option<mpsc::Sender<()>>>,
+    notified_after_disconnect: AtomicBool,
+}
+
+impl DisconnectBeforeStatusNotifier {
+    fn new(
+        disconnected: Arc<AtomicBool>,
+        expected: DownloadStatus,
+        notified_tx: mpsc::Sender<()>,
+    ) -> Self {
+        Self {
+            disconnected,
+            expected,
+            notified_tx: StdMutex::new(Some(notified_tx)),
+            notified_after_disconnect: AtomicBool::new(false),
+        }
+    }
+}
+
+impl DownloadNotifier for DisconnectBeforeStatusNotifier {
+    fn notify(&self, task: DownloadTaskView) {
+        if task.status == self.expected {
+            assert!(
+                self.disconnected.load(Ordering::SeqCst),
+                "control notification preceded client connection release"
+            );
+            self.notified_after_disconnect
+                .store(true, Ordering::SeqCst);
+            self.notified_tx
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take()
+                .expect("control notification must be emitted once")
+                .send(())
+                .unwrap();
+        }
+    }
+}
+
+async fn wait_for_channel(receiver: mpsc::Receiver<()>, message: &'static str) {
+    tokio::task::spawn_blocking(move || {
+        receiver
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap_or_else(|_| panic!("{message}"));
+    })
+    .await
+    .unwrap();
+}
+
+fn cleanup_marker_for_test(temporary_path: &str) -> PathBuf {
+    PathBuf::from(format!("{temporary_path}.octopus-cleanup"))
+}
+
+fn cleanup_linked_marker_for_test(temporary_path: &str) -> PathBuf {
+    PathBuf::from(format!("{temporary_path}.octopus-cleanup-linked"))
+}
+
+fn cleanup_quarantine_for_test(temporary_path: &str) -> PathBuf {
+    PathBuf::from(format!("{temporary_path}.octopus-cleanup-quarantine"))
+}
+
+
+fn assert_no_cleanup_markers_for_test(temporary_path: &str) {
+    for suffix in [
+        ".octopus-cleanup",
+        ".octopus-cleanup-linked",
+        ".octopus-cleanup-quarantined",
+        ".octopus-cleanup-rollback",
+        ".octopus-cleanup-completed",
+    ] {
+        assert!(!PathBuf::from(format!("{temporary_path}{suffix}")).exists());
+    }
+}
+
+#[derive(Default)]
 struct FinalProgressBarrierNotifier {
     blocked: AtomicBool,
-    released: AtomicBool,
+    blocked_notify: Notify,
+    released: StdMutex<bool>,
+    released_condvar: Condvar,
+    cleanup_obligation: AtomicBool,
 }
 
 impl FinalProgressBarrierNotifier {
     async fn wait_until_blocked(&self) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while !self.blocked.load(Ordering::SeqCst) {
-            assert!(tokio::time::Instant::now() < deadline, "final progress notifier was not reached");
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let notified = self.blocked_notify.notified();
+                if self.blocked.load(Ordering::SeqCst) {
+                    return;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .expect("final progress notifier was not reached");
     }
 
+
     fn release(&self) {
-        self.released.store(true, Ordering::SeqCst);
+        *self
+            .released
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+        self.released_condvar.notify_all();
     }
 }
 
@@ -1575,9 +2389,20 @@ impl DownloadNotifier for FinalProgressBarrierNotifier {
             && task.total_bytes == Some(task.bytes_written)
         {
             self.blocked.store(true, Ordering::SeqCst);
-            while !self.released.load(Ordering::SeqCst) {
-                thread::sleep(Duration::from_millis(1));
+            self.blocked_notify.notify_waiters();
+            let mut released = self
+                .released
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            while !*released {
+                released = self
+                    .released_condvar
+                    .wait(released)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
             }
+        }
+        if task.error_code.as_deref() == Some("cleanup_required") {
+            self.cleanup_obligation.store(true, Ordering::SeqCst);
         }
     }
 }
@@ -1685,10 +2510,34 @@ async fn manager_fixture(
     Arc<RecordingNotifier>,
     String,
 ) {
-    let repo = Repository::new_in_memory().await.unwrap();
+    manager_fixture_with_repo(
+        Repository::new_in_memory().await.unwrap(),
+        download_url,
+        directory,
+        clock,
+    )
+    .await
+}
+
+async fn manager_fixture_with_repo(
+    repo: Repository,
+    download_url: &str,
+    directory: &Path,
+    clock: Arc<dyn Clock>,
+) -> (
+    Arc<DownloadManager>,
+    Repository,
+    Arc<RecordingNotifier>,
+    String,
+) {
     let group = repo.ensure_default_group().await.unwrap();
     let project = repo
-        .add_or_move_project(&group.id, SourceKind::Github, "octocat", "octopus-manager")
+        .add_or_move_project(
+            &group.id,
+            SourceKind::Github,
+            "octocat",
+            "octopus-manager",
+        )
         .await
         .unwrap();
     let release = CanonicalRelease {
@@ -1712,7 +2561,10 @@ async fn manager_fixture(
             download_count: Some(0),
         }],
     };
-    let release_id = repo.upsert_release_with_assets(&project.id, &release).await.unwrap();
+    let release_id = repo
+        .upsert_release_with_assets(&project.id, &release)
+        .await
+        .unwrap();
     let mut settings = SettingsRecord::default();
     settings.download_directory = Some(directory.to_string_lossy().into_owned());
     repo.persist_settings(&settings).await.unwrap();
@@ -1724,7 +2576,9 @@ async fn manager_fixture(
         notifier.clone(),
         clock,
     );
-    let asset_id = repo.get_release(&release_id).await.unwrap().assets[0].id.clone();
+    let asset_id = repo.get_release(&release_id).await.unwrap().assets[0]
+        .id
+        .clone();
     (manager, repo, notifier, asset_id)
 }
 
@@ -1781,27 +2635,24 @@ impl LocalHttpServer {
         handler: impl Fn(HttpRequest, TcpStream) + Send + Sync + 'static,
     ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_for_thread = stop.clone();
         let handler = Arc::new(handler);
-        let accept_thread = thread::spawn(move || {
-            while !stop_for_thread.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok((mut stream, _)) => {
-                        let handler = handler.clone();
-                        thread::spawn(move || {
-                            if let Some(request) = read_request(&mut stream) {
-                                handler(request, stream);
-                            }
-                        });
+        let accept_thread = thread::spawn(move || loop {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    if stop_for_thread.load(Ordering::SeqCst) {
+                        break;
                     }
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(2));
-                    }
-                    Err(error) => panic!("local HTTP server accept failed: {error}"),
+                    let handler = handler.clone();
+                    thread::spawn(move || {
+                        if let Some(request) = read_request(&mut stream) {
+                            handler(request, stream);
+                        }
+                    });
                 }
+                Err(error) => panic!("local HTTP server accept failed: {error}"),
             }
         });
         Self {
@@ -1819,6 +2670,7 @@ impl LocalHttpServer {
 impl Drop for LocalHttpServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(self.address);
         if let Some(accept_thread) = self.accept_thread.take() {
             accept_thread.join().unwrap();
         }
