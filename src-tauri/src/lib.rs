@@ -1,5 +1,6 @@
 pub mod db;
 pub mod downloads;
+pub mod download_manager;
 pub mod network;
 pub mod providers;
 pub mod sync;

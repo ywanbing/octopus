@@ -686,6 +686,24 @@ impl Repository {
         self.download_update_result(id, DownloadStatus::Downloading, result.rows_affected()).await
     }
 
+    pub async fn reset_download_progress(
+        &self,
+        id: &str,
+        bytes: u64,
+        total: Option<u64>,
+    ) -> Result<DownloadTaskView, RepositoryError> {
+        let bytes = sqlite_download_bytes(bytes)?;
+        let total = total.map(sqlite_download_bytes).transpose()?;
+        let result = sqlx::query("UPDATE download_tasks SET bytes_written=?,total_bytes=?,updated_at=? WHERE id=? AND status='downloading'")
+            .bind(bytes)
+            .bind(total)
+            .bind(now())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        self.download_update_result(id, DownloadStatus::Downloading, result.rows_affected()).await
+    }
+
     pub async fn update_download_status(
         &self,
         id: &str,
@@ -706,7 +724,7 @@ impl Repository {
                 let (code, message) = error
                     .map(|failure| (Some(failure.code), Some(failure.message)))
                     .unwrap_or((None, None));
-                sqlx::query("UPDATE download_tasks SET status='failed',error_code=?,error_message=?,completed_at=?,updated_at=? WHERE id=? AND status='downloading'")
+                sqlx::query("UPDATE download_tasks SET status='failed',error_code=?,error_message=?,completed_at=?,updated_at=? WHERE id=? AND status IN ('queued','downloading','paused','interrupted')")
                     .bind(code).bind(message).bind(&timestamp).bind(&timestamp).bind(id).execute(&self.pool).await?
             }
             DownloadStatus::Canceled => {
@@ -879,7 +897,7 @@ fn row_to_project_view(row: sqlx::sqlite::SqliteRow) -> Result<ProjectView, Repo
     })
 }
 fn now() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
+    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 fn checksum(body: &str) -> String {
     format!("{:x}", Sha256::digest(body.as_bytes()))
