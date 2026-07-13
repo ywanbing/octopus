@@ -367,7 +367,7 @@ async fn seed_fixture(directory: &Path) {
         .find(|provider| provider.provider_id == TranslationProviderId::LibreTranslate)
         .unwrap()
         .endpoint = Some(LOCAL_ENDPOINT.into());
-    repo.save_settings(&SettingsRecord {
+    repo.persist_settings(&SettingsRecord {
         proxy_url: None,
         mirrors: vec![MirrorSetting {
             id: "local-fixture-mirror".into(),

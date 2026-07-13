@@ -7,6 +7,24 @@ export type MessageDictionary = {
   mainMenu: string;
   projects: string;
   settings: string;
+  settingsCategories: string;
+  generalSettings: string;
+  generalSettingsDescription: string;
+  networkSettingsDescription: string;
+  downloadSources: string;
+  downloadSourcesDescription: string;
+  translationSettingsDescription: string;
+  translationProviders: string;
+  defaultTranslationProvider: string;
+  saveNetworkSettings: string;
+  saveDownloadSources: string;
+  saveTranslationSettings: string;
+  saveAndSwitch: string;
+  discardChanges: string;
+  unsavedCategoryTitle(name: string): string;
+  unsavedCategoryDescription(current: string, target: string): string;
+  editMirror(index: number, name: string): string;
+  unsavedCategoryStatus(name: string): string;
   workspace: string;
   addProject: string;
   createGroup: string;
@@ -47,7 +65,6 @@ export type MessageDictionary = {
   credentialMissing: string;
   credentialUnavailable: string;
   clearSavedCredential(provider: string): string;
-  saveSettings: string;
   savingSettings: string;
   settingsSaved: string;
   projectNavigation: string;
@@ -120,6 +137,24 @@ export const messages: Record<Locale, MessageDictionary> = {
     mainMenu: '主菜单',
     projects: '项目',
     settings: '设置',
+    settingsCategories: '设置分类',
+    generalSettings: '常规',
+    generalSettingsDescription: '应用语言与基础偏好',
+    networkSettingsDescription: '配置 Octopus 的外部连接方式',
+    downloadSources: '下载源',
+    downloadSourcesDescription: '按顺序管理下载镜像',
+    translationSettingsDescription: '选择默认服务，并分别维护各服务凭据',
+    translationProviders: '翻译服务商',
+    defaultTranslationProvider: '默认翻译服务',
+    saveNetworkSettings: '保存网络设置',
+    saveDownloadSources: '保存下载源设置',
+    saveTranslationSettings: '保存翻译设置',
+    saveAndSwitch: '保存并切换',
+    discardChanges: '放弃修改',
+    unsavedCategoryTitle: (name) => `保存${name}设置？`,
+    unsavedCategoryDescription: (current, target) => `${current}存在未保存的修改。切换到${target}前，请保存或放弃这些修改。`,
+    editMirror: (index, name) => `编辑镜像 ${index}：${name}`,
+    unsavedCategoryStatus: (name) => `${name}有未保存的修改`,
     workspace: '工作区',
     addProject: '添加项目',
     createGroup: '新建分组',
@@ -160,7 +195,6 @@ export const messages: Record<Locale, MessageDictionary> = {
     credentialMissing: '凭据未配置',
     credentialUnavailable: '无法读取凭据状态',
     clearSavedCredential: (provider) => `清除已保存的 ${provider} 凭据`,
-    saveSettings: '保存设置',
     savingSettings: '正在保存设置',
     settingsSaved: '设置已保存',
     projectNavigation: '项目导航',
@@ -238,6 +272,24 @@ export const messages: Record<Locale, MessageDictionary> = {
     mainMenu: 'Main menu',
     projects: 'Projects',
     settings: 'Settings',
+    settingsCategories: 'Settings categories',
+    generalSettings: 'General',
+    generalSettingsDescription: 'Language and basic preferences',
+    networkSettingsDescription: 'Configure how Octopus connects externally',
+    downloadSources: 'Download sources',
+    downloadSourcesDescription: 'Manage download mirrors in order',
+    translationSettingsDescription: 'Choose a default service and manage each provider',
+    translationProviders: 'Translation providers',
+    defaultTranslationProvider: 'Default translation provider',
+    saveNetworkSettings: 'Save network settings',
+    saveDownloadSources: 'Save download sources',
+    saveTranslationSettings: 'Save translation settings',
+    saveAndSwitch: 'Save and switch',
+    discardChanges: 'Discard changes',
+    unsavedCategoryTitle: (name) => `Save ${name} settings?`,
+    unsavedCategoryDescription: (current, target) => `${current} has unsaved changes. Save or discard them before switching to ${target}.`,
+    editMirror: (index, name) => `Edit mirror ${index}: ${name}`,
+    unsavedCategoryStatus: (name) => `${name} has unsaved changes`,
     workspace: 'Workspace',
     addProject: 'Add project',
     createGroup: 'New group',
@@ -278,7 +330,6 @@ export const messages: Record<Locale, MessageDictionary> = {
     credentialMissing: 'Credential missing',
     credentialUnavailable: 'Credential status unavailable',
     clearSavedCredential: (provider) => `Clear saved ${provider} credential`,
-    saveSettings: 'Save settings',
     savingSettings: 'Saving settings',
     settingsSaved: 'Settings saved',
     projectNavigation: 'Project navigation',

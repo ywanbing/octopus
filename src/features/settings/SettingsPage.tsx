@@ -1,370 +1,295 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Radio } from 'antd';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n/I18nProvider';
-import type { LocaleMode } from '../../i18n/messages';
-import { getSettings, saveSettings } from '../../lib/commands';
-import type {
-  MirrorSettings,
-  SaveSettingsRequest,
-  Settings,
-  TranslationProviderId,
-  TranslationProviderSettings,
-} from '../../models/settings';
+import {
+  getSettings,
+  saveMirrorSettings,
+  saveNetworkSettings,
+  saveTranslationSettings,
+} from '../../lib/commands';
+import type { Settings, TranslationProviderId } from '../../models/settings';
+import { GeneralSettingsPanel } from './GeneralSettingsPanel';
+import { MirrorSettingsPanel } from './MirrorSettingsPanel';
+import { NetworkSettingsPanel } from './NetworkSettingsPanel';
+import { SettingsCategoryNav } from './SettingsCategoryNav';
+import {
+  buildMirrorRequest,
+  buildNetworkRequest,
+  buildTranslationRequest,
+  createSettingsDraft,
+  isCategoryDirty,
+  reconcileCategorySaveSuccess,
+  resetCategoryDraft,
+  type PersistedSettingsCategory,
+  type SettingsCategory,
+  type SettingsDraft,
+} from './settingsDraft';
+import {
+  missingTranslationFields,
+  TranslationSettingsPanel,
+  type ProviderField,
+  translationProviderFieldId,
+} from './TranslationSettingsPanel';
+import { UnsavedSettingsDialog } from './UnsavedSettingsDialog';
 
-type ProviderDraft = TranslationProviderSettings & {
-  credential: string;
-  clearCredential: boolean;
+export type CategorySaveState = {
+  status: 'idle' | 'saving' | 'saved' | 'error';
+  errorMessage: string | null;
 };
 
-type SettingsDraft = {
-  proxyUrl: string;
-  mirrors: MirrorSettings[];
-  activeTranslationProvider: TranslationProviderId;
-  translationProviders: ProviderDraft[];
+const initialSaveStates: Record<PersistedSettingsCategory, CategorySaveState> = {
+  network: { status: 'idle', errorMessage: null },
+  mirrors: { status: 'idle', errorMessage: null },
+  translation: { status: 'idle', errorMessage: null },
 };
 
-const providerNames: Record<TranslationProviderId, string> = {
-  libretranslate: 'LibreTranslate',
-  baidu: 'Baidu',
-  google: 'Google',
-  microsoft: 'Microsoft',
-};
-
-type ProviderField = 'endpoint' | 'appId' | 'projectId' | 'region' | 'credential';
-
-const providerFields: Record<TranslationProviderId, ProviderField[]> = {
-  libretranslate: ['endpoint', 'credential'],
-  baidu: ['appId', 'credential'],
-  google: ['projectId', 'credential'],
-  microsoft: ['region', 'credential'],
-};
-
-const requiredProviderFields: Record<TranslationProviderId, ProviderField[]> = {
-  libretranslate: ['endpoint'],
-  baidu: ['appId', 'credential'],
-  google: ['projectId', 'credential'],
-  microsoft: ['credential'],
-};
-
-function providerFieldId(providerId: TranslationProviderId, field: ProviderField): string {
-  return `translation-${providerId}-${field}`;
-}
-
-function hasProviderFieldValue(provider: ProviderDraft, field: ProviderField): boolean {
-  if (field === 'credential') {
-    return !provider.clearCredential && (Boolean(provider.credential.trim()) || provider.credentialStatus === 'configured');
+function loadErrorMessage(error: unknown, fallback: string): string {
+  if (typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string') {
+    return error.message;
   }
-  return Boolean(provider[field]?.trim());
-}
-
-function createDraft(settings: Settings): SettingsDraft {
-  return {
-    proxyUrl: settings.proxyUrl ?? '',
-    mirrors: settings.mirrors.map((mirror) => ({ ...mirror })),
-    activeTranslationProvider: settings.activeTranslationProvider,
-    translationProviders: settings.translationProviders.map((provider) => ({
-      ...provider,
-      credential: '',
-      clearCredential: false,
-    })),
-  };
-}
-
-function errorMessage(error: unknown, fallback: string): string {
-  if (error instanceof Error) return error.message;
-  if (typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string') return error.message;
-  return fallback;
-}
-function saveErrorMessage(error: unknown, fallback: string): string {
-  if (typeof error === 'object' && error !== null && 'code' in error && 'message' in error && typeof error.message === 'string') return error.message;
   return fallback;
 }
 
-
-function isValidProxyUrl(value: string): boolean {
-  const trimmed = value.trim();
-  if (!trimmed) return true;
-  try {
-    const parsed = new URL(trimmed);
-    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.username && !parsed.password;
-  } catch {
-    return false;
+function commandErrorMessage(error: unknown, fallback: string): string {
+  if (typeof error === 'object' && error !== null && 'code' in error && 'message' in error && typeof error.message === 'string') {
+    return error.message;
   }
+  return fallback;
 }
 
 export function SettingsPage() {
-  const { mode, setMode, t } = useI18n();
+  const { t } = useI18n();
   const queryClient = useQueryClient();
   const settingsQuery = useQuery({ queryKey: ['settings'], queryFn: getSettings });
+  const [activeCategory, setActiveCategory] = useState<SettingsCategory>('general');
   const [draft, setDraft] = useState<SettingsDraft | null>(null);
-  const editRevision = useRef(0);
-  const [saveSucceeded, setSaveSucceeded] = useState(false);
+  const [baseline, setBaseline] = useState<SettingsDraft | null>(null);
+  const draftRef = useRef<SettingsDraft | null>(null);
+  const baselineRef = useRef<SettingsDraft | null>(null);
+  const [pendingCategory, setPendingCategory] = useState<SettingsCategory | null>(null);
+  const pendingTrigger = useRef<HTMLButtonElement | null>(null);
+  const [saveStates, setSaveStates] = useState(initialSaveStates);
+  const editRevisions = useRef<Record<PersistedSettingsCategory, number>>({ network: 0, mirrors: 0, translation: 0 });
   const [proxyError, setProxyError] = useState(false);
   const [providerErrors, setProviderErrors] = useState<Partial<Record<ProviderField, boolean>>>({});
+  const [viewedProvider, setViewedProvider] = useState<TranslationProviderId | null>(null);
+  const proxyInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (settingsQuery.data) setDraft((current) => current ?? createDraft(settingsQuery.data));
+    if (!settingsQuery.data || draftRef.current) return;
+    const loaded = createSettingsDraft(settingsQuery.data);
+    draftRef.current = loaded;
+    baselineRef.current = loaded;
+    setDraft(loaded);
+    setBaseline(loaded);
+    setViewedProvider(loaded.activeTranslationProvider);
   }, [settingsQuery.data]);
 
-  const saveMutation = useMutation({
-    mutationFn: ({ request }: { request: SaveSettingsRequest; revision: number }) => saveSettings(request),
-    onSuccess: (settings, submission) => {
-      queryClient.setQueryData(['settings'], settings);
-      void queryClient.invalidateQueries({ queryKey: ['releases'] });
-      if (editRevision.current === submission.revision) {
-        setDraft(createDraft(settings));
-        setSaveSucceeded(true);
+
+  const saving = Object.values(saveStates).some((state) => state.status === 'saving');
+  const dirty = draft && baseline ? isCategoryDirty(activeCategory, draft, baseline) : false;
+
+  const editCategory = (category: PersistedSettingsCategory, update: (current: SettingsDraft) => SettingsDraft) => {
+    editRevisions.current[category] += 1;
+    setSaveStates((current) => current[category].status === 'saving'
+      ? current
+      : { ...current, [category]: { status: 'idle', errorMessage: null } });
+    setDraft((current) => {
+      if (!current) return current;
+      const next = update(current);
+      draftRef.current = next;
+      return next;
+    });
+  };
+
+  const closeDialogAndRestoreFocus = () => {
+    const trigger = pendingTrigger.current;
+    setPendingCategory(null);
+    pendingTrigger.current = null;
+    window.setTimeout(() => trigger?.focus(), 0);
+  };
+
+  const applySaveSuccess = (
+    category: PersistedSettingsCategory,
+    submitted: SettingsDraft,
+    submittedRevision: number,
+    canonical: Settings,
+    target: SettingsCategory | null,
+  ) => {
+    queryClient.setQueryData(['settings'], canonical);
+    if (category !== 'mirrors') void queryClient.invalidateQueries({ queryKey: ['releases'] });
+
+    const current = draftRef.current ?? submitted;
+    const reconciled = reconcileCategorySaveSuccess(category, current, submitted, canonical);
+    draftRef.current = reconciled.draft;
+    baselineRef.current = reconciled.baseline;
+    setDraft(reconciled.draft);
+    setBaseline(reconciled.baseline);
+
+    const unchanged = editRevisions.current[category] === submittedRevision;
+    setSaveStates((states) => ({
+      ...states,
+      [category]: unchanged
+        ? { status: 'saved', errorMessage: null }
+        : { status: 'idle', errorMessage: null },
+    }));
+    if (target) {
+      const trigger = pendingTrigger.current;
+      if (unchanged) setActiveCategory(target);
+      setPendingCategory(null);
+      pendingTrigger.current = null;
+      window.setTimeout(() => trigger?.focus(), 0);
+    }
+  };
+
+  const saveCategory = async (category: PersistedSettingsCategory, target: SettingsCategory | null = null) => {
+    const submitted = draftRef.current;
+    if (!submitted || saving) return;
+    if (category === 'network') {
+      const trimmed = submitted.proxyUrl.trim();
+      let valid = !trimmed;
+      if (trimmed) {
+        try {
+          const parsed = new URL(trimmed);
+          valid = (parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.username && !parsed.password;
+        } catch {
+          valid = false;
+        }
       }
-    },
-  });
+      if (!valid) {
+        setProxyError(true);
+        if (target) {
+          setPendingCategory(null);
+          pendingTrigger.current = null;
+        }
+        window.setTimeout(() => proxyInput.current?.focus(), 0);
+        return;
+      }
+      setProxyError(false);
+    }
+    if (category === 'translation') {
+      const missing = missingTranslationFields(submitted.activeTranslationProvider, submitted.translationProviders);
+      if (missing.length) {
+        setViewedProvider(submitted.activeTranslationProvider);
+        setProviderErrors(Object.fromEntries(missing.map((field) => [field, true])));
+        if (target) {
+          setPendingCategory(null);
+          pendingTrigger.current = null;
+        }
+        window.setTimeout(() => {
+          document.getElementById(translationProviderFieldId(submitted.activeTranslationProvider, missing[0]))?.focus();
+        }, 0);
+        return;
+      }
+      setProviderErrors({});
+    }
 
-  const editDraft = (update: (current: SettingsDraft) => SettingsDraft) => {
-    setSaveSucceeded(false);
-    editRevision.current += 1;
-    setDraft((current) => current ? update(current) : current);
-  };
-
-  const updateMirror = (index: number, patch: Partial<MirrorSettings>) => {
-    editDraft((current) => ({
-      ...current,
-      mirrors: current.mirrors.map((mirror, mirrorIndex) => mirrorIndex === index ? { ...mirror, ...patch } : mirror),
-    }));
-  };
-
-  const updateProvider = (providerId: TranslationProviderId, patch: Partial<ProviderDraft>) => {
-    editDraft((current) => ({
-      ...current,
-      translationProviders: current.translationProviders.map((provider) =>
-        provider.providerId === providerId ? { ...provider, ...patch } : provider),
-    }));
-  };
-
-  const editProvider = (providerId: TranslationProviderId, field: ProviderField, value: string) => {
-    setProviderErrors((current) => ({ ...current, [field]: false }));
-    updateProvider(providerId, field === 'credential'
-      ? { credential: value, clearCredential: false }
-      : { [field]: value });
-  };
-
-  const addMirror = () => {
-    editDraft((current) => {
-      const sortOrder = current.mirrors.reduce((maximum, mirror) => Math.max(maximum, mirror.sortOrder), -1) + 1;
-      return {
+    const submittedRevision = editRevisions.current[category];
+    setSaveStates((current) => ({ ...current, [category]: { status: 'saving', errorMessage: null } }));
+    try {
+      const canonical = category === 'network'
+        ? await saveNetworkSettings(buildNetworkRequest(submitted))
+        : category === 'mirrors'
+          ? await saveMirrorSettings(buildMirrorRequest(submitted))
+          : await saveTranslationSettings(buildTranslationRequest(submitted));
+      applySaveSuccess(category, submitted, submittedRevision, canonical, target);
+    } catch (error) {
+      setSaveStates((current) => ({
         ...current,
-        mirrors: [...current.mirrors, { id: '', name: '', urlTemplate: '', enabled: true, sortOrder }],
-      };
-    });
+        [category]: { status: 'error', errorMessage: commandErrorMessage(error, t.settingsSaveFailed) },
+      }));
+      if (target) closeDialogAndRestoreFocus();
+    }
   };
 
-  const removeMirror = (index: number) => {
-    editDraft((current) => ({
-      ...current,
-      mirrors: current.mirrors
-        .filter((_, mirrorIndex) => mirrorIndex !== index)
-        .map((mirror, sortOrder) => ({ ...mirror, sortOrder })),
-    }));
-  };
-
-  const moveMirror = (index: number, offset: -1 | 1) => {
-    editDraft((current) => {
-      const destination = index + offset;
-      if (destination < 0 || destination >= current.mirrors.length) return current;
-      const mirrors = [...current.mirrors];
-      [mirrors[index], mirrors[destination]] = [mirrors[destination], mirrors[index]];
-      return { ...current, mirrors: mirrors.map((mirror, sortOrder) => ({ ...mirror, sortOrder })) };
-    });
-  };
-
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!draft) return;
-    const activeProvider = draft.translationProviders.find((provider) => provider.providerId === draft.activeTranslationProvider);
-    const missingProviderFields = activeProvider
-      ? requiredProviderFields[activeProvider.providerId].filter((field) => !hasProviderFieldValue(activeProvider, field))
-      : [];
-    if (!isValidProxyUrl(draft.proxyUrl) || missingProviderFields.length > 0) {
-      setProxyError(!isValidProxyUrl(draft.proxyUrl));
-      setProviderErrors(Object.fromEntries(missingProviderFields.map((field) => [field, true])));
-      setSaveSucceeded(false);
+  const selectCategory = (category: SettingsCategory, trigger: HTMLButtonElement) => {
+    if (category === activeCategory || saving) return;
+    if (draft && baseline && isCategoryDirty(activeCategory, draft, baseline)) {
+      setPendingCategory(category);
+      pendingTrigger.current = trigger;
       return;
     }
-    setProviderErrors({});
+    setActiveCategory(category);
+  };
 
-    const request: SaveSettingsRequest = {
-      proxyUrl: draft.proxyUrl.trim() || null,
-      mirrors: draft.mirrors.map((mirror) => ({
-        id: mirror.id || null,
-        name: mirror.name.trim(),
-        urlTemplate: mirror.urlTemplate.trim(),
-        enabled: mirror.enabled,
-      })),
-      activeTranslationProvider: draft.activeTranslationProvider,
-      translationProviders: draft.translationProviders.map((provider) => ({
-        providerId: provider.providerId,
-        endpoint: provider.endpoint?.trim() || null,
-        appId: provider.appId?.trim() || null,
-        projectId: provider.projectId?.trim() || null,
-        region: provider.region?.trim() || null,
-        credential: provider.credential.trim() || null,
-        clearCredential: provider.clearCredential,
-      })),
-    };
-    setSaveSucceeded(false);
-    saveMutation.mutate({ request, revision: editRevision.current });
+  const discardAndSwitch = () => {
+    if (!pendingCategory || !draftRef.current || !baselineRef.current) return;
+    const target = pendingCategory;
+    const trigger = pendingTrigger.current;
+    if (activeCategory === 'network') setProxyError(false);
+    if (activeCategory === 'translation') setProviderErrors({});
+    const next = resetCategoryDraft(activeCategory, draftRef.current, baselineRef.current);
+    draftRef.current = next;
+    setDraft(next);
+    if (activeCategory !== 'general') {
+      setSaveStates((current) => ({ ...current, [activeCategory]: { status: 'idle', errorMessage: null } }));
+    }
+    setActiveCategory(target);
+    setPendingCategory(null);
+    pendingTrigger.current = null;
+    window.setTimeout(() => trigger?.focus(), 0);
+  };
+
+  const categoryErrors: Partial<Record<PersistedSettingsCategory, string | null>> = {
+    network: saveStates.network.errorMessage,
+    mirrors: saveStates.mirrors.errorMessage,
+    translation: saveStates.translation.errorMessage,
   };
 
   return <main className="settings-page">
-    <h1>{t.settings}</h1>
-    <div className="settings-page__content">
-      <section className="settings-section settings-section--language" aria-labelledby="settings-language-heading" aria-describedby="settings-language-description">
-        <div>
-          <h2 id="settings-language-heading">{t.language}</h2>
-          <p id="settings-language-description">{t.languageDescription}</p>
-        </div>
-        <Radio.Group value={mode} onChange={(event) => setMode(event.target.value as LocaleMode)}>
-          <Radio value="system">{t.languageSystem}</Radio>
-          <Radio value="zh-CN">{t.languageChinese}</Radio>
-          <Radio value="en">{t.languageEnglish}</Radio>
-        </Radio.Group>
-      </section>
-
+    <SettingsCategoryNav active={activeCategory} disabled={saving} errors={categoryErrors} onSelect={selectCategory} />
+    <div className="settings-detail">
       {settingsQuery.isPending && <div className="settings-feedback" role="status" aria-label={t.loadingSettings}>{t.loadingSettings}</div>}
       {settingsQuery.isError && <div className="settings-feedback settings-feedback--error" role="alert">
-        <span>{errorMessage(settingsQuery.error, t.settingsLoadFailed)}</span>
-        <button
-          className="settings-retry"
-          type="button"
-          disabled={settingsQuery.isFetching}
-          onClick={() => void settingsQuery.refetch()}
-        >
+        <span>{loadErrorMessage(settingsQuery.error, t.settingsLoadFailed)}</span>
+        <button className="settings-retry" type="button" disabled={settingsQuery.isFetching} onClick={() => void settingsQuery.refetch()}>
           {settingsQuery.isFetching ? t.loadingSettings : t.retry}
         </button>
       </div>}
-
-      {draft && <form className="settings-form" onSubmit={submit}>
-        <section className="settings-section" aria-labelledby="network-settings-heading">
-          <h2 id="network-settings-heading">{t.networkSettings}</h2>
-          <label className="settings-field">
-            <span>{t.proxyUrl}</span>
-            <input
-              value={draft.proxyUrl}
-              aria-invalid={proxyError || undefined}
-              aria-describedby={proxyError ? 'proxy-url-error' : undefined}
-              onChange={(event) => {
-                setProxyError(false);
-                editDraft((current) => ({ ...current, proxyUrl: event.target.value }));
-              }}
-            />
-            {proxyError && <span id="proxy-url-error" className="settings-field__error">{t.proxyUrlInvalid}</span>}
-          </label>
-          <p>{t.mirrorDirectConnection}</p>
-        </section>
-
-        <section className="settings-section" aria-labelledby="mirror-settings-heading">
-          <h2 id="mirror-settings-heading">{t.downloadMirrors}</h2>
-          <button className="settings-add-mirror" type="button" onClick={addMirror}>{t.addMirror}</button>
-          <div className="settings-list">
-            {draft.mirrors.map((mirror, index) => <fieldset className="settings-card" key={mirror.id || index}>
-              <legend>{mirror.name || `${t.downloadMirrors} ${index + 1}`}</legend>
-              <label className="settings-field">
-                <span>{t.mirrorName(index + 1)}</span>
-                <input value={mirror.name} onChange={(event) => updateMirror(index, { name: event.target.value })} />
-              </label>
-              <label className="settings-field">
-                <span>{t.mirrorUrlTemplate(index + 1)}</span>
-                <input value={mirror.urlTemplate} onChange={(event) => updateMirror(index, { urlTemplate: event.target.value })} />
-              </label>
-              <label className="settings-check">
-                <input type="checkbox" checked={mirror.enabled} onChange={(event) => updateMirror(index, { enabled: event.target.checked })} />
-                <span>{t.mirrorEnabled(index + 1)}</span>
-              </label>
-              <div className="settings-card__actions">
-                <button className="settings-card__action" type="button" aria-label={t.moveMirrorUp(index + 1)} disabled={index === 0} onClick={() => moveMirror(index, -1)}>{t.moveMirrorUp(index + 1)}</button>
-                <button className="settings-card__action" type="button" aria-label={t.moveMirrorDown(index + 1)} disabled={index === draft.mirrors.length - 1} onClick={() => moveMirror(index, 1)}>{t.moveMirrorDown(index + 1)}</button>
-                <button className="settings-card__action" type="button" aria-label={t.removeMirror(index + 1)} onClick={() => removeMirror(index)}>{t.removeMirror(index + 1)}</button>
-              </div>
-            </fieldset>)}
-          </div>
-        </section>
-
-        <section className="settings-section" aria-labelledby="translation-settings-heading">
-          <h2 id="translation-settings-heading">{t.translationSettings}</h2>
-          <fieldset className="settings-provider-choice">
-            <legend>{t.activeTranslationProvider}</legend>
-            {draft.translationProviders.map((provider) => <label key={provider.providerId}>
-              <input
-                type="radio"
-                name="translation-provider"
-                value={provider.providerId}
-                checked={draft.activeTranslationProvider === provider.providerId}
-                onChange={() => {
-                  setProviderErrors({});
-                  editDraft((current) => ({ ...current, activeTranslationProvider: provider.providerId }));
-                }}
-              />
-              <span>{providerNames[provider.providerId]}</span>
-            </label>)}
-          </fieldset>
-
-          <div className="settings-list">
-            {draft.translationProviders.map((provider) => {
-              const name = providerNames[provider.providerId];
-              const credentialStatus = provider.credentialStatus === 'configured'
-                ? t.credentialConfigured
-                : provider.credentialStatus === 'missing' ? t.credentialMissing : t.credentialUnavailable;
-              const isActive = provider.providerId === draft.activeTranslationProvider;
-              const renderField = (field: ProviderField) => {
-                const id = providerFieldId(provider.providerId, field);
-                const invalid = isActive && Boolean(providerErrors[field]);
-                const errorId = `${id}-error`;
-                const labels: Record<ProviderField, string> = {
-                  endpoint: t.providerEndpoint(name),
-                  appId: t.providerAppId(name),
-                  projectId: t.providerProjectId(name),
-                  region: t.providerRegion(name),
-                  credential: t.providerCredential(provider.providerId),
-                };
-                const value = field === 'credential' ? provider.credential : provider[field] ?? '';
-                return <label className="settings-field" key={field}>
-                  <span>{labels[field]}</span>
-                  <input
-                    id={id}
-                    type={field === 'credential' ? 'password' : 'text'}
-                    autoComplete={field === 'credential' ? 'new-password' : undefined}
-                    value={value}
-                    aria-invalid={invalid || undefined}
-                    aria-describedby={invalid ? errorId : undefined}
-                    onChange={(event) => editProvider(provider.providerId, field, event.target.value)}
-                  />
-                  {invalid && <span id={errorId} className="settings-field__error">{t.providerFieldRequired}</span>}
-                </label>;
-              };
-              return <fieldset className="settings-card" key={provider.providerId}>
-                <legend>{name}</legend>
-                <p className={`credential-status credential-status--${provider.credentialStatus}`}>{credentialStatus}</p>
-                {providerFields[provider.providerId].map(renderField)}
-                {provider.credentialStatus === 'configured' && <label className="settings-check settings-check--danger">
-                  <input type="checkbox" checked={provider.clearCredential} onChange={(event) => {
-                    setProviderErrors((current) => ({ ...current, credential: false }));
-                    updateProvider(provider.providerId, { clearCredential: event.target.checked, credential: event.target.checked ? '' : provider.credential });
-                  }} />
-                  <span>{t.clearSavedCredential(name)}</span>
-                </label>}
-              </fieldset>;
-            })}
-          </div>
-        </section>
-
-        {saveMutation.isError && <div className="settings-feedback settings-feedback--error" role="alert">
-          {saveErrorMessage(saveMutation.error, t.settingsSaveFailed)}
-        </div>}
-        {saveMutation.isPending && <div className="settings-feedback" role="status">{t.savingSettings}</div>}
-        {saveSucceeded && <div className="settings-feedback settings-feedback--success" role="status">{t.settingsSaved}</div>}
-        <div className="settings-actions">
-          <button className="settings-save" type="submit" disabled={saveMutation.isPending}>{t.saveSettings}</button>
-        </div>
-      </form>}
+      {activeCategory === 'general' && <GeneralSettingsPanel />}
+      {draft && baseline && activeCategory === 'network' && <NetworkSettingsPanel
+        value={draft.proxyUrl}
+        error={proxyError}
+        inputRef={proxyInput}
+        onChange={(value) => { setProxyError(false); editCategory('network', (current) => ({ ...current, proxyUrl: value })); }}
+        onSave={() => void saveCategory('network')}
+        dirty={isCategoryDirty('network', draft, baseline)}
+        saving={saveStates.network.status === 'saving'}
+        status={saveStates.network.status}
+        errorMessage={saveStates.network.errorMessage}
+      />}
+      {draft && baseline && activeCategory === 'mirrors' && <MirrorSettingsPanel
+        value={draft.mirrors}
+        onChange={(mirrors) => editCategory('mirrors', (current) => ({ ...current, mirrors }))}
+        onSave={() => void saveCategory('mirrors')}
+        dirty={isCategoryDirty('mirrors', draft, baseline)}
+        saving={saveStates.mirrors.status === 'saving'}
+        status={saveStates.mirrors.status}
+        errorMessage={saveStates.mirrors.errorMessage}
+      />}
+      {draft && baseline && activeCategory === 'translation' && <TranslationSettingsPanel
+        activeProvider={draft.activeTranslationProvider}
+        viewedProvider={viewedProvider ?? draft.activeTranslationProvider}
+        providers={draft.translationProviders}
+        onActiveProviderChange={(activeTranslationProvider) => editCategory('translation', (current) => ({ ...current, activeTranslationProvider }))}
+        onViewedProviderChange={setViewedProvider}
+        onProvidersChange={(translationProviders) => editCategory('translation', (current) => ({ ...current, translationProviders }))}
+        errors={providerErrors}
+        onErrorsChange={setProviderErrors}
+        onSave={() => void saveCategory('translation')}
+        dirty={isCategoryDirty('translation', draft, baseline)}
+        saving={saveStates.translation.status === 'saving'}
+        status={saveStates.translation.status}
+        errorMessage={saveStates.translation.errorMessage}
+      />}
     </div>
+    {pendingCategory && <UnsavedSettingsDialog
+      current={activeCategory}
+      target={pendingCategory}
+      saving={activeCategory !== 'general' && saveStates[activeCategory].status === 'saving'}
+      onSaveAndSwitch={() => { if (activeCategory !== 'general') void saveCategory(activeCategory, pendingCategory); }}
+      onDiscard={discardAndSwitch}
+      onCancel={closeDialogAndRestoreFocus}
+    />}
   </main>;
 }

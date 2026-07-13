@@ -194,7 +194,7 @@ impl Repository {
         Ok(SettingsRecord { proxy_url: row.get("proxy_url"), mirrors, active_translation_provider, translation_providers })
     }
 
-    pub async fn save_settings(&self, settings: &SettingsRecord) -> Result<(), RepositoryError> {
+    pub async fn persist_settings(&self, settings: &SettingsRecord) -> Result<(), RepositoryError> {
         let mut transaction = self.pool.begin().await?;
         let timestamp = now();
         sqlx::query("UPDATE app_settings SET proxy_url=?,active_translation_provider=?,updated_at=? WHERE id=1")

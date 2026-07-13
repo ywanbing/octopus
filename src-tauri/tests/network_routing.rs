@@ -6,8 +6,7 @@ use octopus_lib::providers::ReleaseProvider;
 use octopus_lib::runtime::RuntimeServices;
 use octopus_lib::settings::credentials::{CredentialError, CredentialStore};
 use octopus_lib::settings::{
-    save_settings, MirrorSetting, SaveSettingsRequest, TranslationProviderId,
-    TranslationProviderInput,
+    save_network_settings, MirrorSetting, SaveNetworkSettingsRequest, TranslationProviderId,
 };
 use std::ffi::OsString;
 use std::sync::Arc;
@@ -182,7 +181,7 @@ async fn blank_proxy_saved_at_runtime_hot_swap_restores_direct_routing() {
         .await;
     let (repo, runtime, store, save_lock) = harness(Some(&proxy.base_url())).await;
 
-    save_settings(
+    save_network_settings(
         &repo,
         &runtime,
         &store,
@@ -229,7 +228,7 @@ async fn valid_save_hot_swaps_the_canonical_client_to_the_new_proxy() {
         .await;
     let (repo, runtime, store, save_lock) = harness(None).await;
 
-    save_settings(
+    save_network_settings(
         &repo,
         &runtime,
         &store,
@@ -283,7 +282,7 @@ async fn rejected_proxy_settings_leave_the_previous_runtime_and_persisted_settin
         ("unbuildable proxy", "http://[::1"),
     ] {
         let (repo, runtime, store, save_lock) = harness(Some(&proxy.base_url())).await;
-        match save_settings(
+        match save_network_settings(
             &repo,
             &runtime,
             &store,
@@ -333,7 +332,7 @@ async fn harness(
     let repo = Repository::new_in_memory().await.unwrap();
     let mut settings = octopus_lib::settings::SettingsRecord::default();
     settings.proxy_url = proxy_url.map(str::to_owned);
-    repo.save_settings(&settings).await.unwrap();
+    repo.persist_settings(&settings).await.unwrap();
     let runtime = Arc::new(RwLock::new(RuntimeServices::for_tests(&settings).unwrap()));
     (
         repo,
@@ -343,24 +342,9 @@ async fn harness(
     )
 }
 
-fn request(proxy_url: Option<&str>) -> SaveSettingsRequest {
-    SaveSettingsRequest {
+fn request(proxy_url: Option<&str>) -> SaveNetworkSettingsRequest {
+    SaveNetworkSettingsRequest {
         proxy_url: proxy_url.map(str::to_owned),
-        mirrors: Vec::new(),
-        active_translation_provider: TranslationProviderId::LibreTranslate,
-        translation_providers: TranslationProviderId::ALL
-            .into_iter()
-            .map(|provider_id| TranslationProviderInput {
-                provider_id,
-                endpoint: (provider_id == TranslationProviderId::LibreTranslate)
-                    .then(|| "https://libretranslate.com".to_owned()),
-                app_id: None,
-                project_id: None,
-                region: None,
-                credential: None,
-                clear_credential: false,
-            })
-            .collect(),
     }
 }
 

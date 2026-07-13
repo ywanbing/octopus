@@ -9,6 +9,7 @@ Octopus is a desktop-first local app for tracking release history of open source
 - View release version, publish time, source link, attachments, and original release notes.
 - Store all data locally in SQLite: groups, projects, releases, assets, sync state, and translation placeholders.
 - Chinese translation is a placeholder in this version. The UI always shows the original text and states that Chinese translation is not configured.
+- Configure UI language, network proxy, ordered download mirrors, and translation provider credentials in categorized local settings; sensitive credentials stay on the device.
 
 ## Stack
 
