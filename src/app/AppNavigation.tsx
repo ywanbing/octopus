@@ -25,13 +25,13 @@ export function AppNavigation({ currentView, activeDownloadCount, onChange }: Ap
     <button
       className="app-navigation__downloads"
       type="button"
-      aria-label={t.downloads}
+      aria-label={activeDownloadCount > 0 ? t.downloadNavigationLabel(formattedActiveCount) : t.downloads}
       aria-current={currentView === 'downloads' ? 'page' : undefined}
       onClick={() => onChange('downloads')}
     >
       {activeDownloadCount > 0 && <span
         className="app-navigation__badge"
-        aria-label={t.activeDownloads(formattedActiveCount)}
+        aria-hidden="true"
       >{formattedActiveCount}</span>}
       <DownloadOutlined aria-hidden="true" />
       <span>{t.downloads}</span>

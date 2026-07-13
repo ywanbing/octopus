@@ -13,6 +13,7 @@ import {
 type DownloadFilter = 'all' | 'active' | 'completed' | 'failed';
 type ControlAction = 'pause' | 'resume' | 'cancel' | 'retry' | 'open';
 type ControlVariables = { taskId: string; action: ControlAction };
+type TaskSpeedState = { task: DownloadTask; bytesPerSecond: number };
 
 type Props = {
   onNavigateSettings(category: 'downloads'): void;
@@ -66,6 +67,19 @@ function legalActions(status: DownloadStatus): ControlAction[] {
   }
 }
 
+function SelectableValue({ value }: { value: string }) {
+  const [expanded, setExpanded] = useState(false);
+  return <span
+    className="download-task__selectable"
+    data-expanded={expanded ? 'true' : undefined}
+    title={value}
+    aria-label={value}
+    tabIndex={0}
+    onFocus={() => setExpanded(true)}
+    onBlur={() => setExpanded(false)}
+  >{value}</span>;
+}
+
 export function DownloadPage({ onNavigateSettings }: Props) {
   const { t, locale, formatDateTime, formatNumber } = useI18n();
   const queryClient = useQueryClient();
@@ -75,9 +89,9 @@ export function DownloadPage({ onNavigateSettings }: Props) {
   const [filter, setFilter] = useState<DownloadFilter>('all');
   const [folderOpening, setFolderOpening] = useState(false);
   const [folderError, setFolderError] = useState<string | null>(null);
-  const [actionErrorTaskId, setActionErrorTaskId] = useState<string | null>(null);
+  const [actionErrors, setActionErrors] = useState(() => new Map<string, string>());
   const [announcement, setAnnouncement] = useState('');
-  const previousTasks = useRef(new Map<string, DownloadTask>());
+  const speedStateByTask = useRef(new Map<string, TaskSpeedState>());
 
   const numberFormatter = useMemo(() => new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }), [locale]);
   const formatBytes = (bytes: number) => {
@@ -92,27 +106,52 @@ export function DownloadPage({ onNavigateSettings }: Props) {
     return `${numberFormatter.format(value)} ${units[unitIndex]}`;
   };
 
-  const speeds = useMemo(() => {
-    const next = new Map<string, number>();
-    for (const task of tasks) {
-      if (task.status !== 'downloading') continue;
-      const previous = previousTasks.current.get(task.id);
-      next.set(task.id, previous ? downloadSpeedBytesPerSecond(previous, task) : 0);
+  const speedState = useMemo(() => {
+    const next = new Map(speedStateByTask.current);
+    const currentTaskIds = new Set(tasks.map((task) => task.id));
+    for (const taskId of next.keys()) {
+      if (!currentTaskIds.has(taskId)) next.delete(taskId);
     }
-    return next;
+    for (const task of tasks) {
+      if (task.status !== 'downloading') {
+        next.delete(task.id);
+        continue;
+      }
+      const previous = next.get(task.id);
+      if (!previous) {
+        next.set(task.id, { task, bytesPerSecond: 0 });
+        continue;
+      }
+      const bytesAdvanced = task.bytesWritten > previous.task.bytesWritten;
+      const timestampAdvanced = Date.parse(task.updatedAt) > Date.parse(previous.task.updatedAt);
+      if (!bytesAdvanced || !timestampAdvanced) continue;
+      const bytesPerSecond = downloadSpeedBytesPerSecond(previous.task, task);
+      if (bytesPerSecond > 0) next.set(task.id, { task, bytesPerSecond });
+    }
+    return {
+      byTask: next,
+      speeds: new Map([...next].map(([taskId, state]) => [taskId, state.bytesPerSecond])),
+    };
   }, [tasks]);
 
   useEffect(() => {
-    previousTasks.current = new Map(tasks.map((task) => [task.id, task]));
-  }, [tasks]);
+    speedStateByTask.current = speedState.byTask;
+  }, [speedState]);
 
-  const totalSpeed = tasks.reduce((total, task) => total + (speeds.get(task.id) ?? 0), 0);
+  const totalSpeed = tasks.reduce((total, task) => total + (speedState.speeds.get(task.id) ?? 0), 0);
   const hasDownloadingTasks = tasks.some((task) => task.status === 'downloading');
   const announcementSummary = tasks.map((task) => `${task.fileName}：${t.downloadStatus[task.status]}`).join('；');
   useEffect(() => {
     const timer = window.setTimeout(() => setAnnouncement(announcementSummary), 400);
     return () => window.clearTimeout(timer);
   }, [announcementSummary]);
+
+  const clearActionError = (taskId: string) => setActionErrors((current) => {
+    if (!current.has(taskId)) return current;
+    const next = new Map(current);
+    next.delete(taskId);
+    return next;
+  });
 
   const controlMutation = useMutation({
     mutationKey: downloadControlMutationKey,
@@ -127,9 +166,9 @@ export function DownloadPage({ onNavigateSettings }: Props) {
           return undefined;
       }
     },
-    onMutate: ({ taskId }) => setActionErrorTaskId((current) => current === taskId ? null : current),
-    onError: (_error, { taskId }) => setActionErrorTaskId(taskId),
-    onSuccess: (_result, { taskId }) => setActionErrorTaskId((current) => current === taskId ? null : current),
+    onMutate: ({ taskId }) => clearActionError(taskId),
+    onError: (_error, { taskId }) => setActionErrors((current) => new Map(current).set(taskId, t.downloadActionFailed)),
+    onSuccess: (_result, { taskId }) => clearActionError(taskId),
   });
   const pendingTaskIds = new Set(useMutationState<string | null>({
     filters: { mutationKey: downloadControlMutationKey, status: 'pending' },
@@ -175,16 +214,25 @@ export function DownloadPage({ onNavigateSettings }: Props) {
       </button>
     </header>
 
-    <section className="download-page__directory" aria-label={t.downloadDirectory}>
-      <FolderOutlined aria-hidden="true" />
-      <span className="download-task__selectable" title={settingsQuery.data?.downloadDirectory ?? t.downloadDirectoryUnavailable} tabIndex={0}>
-        {settingsQuery.data?.downloadDirectory ?? t.downloadDirectoryUnavailable}
-      </span>
-      <button className="download-button download-button--ghost" type="button" onClick={() => onNavigateSettings('downloads')}>
-        {t.changeDownloadLocation}
-      </button>
-    </section>
-    {folderError && <div className="download-page__action-error" role="alert">{folderError}</div>}
+    <div className="download-page__directory-area">
+      {settingsQuery.isPending && <div className="download-page__directory-state" role="status" aria-label={t.loadingSettings}>
+        {t.loadingSettings}
+      </div>}
+      {settingsQuery.isError && <div className="download-page__directory-state download-page__directory-state--error" role="alert">
+        <strong>{t.downloadDirectoryLoadFailed}</strong>
+        <button className="download-button download-button--secondary" type="button" disabled={settingsQuery.isFetching} onClick={() => void settingsQuery.refetch()}>
+          {settingsQuery.isFetching ? t.loadingSettings : t.retry}
+        </button>
+      </div>}
+      {settingsQuery.isSuccess && <section className="download-page__directory" aria-label={t.downloadDirectory}>
+        <FolderOutlined aria-hidden="true" />
+        <SelectableValue value={settingsQuery.data.downloadDirectory ?? t.downloadDirectoryUnavailable} />
+        <button className="download-button download-button--ghost" type="button" onClick={() => onNavigateSettings('downloads')}>
+          {t.changeDownloadLocation}
+        </button>
+      </section>}
+      {folderError && <div className="download-page__action-error" role="alert">{folderError}</div>}
+    </div>
 
     <div className="download-page__filters">
       <div className="download-filter-group" aria-label={t.downloads}>
@@ -213,14 +261,14 @@ export function DownloadPage({ onNavigateSettings }: Props) {
         <span>{t.noDownloadsDescription}</span>
       </div>}
       {downloadsQuery.isSuccess && tasks.length > 0 && visibleTasks.length === 0 && <div className="download-task-list__state">
-        <strong>{t.noDownloads}</strong>
+        <strong>{t.noDownloadsForFilter}</strong>
       </div>}
       {visibleTasks.map((task) => {
         const percent = percentComplete(task);
         const pending = pendingTaskIds.has(task.id);
         const actions = legalActions(task.status);
         const showProgress = task.status === 'queued' || task.status === 'downloading' || task.status === 'paused';
-        const taskSpeed = speeds.get(task.id) ?? 0;
+        const taskSpeed = speedState.speeds.get(task.id) ?? 0;
         const progressText = percent === null
           ? formatBytes(task.bytesWritten)
           : `${percent}% · ${formatBytes(task.bytesWritten)} / ${formatBytes(task.totalBytes ?? 0)}`;
@@ -262,7 +310,7 @@ export function DownloadPage({ onNavigateSettings }: Props) {
               <strong>{task.errorMessage || t.downloadStatus.failed}</strong>
               <span>{t.downloadErrorRecovery}</span>
             </div>}
-            {actionErrorTaskId === task.id && <div className="download-task__error" role="alert">{t.downloadActionFailed}</div>}
+            {actionErrors.get(task.id) && <div className="download-task__error" role="alert">{actionErrors.get(task.id)}</div>}
 
             <dl className="download-task__meta">
               <dt>{t.downloadSourceLabel}</dt>
@@ -270,10 +318,10 @@ export function DownloadPage({ onNavigateSettings }: Props) {
                 {task.sourceName || t.originalDownloadSource}
               </span></dd>
               <dt>{t.downloadAddressLabel}</dt>
-              <dd className="download-task__selectable" title={task.resolvedUrl} tabIndex={0}>{task.resolvedUrl}</dd>
+              <dd><SelectableValue value={task.resolvedUrl} /></dd>
               {task.status === 'completed' && <>
                 <dt>{t.downloadDestinationLabel}</dt>
-                <dd className="download-task__selectable" title={task.destinationPath} tabIndex={0}>{task.destinationPath}</dd>
+                <dd><SelectableValue value={task.destinationPath} /></dd>
               </>}
             </dl>
           </div>

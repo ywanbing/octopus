@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n/I18nProvider';
 import * as commands from '../../lib/commands';
 import type { DownloadStatus, DownloadTask } from '../../models/download';
+import type { Settings } from '../../models/settings';
 import { downloadsQueryKey } from './downloadQueries';
 import { DownloadPage } from './DownloadPage';
 
@@ -71,9 +72,13 @@ function Providers({ client, children }: { client: QueryClient; children: ReactN
   return <I18nProvider><QueryClientProvider client={client}>{children}</QueryClientProvider></I18nProvider>;
 }
 
-function renderPage(tasks: DownloadTask[], onNavigateSettings = vi.fn()) {
+function renderPage(
+  tasks: DownloadTask[],
+  onNavigateSettings = vi.fn(),
+  settingsLoader: () => Promise<Settings> = () => Promise.resolve(settings),
+) {
   vi.spyOn(commands, 'listDownloads').mockResolvedValue(tasks);
-  vi.spyOn(commands, 'getSettings').mockResolvedValue(settings);
+  vi.spyOn(commands, 'getSettings').mockImplementation(settingsLoader);
   const client = createClient();
   const view = render(
     <Providers client={client}>
@@ -99,6 +104,8 @@ describe('DownloadPage', () => {
     expect(await screen.findByRole('heading', { name: '下载' })).toBeInTheDocument();
     expect(screen.getByText('管理 Release 文件下载、进度与历史记录')).toBeInTheDocument();
     expect(await screen.findByText('D:\\Release Downloads')).toBeInTheDocument();
+    expect(await screen.findByText('暂无下载任务')).toBeInTheDocument();
+    expect(screen.getByText('从项目 Release 文件中选择下载源后，任务会显示在这里。')).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: '修改位置' }));
     expect(navigate).toHaveBeenCalledWith('downloads');
@@ -106,6 +113,23 @@ describe('DownloadPage', () => {
     await userEvent.click(screen.getByRole('button', { name: '打开下载文件夹' }));
     expect(openFolder).toHaveBeenCalledWith(null);
     expect(await screen.findByRole('alert')).toHaveTextContent('无法打开下载文件夹，请重试。');
+  });
+
+  it('separates settings loading, retryable error, and successful directory states', async () => {
+    const settingsRequest = deferred<Settings>();
+    const settingsLoader = vi.fn(() => settingsRequest.promise);
+    renderPage([], vi.fn(), settingsLoader);
+
+    expect(screen.getByRole('status', { name: '正在加载设置' })).toBeInTheDocument();
+    expect(screen.queryByText('默认下载目录不可用')).not.toBeInTheDocument();
+
+    settingsRequest.reject(new Error('settings unavailable'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('无法加载下载目录');
+    settingsLoader.mockResolvedValueOnce(settings);
+    await userEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: '重试' }));
+
+    expect(await screen.findByText('D:\\Release Downloads')).toBeInTheDocument();
+    expect(settingsLoader).toHaveBeenCalledTimes(2);
   });
 
   it('renders all seven backend statuses with only their legal actions', async () => {
@@ -203,6 +227,22 @@ describe('DownloadPage', () => {
     const fullUrl = within(screen.getByRole('article', { name: 'failed.zip' })).getByText('https://downloads.example.test/releases/failed.zip?token=complete-value');
     expect(fullUrl).toHaveAttribute('title', 'https://downloads.example.test/releases/failed.zip?token=complete-value');
     expect(fullUrl).toHaveClass('download-task__selectable');
+    await userEvent.tab();
+    expect(fullUrl).toHaveFocus();
+    expect(fullUrl).toHaveAttribute('data-expanded', 'true');
+    await userEvent.tab();
+    expect(fullUrl).not.toHaveAttribute('data-expanded');
+  });
+
+  it('distinguishes a filter with no matches from an empty download history', async () => {
+    renderPage([task('downloading')]);
+    await screen.findByRole('article', { name: 'downloading.zip' });
+
+    await userEvent.click(screen.getByRole('button', { name: '已完成 0' }));
+
+    expect(screen.getByText('当前筛选条件下没有下载任务')).toBeInTheDocument();
+    expect(screen.queryByText('暂无下载任务')).not.toBeInTheDocument();
+    expect(screen.queryByText('从项目 Release 文件中选择下载源后，任务会显示在这里。')).not.toBeInTheDocument();
   });
 
   it('shows determinate percentages, unknown byte progress without a fake percent, speed only while downloading, and one polite live region', async () => {
@@ -239,6 +279,32 @@ describe('DownloadPage', () => {
     await waitFor(() => expect(screen.queryByText(/当前速度/)).not.toBeInTheDocument());
   });
 
+  it('preserves each downloading task latest speed across interleaved task events', async () => {
+    const megabyte = 1024 * 1024;
+    const first = task('downloading', { id: 'first-speed', fileName: 'first-speed.zip', bytesWritten: 0, totalBytes: 10 * megabyte });
+    const second = task('downloading', { id: 'second-speed', fileName: 'second-speed.zip', bytesWritten: 0, totalBytes: 10 * megabyte });
+    const { client } = renderPage([first, second]);
+    await screen.findByRole('article', { name: 'first-speed.zip' });
+
+    const firstProgress = { ...first, bytesWritten: megabyte, updatedAt: '2026-07-13T10:00:02.000Z' };
+    act(() => client.setQueryData(downloadsQueryKey, [firstProgress, second]));
+    await waitFor(() => expect(screen.getByText(/当前速度/)).toHaveTextContent('1 MB/s'));
+
+    const secondProgress = { ...second, bytesWritten: 2 * megabyte, updatedAt: '2026-07-13T10:00:02.000Z' };
+    act(() => client.setQueryData(downloadsQueryKey, [firstProgress, secondProgress]));
+    await waitFor(() => expect(screen.getByText(/当前速度/)).toHaveTextContent('3 MB/s'));
+
+    const firstNext = { ...firstProgress, bytesWritten: 3 * megabyte, updatedAt: '2026-07-13T10:00:03.000Z' };
+    act(() => client.setQueryData(downloadsQueryKey, [firstNext, secondProgress]));
+    await waitFor(() => expect(screen.getByText(/当前速度/)).toHaveTextContent('4 MB/s'));
+
+    act(() => client.setQueryData(downloadsQueryKey, [firstNext, { ...secondProgress, status: 'paused' }]));
+    await waitFor(() => expect(screen.getByText(/当前速度/)).toHaveTextContent('2 MB/s'));
+
+    act(() => client.setQueryData(downloadsQueryKey, [{ ...firstNext, status: 'paused' }, { ...secondProgress, status: 'paused' }]));
+    await waitFor(() => expect(screen.queryByText(/当前速度/)).not.toBeInTheDocument());
+  });
+
   it('disables only the task whose command is pending', async () => {
     const first = task('downloading', { id: 'first', fileName: 'first.zip' });
     const second = task('downloading', { id: 'second', fileName: 'second.zip' });
@@ -256,5 +322,37 @@ describe('DownloadPage', () => {
 
     pauseRequest.resolve(task('paused', { id: 'first', fileName: 'first.zip', updatedAt: '2026-07-13T10:00:02.000Z' }));
     await waitFor(() => expect(within(screen.getByRole('article', { name: 'first.zip' })).getByRole('button', { name: '继续' })).toBeEnabled());
+  });
+
+  it('keeps concurrent command errors per task and clears only the retried task error', async () => {
+    const first = task('downloading', { id: 'first-error', fileName: 'first-error.zip' });
+    const second = task('downloading', { id: 'second-error', fileName: 'second-error.zip' });
+    const firstRequest = deferred<DownloadTask>();
+    const secondRequest = deferred<DownloadTask>();
+    const retryRequest = deferred<DownloadTask>();
+    vi.spyOn(commands, 'pauseDownload')
+      .mockReturnValueOnce(firstRequest.promise)
+      .mockReturnValueOnce(secondRequest.promise)
+      .mockReturnValueOnce(retryRequest.promise);
+    renderPage([first, second]);
+
+    const firstArticle = await screen.findByRole('article', { name: 'first-error.zip' });
+    const secondArticle = screen.getByRole('article', { name: 'second-error.zip' });
+    await userEvent.click(within(firstArticle).getByRole('button', { name: '暂停' }));
+    await userEvent.click(within(secondArticle).getByRole('button', { name: '暂停' }));
+    act(() => {
+      firstRequest.reject(new Error('first failed'));
+      secondRequest.reject(new Error('second failed'));
+    });
+
+    expect(await within(firstArticle).findByText('下载操作失败，请重试。')).toBeInTheDocument();
+    expect(await within(secondArticle).findByText('下载操作失败，请重试。')).toBeInTheDocument();
+
+    await userEvent.click(within(firstArticle).getByRole('button', { name: '暂停' }));
+    expect(within(firstArticle).queryByText('下载操作失败，请重试。')).not.toBeInTheDocument();
+    expect(within(secondArticle).getByText('下载操作失败，请重试。')).toBeInTheDocument();
+
+    retryRequest.resolve(task('paused', { id: 'first-error', fileName: 'first-error.zip', updatedAt: '2026-07-13T10:00:02.000Z' }));
+    await waitFor(() => expect(within(firstArticle).getByRole('button', { name: '继续' })).toBeEnabled());
   });
 });

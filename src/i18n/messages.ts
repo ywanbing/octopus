@@ -6,7 +6,7 @@ export type LocaleMode = 'system' | Locale;
 export type MessageDictionary = {
   mainMenu: string;
   downloads: string;
-  activeDownloads(count: string): string;
+  downloadNavigationLabel(count: string): string;
   downloadPageDescription: string;
   changeDownloadLocation: string;
   openDownloadsFolder: string;
@@ -31,6 +31,8 @@ export type MessageDictionary = {
   downloadListLoadFailedDescription: string;
   noDownloads: string;
   noDownloadsDescription: string;
+  noDownloadsForFilter: string;
+  downloadDirectoryLoadFailed: string;
   downloadDirectoryUnavailable: string;
   projects: string;
   settings: string;
@@ -175,7 +177,7 @@ export const messages: Record<Locale, MessageDictionary> = {
     projects: '项目',
     settings: '设置',
     downloads: '下载',
-    activeDownloads: (count) => `${count} 个活动下载`,
+    downloadNavigationLabel: (count) => `下载，${count} 个活动下载`,
     downloadPageDescription: '管理 Release 文件下载、进度与历史记录',
     changeDownloadLocation: '修改位置',
     openDownloadsFolder: '打开下载文件夹',
@@ -208,6 +210,8 @@ export const messages: Record<Locale, MessageDictionary> = {
     downloadListLoadFailedDescription: '无法读取下载任务，请重试。',
     noDownloads: '暂无下载任务',
     noDownloadsDescription: '从项目 Release 文件中选择下载源后，任务会显示在这里。',
+    noDownloadsForFilter: '当前筛选条件下没有下载任务',
+    downloadDirectoryLoadFailed: '无法加载下载目录',
     downloadDirectoryUnavailable: '默认下载目录不可用',
     settingsCategories: '设置分类',
     generalSettings: '常规',
@@ -355,7 +359,7 @@ export const messages: Record<Locale, MessageDictionary> = {
     projects: 'Projects',
     settings: 'Settings',
     downloads: 'Downloads',
-    activeDownloads: (count) => `${count} active downloads`,
+    downloadNavigationLabel: (count) => `Downloads, ${count} active downloads`,
     downloadPageDescription: 'Manage Release downloads, progress, and history',
     changeDownloadLocation: 'Change location',
     openDownloadsFolder: 'Open downloads folder',
@@ -388,6 +392,8 @@ export const messages: Record<Locale, MessageDictionary> = {
     downloadListLoadFailedDescription: 'Could not read download tasks. Please try again.',
     noDownloads: 'No downloads yet',
     noDownloadsDescription: 'Choose a source for a Release file and its download will appear here.',
+    noDownloadsForFilter: 'No downloads match this filter',
+    downloadDirectoryLoadFailed: 'Could not load the download directory',
     downloadDirectoryUnavailable: 'Default download directory unavailable',
     settingsCategories: 'Settings categories',
     generalSettings: 'General',

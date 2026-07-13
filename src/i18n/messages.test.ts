@@ -109,6 +109,12 @@ describe('localization messages', () => {
     expect(messages['zh-CN'].versionCount('1,234')).toBe('1,234 个版本');
     expect(messages.en.versionCount('1,234')).toBe('1,234 versions');
     expect(messages.en.recognizedRepository('GitHub', 'octopus/repo')).toBe('Recognized: GitHub octopus/repo');
+    expect(messages['zh-CN'].downloadNavigationLabel('3')).toBe('下载，3 个活动下载');
+    expect(messages.en.downloadNavigationLabel('3')).toBe('Downloads, 3 active downloads');
+    expect(messages['zh-CN'].noDownloadsForFilter).toBe('当前筛选条件下没有下载任务');
+    expect(messages.en.noDownloadsForFilter).toBe('No downloads match this filter');
+    expect(messages['zh-CN'].downloadDirectoryLoadFailed).toBe('无法加载下载目录');
+    expect(messages.en.downloadDirectoryLoadFailed).toBe('Could not load the download directory');
   });
 
   it('preserves API, provider, Owner, and Repo terminology in localized settings and repository labels', () => {

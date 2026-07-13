@@ -26,12 +26,15 @@ describe('AppNavigation', () => {
     expect(onChange).toHaveBeenCalledWith('settings');
   });
 
-  it('shows an accessible badge only for active downloads', () => {
+  it('includes a nonzero count in the localized button name and hides the visual badge from accessibility', () => {
     const { rerender } = render(<I18nProvider><AppNavigation currentView="projects" activeDownloadCount={3} onChange={vi.fn()} /></I18nProvider>);
 
-    expect(screen.getByLabelText('3 个活动下载')).toHaveTextContent('3');
+    const countedButton = screen.getByRole('button', { name: '下载，3 个活动下载' });
+    expect(countedButton).toContainElement(screen.getByText('3'));
+    expect(screen.getByText('3')).toHaveAttribute('aria-hidden', 'true');
 
     rerender(<I18nProvider><AppNavigation currentView="projects" activeDownloadCount={0} onChange={vi.fn()} /></I18nProvider>);
-    expect(screen.queryByLabelText(/活动下载/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '下载' })).toBeInTheDocument();
+    expect(screen.queryByText('0')).not.toBeInTheDocument();
   });
 });

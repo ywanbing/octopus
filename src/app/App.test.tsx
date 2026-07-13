@@ -190,8 +190,8 @@ it('uses the downloads cache for the navigation badge and opens download setting
   ]);
   renderApp();
 
-  expect(await screen.findByLabelText('2 个活动下载')).toHaveTextContent('2');
-  await userEvent.click(screen.getByRole('button', { name: '下载' }));
+  expect(await screen.findByRole('button', { name: '下载，2 个活动下载' })).toHaveTextContent('2');
+  await userEvent.click(screen.getByRole('button', { name: '下载，2 个活动下载' }));
   await userEvent.click(screen.getByRole('button', { name: '修改位置' }));
 
   expect(screen.getByRole('button', { name: '设置' })).toHaveAttribute('aria-current', 'page');

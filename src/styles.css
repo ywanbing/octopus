@@ -980,7 +980,7 @@ select:focus-visible,
   min-width: 0;
   min-height: 0;
   display: grid;
-  grid-template-rows: auto auto auto auto minmax(0, 1fr);
+  grid-template-rows: auto auto auto minmax(0, 1fr);
   overflow: hidden;
   background: var(--surface);
 }
@@ -1078,6 +1078,32 @@ select:focus-visible,
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-soft);
+}
+
+.download-page__directory-area {
+  min-width: 0;
+  display: grid;
+  align-content: start;
+}
+
+.download-page__directory-state {
+  min-width: 0;
+  min-height: 62px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin: var(--space-3) var(--space-6) 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+  color: var(--muted);
+}
+
+.download-page__directory-state--error {
+  border-color: var(--danger);
+  color: var(--danger);
 }
 
 .download-page__directory {
@@ -1366,11 +1392,19 @@ select:focus-visible,
 }
 
 .download-task__selectable {
+  display: block;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   user-select: text;
+}
+
+.download-task__selectable[data-expanded="true"] {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .download-task__actions {
@@ -1978,6 +2012,8 @@ select:focus-visible,
 @media (max-width: 900px) {
   .download-page__header,
   .download-page__directory,
+  .download-page__directory-state,
+  .download-page__action-error,
   .download-page__filters,
   .download-task-list {
     margin-inline: 0;
