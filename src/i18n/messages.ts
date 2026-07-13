@@ -11,12 +11,19 @@ export type MessageDictionary = {
   generalSettings: string;
   generalSettingsDescription: string;
   networkSettingsDescription: string;
+  downloadSettings: string;
+  downloadSettingsDescription: string;
+  downloadDirectory: string;
+  chooseDownloadDirectory: string;
+  openDownloadDirectory: string;
+  downloadDirectoryRestartNotice: string;
   downloadSources: string;
   downloadSourcesDescription: string;
   translationSettingsDescription: string;
   translationProviders: string;
   defaultTranslationProvider: string;
   saveNetworkSettings: string;
+  saveDownloadSettings: string;
   saveDownloadSources: string;
   saveTranslationSettings: string;
   saveAndSwitch: string;
@@ -142,12 +149,19 @@ export const messages: Record<Locale, MessageDictionary> = {
     generalSettings: '常规',
     generalSettingsDescription: '应用语言与基础偏好',
     networkSettingsDescription: '配置 Octopus 的外部连接方式',
+    downloadSettings: '下载设置',
+    downloadSettingsDescription: '设置新下载任务的默认保存位置',
+    downloadDirectory: '默认下载位置',
+    chooseDownloadDirectory: '选择文件夹',
+    openDownloadDirectory: '打开',
+    downloadDirectoryRestartNotice: '修改仅影响新的下载任务。重启后，未完成的下载任务仍从原保存位置继续。',
     downloadSources: '下载源',
     downloadSourcesDescription: '按顺序管理下载镜像',
     translationSettingsDescription: '选择默认服务，并分别维护各服务凭据',
     translationProviders: '翻译服务商',
     defaultTranslationProvider: '默认翻译服务',
     saveNetworkSettings: '保存网络设置',
+    saveDownloadSettings: '保存下载设置',
     saveDownloadSources: '保存下载源设置',
     saveTranslationSettings: '保存翻译设置',
     saveAndSwitch: '保存并切换',
@@ -278,12 +292,19 @@ export const messages: Record<Locale, MessageDictionary> = {
     generalSettings: 'General',
     generalSettingsDescription: 'Language and basic preferences',
     networkSettingsDescription: 'Configure how Octopus connects externally',
+    downloadSettings: 'Downloads',
+    downloadSettingsDescription: 'Choose where new downloads are saved by default',
+    downloadDirectory: 'Default download location',
+    chooseDownloadDirectory: 'Choose folder',
+    openDownloadDirectory: 'Open',
+    downloadDirectoryRestartNotice: 'Changes apply to new downloads only. After restart, incomplete downloads continue from their original save location.',
     downloadSources: 'Download sources',
     downloadSourcesDescription: 'Manage download mirrors in order',
     translationSettingsDescription: 'Choose a default service and manage each provider',
     translationProviders: 'Translation providers',
     defaultTranslationProvider: 'Default translation provider',
     saveNetworkSettings: 'Save network settings',
+    saveDownloadSettings: 'Save download settings',
     saveDownloadSources: 'Save download sources',
     saveTranslationSettings: 'Save translation settings',
     saveAndSwitch: 'Save and switch',

@@ -1,18 +1,23 @@
+import { open } from '@tauri-apps/plugin-dialog';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n/I18nProvider';
 import {
   getSettings,
+  openDownloadFolder,
+  saveDownloadSettings,
   saveMirrorSettings,
   saveNetworkSettings,
   saveTranslationSettings,
 } from '../../lib/commands';
 import type { Settings, TranslationProviderId } from '../../models/settings';
+import { DownloadSettingsPanel } from './DownloadSettingsPanel';
 import { GeneralSettingsPanel } from './GeneralSettingsPanel';
 import { MirrorSettingsPanel } from './MirrorSettingsPanel';
 import { NetworkSettingsPanel } from './NetworkSettingsPanel';
 import { SettingsCategoryNav } from './SettingsCategoryNav';
 import {
+  buildDownloadRequest,
   buildMirrorRequest,
   buildNetworkRequest,
   buildTranslationRequest,
@@ -39,6 +44,7 @@ export type CategorySaveState = {
 
 const initialSaveStates: Record<PersistedSettingsCategory, CategorySaveState> = {
   network: { status: 'idle', errorMessage: null },
+  downloads: { status: 'idle', errorMessage: null },
   mirrors: { status: 'idle', errorMessage: null },
   translation: { status: 'idle', errorMessage: null },
 };
@@ -69,7 +75,7 @@ export function SettingsPage() {
   const [pendingCategory, setPendingCategory] = useState<SettingsCategory | null>(null);
   const pendingTrigger = useRef<HTMLButtonElement | null>(null);
   const [saveStates, setSaveStates] = useState(initialSaveStates);
-  const editRevisions = useRef<Record<PersistedSettingsCategory, number>>({ network: 0, mirrors: 0, translation: 0 });
+  const editRevisions = useRef<Record<PersistedSettingsCategory, number>>({ network: 0, downloads: 0, mirrors: 0, translation: 0 });
   const [proxyError, setProxyError] = useState(false);
   const [providerErrors, setProviderErrors] = useState<Partial<Record<ProviderField, boolean>>>({});
   const [viewedProvider, setViewedProvider] = useState<TranslationProviderId | null>(null);
@@ -117,7 +123,7 @@ export function SettingsPage() {
     target: SettingsCategory | null,
   ) => {
     queryClient.setQueryData(['settings'], canonical);
-    if (category !== 'mirrors') void queryClient.invalidateQueries({ queryKey: ['releases'] });
+    if (category !== 'downloads' && category !== 'mirrors') void queryClient.invalidateQueries({ queryKey: ['releases'] });
 
     const current = draftRef.current ?? submitted;
     const reconciled = reconcileCategorySaveSuccess(category, current, submitted, canonical);
@@ -189,9 +195,11 @@ export function SettingsPage() {
     try {
       const canonical = category === 'network'
         ? await saveNetworkSettings(buildNetworkRequest(submitted))
-        : category === 'mirrors'
-          ? await saveMirrorSettings(buildMirrorRequest(submitted))
-          : await saveTranslationSettings(buildTranslationRequest(submitted));
+        : category === 'downloads'
+          ? await saveDownloadSettings(buildDownloadRequest(submitted))
+          : category === 'mirrors'
+            ? await saveMirrorSettings(buildMirrorRequest(submitted))
+            : await saveTranslationSettings(buildTranslationRequest(submitted));
       applySaveSuccess(category, submitted, submittedRevision, canonical, target);
     } catch (error) {
       setSaveStates((current) => ({
@@ -200,6 +208,12 @@ export function SettingsPage() {
       }));
       if (target) closeDialogAndRestoreFocus();
     }
+  };
+
+  const chooseDownloadDirectory = async () => {
+    const selected = await open({ directory: true, multiple: false });
+    if (typeof selected !== 'string') return;
+    editCategory('downloads', (current) => ({ ...current, downloadDirectory: selected }));
   };
 
   const selectCategory = (category: SettingsCategory, trigger: HTMLButtonElement) => {
@@ -232,6 +246,7 @@ export function SettingsPage() {
 
   const categoryErrors: Partial<Record<PersistedSettingsCategory, string | null>> = {
     network: saveStates.network.errorMessage,
+    downloads: saveStates.downloads.errorMessage,
     mirrors: saveStates.mirrors.errorMessage,
     translation: saveStates.translation.errorMessage,
   };
@@ -257,6 +272,16 @@ export function SettingsPage() {
         saving={saveStates.network.status === 'saving'}
         status={saveStates.network.status}
         errorMessage={saveStates.network.errorMessage}
+      />}
+      {draft && baseline && activeCategory === 'downloads' && <DownloadSettingsPanel
+        value={draft.downloadDirectory}
+        onChoose={() => void chooseDownloadDirectory()}
+        onOpen={() => void openDownloadFolder(null)}
+        onSave={() => void saveCategory('downloads')}
+        dirty={isCategoryDirty('downloads', draft, baseline)}
+        saving={saveStates.downloads.status === 'saving'}
+        status={saveStates.downloads.status}
+        errorMessage={saveStates.downloads.errorMessage}
       />}
       {draft && baseline && activeCategory === 'mirrors' && <MirrorSettingsPanel
         value={draft.mirrors}
