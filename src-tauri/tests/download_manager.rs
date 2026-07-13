@@ -3,7 +3,8 @@ use octopus_lib::db::models::{
 };
 use octopus_lib::db::repository::{Repository, RepositoryError};
 use octopus_lib::providers::{CanonicalAsset, CanonicalRelease, SourceKind};
-use std::collections::HashMap;
+use sqlx::{Connection, SqliteConnection};
+use std::collections::{HashMap, HashSet};
 
 #[tokio::test]
 async fn repository_inserts_and_lists_complete_snapshots_newest_first() {
@@ -158,11 +159,20 @@ async fn repository_interrupts_only_active_tasks_and_preserves_progress() {
         .collect::<HashMap<_, _>>();
     assert_eq!(by_id.len(), 3);
     assert_eq!(by_id[queued.id.as_str()].status, DownloadStatus::Interrupted);
+    assert_eq!(by_id[downloading.id.as_str()].status, DownloadStatus::Interrupted);
+    assert_eq!(by_id[paused.id.as_str()].status, DownloadStatus::Interrupted);
     assert_eq!(by_id[downloading.id.as_str()].bytes_written, 400);
     assert_eq!(by_id[paused.id.as_str()].bytes_written, 900);
     assert_eq!(
-        interrupted.iter().map(|task| task.temporary_path.as_str()).collect::<Vec<_>>().len(),
-        3
+        interrupted
+            .iter()
+            .map(|task| task.temporary_path.clone())
+            .collect::<HashSet<_>>(),
+        HashSet::from([
+            queued.temporary_path.clone(),
+            downloading.temporary_path.clone(),
+            paused.temporary_path.clone(),
+        ])
     );
 
     for task in [completed, failed, canceled] {
@@ -175,8 +185,10 @@ async fn repository_interrupts_only_active_tasks_and_preserves_progress() {
 }
 
 #[tokio::test]
-async fn repository_snapshot_survives_release_and_asset_pruning_without_foreign_keys() {
-    let repo = Repository::new_in_memory().await.unwrap();
+async fn repository_snapshot_survives_project_deletion_without_foreign_keys() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("octopus.sqlite");
+    let repo = Repository::new_file(&path).await.unwrap();
     let group = repo.ensure_default_group().await.unwrap();
     let project = repo
         .add_or_move_project(&group.id, SourceKind::Github, "owner", "repo")
@@ -192,20 +204,23 @@ async fn repository_snapshot_survives_release_and_asset_pruning_without_foreign_
     task.asset_id = asset_id.clone();
     let inserted = repo.insert_download_task(&task).await.unwrap();
 
-    for minute in 0..50 {
-        repo.upsert_release_with_assets(
-            &project.id,
-            &release(
-                &format!("new-{minute:02}"),
-                &format!("2021-01-01T00:{minute:02}:00Z"),
-            ),
-        )
+    let mut connection = SqliteConnection::connect(&format!("sqlite:{}", path.display()))
         .await
         .unwrap();
-    }
+    sqlx::query("PRAGMA foreign_keys=ON")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    let deleted = sqlx::query("DELETE FROM projects WHERE id=?")
+        .bind(&project.id)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(deleted.rows_affected(), 1);
 
+    assert!(repo.get_project_record(&project.id).await.is_err());
     assert!(repo.get_release(&release_id).await.is_err());
-    assert_eq!(repo.count_releases_for_project(&project.id).await.unwrap(), 50);
+    assert_eq!(repo.count_assets_for_project(&project.id).await.unwrap(), 0);
     let historical = repo.get_download_task(&inserted.id).await.unwrap();
     assert_eq!(historical.asset_id, asset_id);
     assert_eq!(historical.project_name, "owner/repo");

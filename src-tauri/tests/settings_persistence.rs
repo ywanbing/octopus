@@ -127,6 +127,7 @@ async fn network_save_changes_only_proxy_and_returns_complete_view() {
         .await
         .unwrap();
     let saved = harness.repo.get_settings().await.unwrap();
+    assert_eq!(saved.download_directory, initial.download_directory);
 
     assert_eq!(saved.proxy_url.as_deref(), Some("https://new-proxy.example:8443"));
     assert_eq!(saved.mirrors, initial.mirrors);
@@ -165,6 +166,7 @@ async fn mirror_save_changes_only_mirrors_and_preserves_proxy_and_translation() 
         .await
         .unwrap();
     let saved = harness.repo.get_settings().await.unwrap();
+    assert_eq!(saved.download_directory, initial.download_directory);
 
     assert_eq!(saved.proxy_url, initial.proxy_url);
     assert_eq!(saved.active_translation_provider, initial.active_translation_provider);
@@ -212,6 +214,7 @@ async fn translation_save_changes_only_translation_and_preserves_network() {
         .await
         .unwrap();
     let saved = harness.repo.get_settings().await.unwrap();
+    assert_eq!(saved.download_directory, initial.download_directory);
 
     assert_eq!(saved.proxy_url, initial.proxy_url);
     assert_eq!(saved.mirrors, initial.mirrors);
