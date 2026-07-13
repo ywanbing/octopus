@@ -1,8 +1,11 @@
 use super::provider::{
-    BaiduTranslationProvider, GoogleTranslationProvider, LibreTranslateProvider,
-    MicrosoftTranslationProvider, TranslationProvider, UnconfiguredTranslationProvider,
+    BaiduTranslationProvider, GoogleTranslationProvider, InvalidConfigurationTranslationProvider,
+    LibreTranslateProvider, MicrosoftTranslationProvider, OpenAiTranslationProvider,
+    TranslationProvider, UnconfiguredTranslationProvider,
 };
-use crate::settings::{credentials::CredentialKey, SettingsRecord, TranslationProviderId};
+use crate::settings::{
+    credentials::CredentialKey, SettingsRecord, TranslationMode, TranslationProviderId,
+};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
@@ -48,54 +51,154 @@ impl Drop for TranslationLease {
 
 #[derive(Clone)]
 pub struct TranslationRegistry {
-    active_id: TranslationProviderId,
+    active_id: String,
     active: Arc<dyn TranslationProvider>,
     coordinator: TranslationCoordinator,
 }
 
 impl TranslationRegistry {
-    pub fn production(settings: &SettingsRecord, credentials: &HashMap<CredentialKey, String>, client: reqwest::Client) -> Self {
-        Self::production_with_coordinator(settings, credentials, client, TranslationCoordinator::default())
+    pub fn production(
+        settings: &SettingsRecord,
+        credentials: &HashMap<CredentialKey, String>,
+        provider_client: reqwest::Client,
+        ai_client: reqwest::Client,
+    ) -> Self {
+        Self::production_with_coordinator(
+            settings,
+            credentials,
+            provider_client,
+            ai_client,
+            TranslationCoordinator::default(),
+        )
     }
 
     pub(crate) fn production_with_coordinator(
         settings: &SettingsRecord,
         credentials: &HashMap<CredentialKey, String>,
-        client: reqwest::Client,
+        provider_client: reqwest::Client,
+        ai_client: reqwest::Client,
         coordinator: TranslationCoordinator,
     ) -> Self {
-        let active_id = settings.active_translation_provider;
-        let config = settings.translation_providers.iter().find(|item| item.provider_id == active_id);
-        let credential = credentials.get(&CredentialKey::Provider(active_id)).cloned();
-        let active: Arc<dyn TranslationProvider> = match (active_id, config) {
-            (TranslationProviderId::LibreTranslate, Some(config)) if config.endpoint.as_deref().is_some_and(|value| !value.trim().is_empty()) => Arc::new(
-                LibreTranslateProvider::new(client, config.endpoint.clone().unwrap(), credential),
-            ),
-            (TranslationProviderId::Baidu, Some(config)) if config.app_id.as_deref().is_some_and(|value| !value.trim().is_empty()) && credential.is_some() => Arc::new(
-                BaiduTranslationProvider::new(client, "https://fanyi-api.baidu.com".into(), config.app_id.clone().unwrap(), credential.unwrap(), Uuid::new_v4().simple().to_string()),
-            ),
-            (TranslationProviderId::Google, Some(config)) if config.project_id.as_deref().is_some_and(|value| !value.trim().is_empty()) && credential.is_some() => Arc::new(
-                GoogleTranslationProvider::new(client, "https://translation.googleapis.com".into(), config.project_id.clone().unwrap(), credential.unwrap()),
-            ),
-            (TranslationProviderId::Microsoft, Some(config)) if credential.is_some() => Arc::new(
-                MicrosoftTranslationProvider::new(client, "https://api.cognitive.microsofttranslator.com".into(), credential.unwrap(), config.region.clone()),
-            ),
-            _ => Arc::new(UnconfiguredTranslationProvider),
-        };
+        let (active_id, active): (String, Arc<dyn TranslationProvider>) =
+            match settings.translation_mode {
+                TranslationMode::Provider => {
+                    let active_id = settings.active_translation_provider;
+                    let config = settings
+                        .translation_providers
+                        .iter()
+                        .find(|item| item.provider_id == active_id);
+                    let credential = credentials
+                        .get(&CredentialKey::Provider(active_id))
+                        .cloned();
+                    let active: Arc<dyn TranslationProvider> = match (active_id, config) {
+                        (TranslationProviderId::LibreTranslate, Some(config))
+                            if config.endpoint.as_deref().is_some_and(|value| !value.trim().is_empty()) =>
+                        {
+                            Arc::new(LibreTranslateProvider::new(
+                                provider_client,
+                                config.endpoint.clone().unwrap(),
+                                credential,
+                            ))
+                        }
+                        (TranslationProviderId::Baidu, Some(config))
+                            if config.app_id.as_deref().is_some_and(|value| !value.trim().is_empty())
+                                && credential.is_some() =>
+                        {
+                            Arc::new(BaiduTranslationProvider::new(
+                                provider_client,
+                                "https://fanyi-api.baidu.com".into(),
+                                config.app_id.clone().unwrap(),
+                                credential.unwrap(),
+                                Uuid::new_v4().simple().to_string(),
+                            ))
+                        }
+                        (TranslationProviderId::Google, Some(config))
+                            if config.project_id.as_deref().is_some_and(|value| !value.trim().is_empty())
+                                && credential.is_some() =>
+                        {
+                            Arc::new(GoogleTranslationProvider::new(
+                                provider_client,
+                                "https://translation.googleapis.com".into(),
+                                config.project_id.clone().unwrap(),
+                                credential.unwrap(),
+                            ))
+                        }
+                        (TranslationProviderId::Microsoft, Some(config)) if credential.is_some() => {
+                            Arc::new(MicrosoftTranslationProvider::new(
+                                provider_client,
+                                "https://api.cognitive.microsofttranslator.com".into(),
+                                credential.unwrap(),
+                                config.region.clone(),
+                            ))
+                        }
+                        _ => Arc::new(UnconfiguredTranslationProvider),
+                    };
+                    (active_id.as_str().to_owned(), active)
+                }
+                TranslationMode::Ai => {
+                    let active_id = settings
+                        .active_ai_profile_id
+                        .clone()
+                        .unwrap_or_else(|| "unconfigured".to_owned());
+                    let active = settings
+                        .active_ai_profile_id
+                        .as_deref()
+                        .and_then(|profile_id| {
+                            settings.ai_profiles.iter().find(|profile| profile.id == profile_id)
+                        })
+                        .filter(|profile| {
+                            !profile.base_url.trim().is_empty() && !profile.model.trim().is_empty()
+                        })
+                        .map(|profile| {
+                            let api_key = credentials
+                                .get(&CredentialKey::AiApiKey(profile.id.clone()))
+                                .cloned();
+                            let headers = profile
+                                .headers
+                                .iter()
+                                .filter_map(|header| {
+                                    credentials
+                                        .get(&CredentialKey::AiHeaderValue {
+                                            profile_id: profile.id.clone(),
+                                            header_id: header.id.clone(),
+                                        })
+                                        .map(|value| (header.name.clone(), value.clone()))
+                                })
+                                .collect();
+                            match OpenAiTranslationProvider::new(
+                                ai_client,
+                                profile.base_url.clone(),
+                                profile.model.clone(),
+                                api_key,
+                                headers,
+                            ) {
+                                Ok(provider) => Arc::new(provider) as Arc<dyn TranslationProvider>,
+                                Err(error) => Arc::new(InvalidConfigurationTranslationProvider::new(error)),
+                            }
+                        })
+                        .unwrap_or_else(|| Arc::new(UnconfiguredTranslationProvider));
+                    (active_id, active)
+                }
+            };
         Self { active_id, active, coordinator }
     }
 
-    pub fn from_settings(settings: &SettingsRecord, credentials: HashMap<CredentialKey, String>, client: reqwest::Client) -> Self {
-        Self::production(settings, &credentials, client)
+    pub fn from_settings(
+        settings: &SettingsRecord,
+        credentials: HashMap<CredentialKey, String>,
+        provider_client: reqwest::Client,
+        ai_client: reqwest::Client,
+    ) -> Self {
+        Self::production(settings, &credentials, provider_client, ai_client)
     }
 
     pub fn for_tests(active_id: TranslationProviderId, active: Arc<dyn TranslationProvider>) -> Self {
         Self::for_tests_with_coordinator(active_id, active, TranslationCoordinator::default())
     }
     pub fn for_tests_with_coordinator(active_id: TranslationProviderId, active: Arc<dyn TranslationProvider>, coordinator: TranslationCoordinator) -> Self {
-        Self { active_id, active, coordinator }
+        Self { active_id: active_id.as_str().to_owned(), active, coordinator }
     }
-    pub fn active_provider_id(&self) -> TranslationProviderId { self.active_id }
+    pub fn active_provider_id(&self) -> &str { &self.active_id }
     pub fn active_provider(&self) -> Arc<dyn TranslationProvider> { self.active.clone() }
     pub(crate) fn coordinator(&self) -> TranslationCoordinator { self.coordinator.clone() }
     pub(crate) async fn acquire_release(&self, release_id: &str) -> TranslationLease { self.coordinator.acquire(release_id).await }

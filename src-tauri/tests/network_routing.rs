@@ -5,7 +5,12 @@ use octopus_lib::providers::github::GitHubProvider;
 use octopus_lib::providers::ReleaseProvider;
 use octopus_lib::runtime::RuntimeServices;
 use octopus_lib::settings::credentials::{CredentialError, CredentialKey, CredentialStore};
-use octopus_lib::settings::{save_network_settings, MirrorSetting, SaveNetworkSettingsRequest};
+use octopus_lib::settings::{
+    save_network_settings, AiHeaderRecord, AiProfileRecord, MirrorSetting,
+    SaveNetworkSettingsRequest, TranslationMode,
+};
+use octopus_lib::translation::provider::{TranslationError, TranslationRequest};
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
@@ -150,6 +155,116 @@ async fn configured_proxy_routes_canonical_and_provider_requests_but_never_mirro
     canonical_at_origin.assert_hits_async(0).await;
     provider_at_origin.assert_hits_async(0).await;
     mirror_at_proxy.assert_hits_async(0).await;
+}
+
+#[tokio::test]
+async fn production_ai_client_does_not_redirect_custom_credentials_to_another_origin() {
+    let source = MockServer::start_async().await;
+    let target = MockServer::start_async().await;
+    let redirected = target
+        .mock_async(|when, then| {
+            when.method(POST)
+                .path("/capture")
+                .header("x-workspace", "workspace-secret");
+            then.status(200).json_body_obj(&serde_json::json!({
+                "choices": [{ "message": { "content": "leaked" } }]
+            }));
+        })
+        .await;
+    let redirect = source
+        .mock_async(|when, then| {
+            when.method(POST).path("/v1/chat/completions");
+            then.status(307)
+                .header("location", format!("{}/capture", target.base_url()));
+        })
+        .await;
+    let profile_id = "ai-profile";
+    let header_id = "workspace-header";
+    let mut settings = octopus_lib::settings::SettingsRecord::default();
+    settings.translation_mode = TranslationMode::Ai;
+    settings.active_ai_profile_id = Some(profile_id.into());
+    settings.ai_profiles = vec![AiProfileRecord {
+        id: profile_id.into(),
+        name: "Workspace AI".into(),
+        base_url: format!("{}/v1", source.base_url()),
+        model: "gpt-4.1-mini".into(),
+        headers: vec![AiHeaderRecord {
+            id: header_id.into(),
+            name: "X-Workspace".into(),
+        }],
+    }];
+    let credentials = HashMap::from([(
+        CredentialKey::AiHeaderValue {
+            profile_id: profile_id.into(),
+            header_id: header_id.into(),
+        },
+        "workspace-secret".into(),
+    )]);
+    let runtime = RuntimeServices::build(&settings, credentials).unwrap();
+
+    let error = runtime
+        .translations()
+        .active_provider()
+        .translate(TranslationRequest {
+            target_language: "zh-CN",
+            title: None,
+            body: "Release body",
+        })
+        .await
+        .unwrap_err();
+
+    assert_eq!(error, TranslationError::Provider);
+    redirect.assert_hits_async(1).await;
+    redirected.assert_hits_async(0).await;
+}
+
+#[tokio::test]
+async fn production_ai_client_uses_the_configured_canonical_proxy() {
+    let _network_env = NETWORK_ENV_LOCK.lock().await;
+    let origin = MockServer::start_async().await;
+    let proxy = MockServer::start_async().await;
+    let direct = origin
+        .mock_async(|when, then| {
+            when.method(POST).path("/v1/chat/completions");
+            then.status(500);
+        })
+        .await;
+    let proxied = proxy
+        .mock_async(|when, then| {
+            when.method(POST).path("/v1/chat/completions");
+            then.status(200).json_body_obj(&serde_json::json!({
+                "choices": [{ "message": { "content": "proxied translation" } }]
+            }));
+        })
+        .await;
+    let profile_id = "ai-profile";
+    let mut settings = octopus_lib::settings::SettingsRecord::default();
+    settings.proxy_url = Some(proxy.base_url());
+    settings.translation_mode = TranslationMode::Ai;
+    settings.active_ai_profile_id = Some(profile_id.into());
+    settings.ai_profiles = vec![AiProfileRecord {
+        id: profile_id.into(),
+        name: "Workspace AI".into(),
+        base_url: format!("{}/v1", origin.base_url()),
+        model: "gpt-4.1-mini".into(),
+        headers: vec![],
+    }];
+    let runtime = RuntimeServices::build(&settings, HashMap::new()).unwrap();
+
+    let result = runtime
+        .translations()
+        .active_provider()
+        .translate(TranslationRequest {
+            target_language: "zh-CN",
+            title: None,
+            body: "Release body",
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(result.translated_body, "proxied translation");
+    proxied.assert_hits_async(1).await;
+    direct.assert_hits_async(0).await;
 }
 
 #[tokio::test]
@@ -310,6 +425,31 @@ async fn rejected_proxy_settings_leave_the_previous_runtime_and_persisted_settin
 
     still_old_proxy.assert_hits_async(5).await;
     direct.assert_hits_async(0).await;
+}
+
+#[test]
+fn routing_snapshot_reports_the_mode_aware_active_translation_id_as_a_string() {
+    let mut provider_settings = octopus_lib::settings::SettingsRecord::default();
+    provider_settings.active_translation_provider =
+        octopus_lib::settings::TranslationProviderId::Google;
+    let provider_runtime = RuntimeServices::for_tests(&provider_settings).unwrap();
+
+    assert_eq!(provider_runtime.routing_snapshot().2, "google");
+
+    let profile_id = "018f4a86-7d2b-7a0f-9c93-5d1cf7bda001";
+    let mut ai_settings = octopus_lib::settings::SettingsRecord::default();
+    ai_settings.translation_mode = TranslationMode::Ai;
+    ai_settings.active_ai_profile_id = Some(profile_id.into());
+    ai_settings.ai_profiles = vec![AiProfileRecord {
+        id: profile_id.into(),
+        name: "Workspace AI".into(),
+        base_url: "https://ai.example.test/v1".into(),
+        model: "gpt-4.1-mini".into(),
+        headers: vec![],
+    }];
+    let ai_runtime = RuntimeServices::for_tests(&ai_settings).unwrap();
+
+    assert_eq!(ai_runtime.routing_snapshot().2, profile_id);
 }
 
 async fn harness(

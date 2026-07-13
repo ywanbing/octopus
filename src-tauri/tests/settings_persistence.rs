@@ -748,7 +748,7 @@ async fn install_record(harness: &Harness, settings: &SettingsRecord) {
 type RuntimeRouting = (
     Option<String>,
     Vec<(String, String, bool)>,
-    TranslationProviderId,
+    String,
 );
 
 fn routing_snapshot(record: &SettingsRecord) -> RuntimeRouting {
@@ -759,7 +759,7 @@ fn routing_snapshot(record: &SettingsRecord) -> RuntimeRouting {
             .iter()
             .map(|mirror| (mirror.name.clone(), mirror.url_template.clone(), mirror.enabled))
             .collect(),
-        record.active_translation_provider,
+        record.active_translation_provider.as_str().to_owned(),
     )
 }
 

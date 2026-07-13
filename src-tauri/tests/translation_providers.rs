@@ -1,15 +1,262 @@
 use httpmock::prelude::*;
 use octopus_lib::translation::provider::{
     BaiduTranslationProvider, GoogleTranslationProvider, LibreTranslateProvider,
-    MicrosoftTranslationProvider, TranslationError, TranslationProvider, TranslationRequest,
+    MicrosoftTranslationProvider, OpenAiTranslationProvider, TranslationError,
+    TranslationProvider, TranslationRequest, OPENAI_TRANSLATION_SYSTEM_PROMPT,
 };
 use serde_json::json;
+use std::time::Duration;
 
 const REQUEST: TranslationRequest<'static> = TranslationRequest {
     target_language: "zh-CN",
     title: Some("Octopus 2.4.1"),
     body: "Release body with café and 東京",
 };
+
+#[tokio::test]
+async fn openai_sends_chat_completion_with_bearer_and_custom_headers() {
+    let server = MockServer::start_async().await;
+    let request = server.mock_async(|when, then| {
+        when.method(POST)
+            .path("/v1/chat/completions")
+            .header("authorization", "Bearer secret")
+            .header("x-workspace", "octopus")
+            .json_body(json!({
+                "model": "gpt-4.1-mini",
+                "stream": false,
+                "messages": [
+                    { "role": "system", "content": OPENAI_TRANSLATION_SYSTEM_PROMPT },
+                    { "role": "user", "content": "Release body with café and 東京" }
+                ]
+            }));
+        then.status(200).json_body(json!({
+            "choices": [{ "message": { "content": "包含咖啡和东京的版本正文" } }]
+        }));
+    }).await;
+    let provider = OpenAiTranslationProvider::new(
+        reqwest::Client::new(), server.base_url() + "/v1/", "gpt-4.1-mini".into(),
+        Some("secret".into()), vec![("X-Workspace".into(), "octopus".into())],
+    ).unwrap();
+
+    let result = provider.translate(REQUEST).await.unwrap();
+
+    assert_eq!(result.translated_body, "包含咖啡和东京的版本正文");
+    request.assert_hits_async(1).await;
+}
+
+#[tokio::test]
+async fn openai_removes_multiple_trailing_slashes_before_appending_the_request_path() {
+    let server = MockServer::start_async().await;
+    let request = server.mock_async(|when, then| {
+        when.method(POST).path("/v1/chat/completions");
+        then.status(200).json_body(json!({
+            "choices": [{ "message": { "content": "translated" } }]
+        }));
+    }).await;
+    let provider = OpenAiTranslationProvider::new(
+        reqwest::Client::new(),
+        server.base_url() + "/v1///",
+        "gpt-4.1-mini".into(),
+        None,
+        vec![],
+    ).unwrap();
+
+    let result = provider.translate(REQUEST).await.unwrap();
+
+    assert_eq!(result.translated_body, "translated");
+    request.assert_hits_async(1).await;
+}
+
+#[test]
+fn openai_rejects_invalid_base_urls_at_construction() {
+    for base_url in [
+        "not a URL",
+        "ftp://ai.example.test/v1",
+        "https://ai.example.test/v1?workspace=octopus",
+        "https://ai.example.test/v1#chat",
+    ] {
+        let error = OpenAiTranslationProvider::new(
+            reqwest::Client::new(),
+            base_url.into(),
+            "gpt-4.1-mini".into(),
+            None,
+            vec![],
+        )
+        .err()
+        .expect("invalid base URL must fail during provider construction");
+
+        assert_eq!(error, TranslationError::InvalidRequest, "{base_url}");
+    }
+}
+
+#[tokio::test]
+async fn openai_custom_authorization_overrides_bearer_auth() {
+    let server = MockServer::start_async().await;
+    let unexpected_bearer = server.mock_async(|when, then| {
+        when.method(POST)
+            .path("/chat/completions")
+            .header("authorization", "Bearer secret");
+        then.status(500);
+    }).await;
+    let request = server.mock_async(|when, then| {
+        when.method(POST)
+            .path("/chat/completions")
+            .header("authorization", "Token workspace-secret");
+        then.status(200).json_body(json!({
+            "choices": [{ "message": { "content": "自定义认证译文" } }]
+        }));
+    }).await;
+    let provider = OpenAiTranslationProvider::new(
+        reqwest::Client::new(), server.base_url(), "gpt-4.1-mini".into(),
+        Some("secret".into()),
+        vec![("Authorization".into(), "Token workspace-secret".into())],
+    ).unwrap();
+
+    let result = provider.translate(REQUEST).await.unwrap();
+
+    assert_eq!(result.translated_body, "自定义认证译文");
+    request.assert_hits_async(1).await;
+    unexpected_bearer.assert_hits_async(0).await;
+}
+
+#[tokio::test]
+async fn openai_maps_401_to_authentication() {
+    let (error, hits) = openai_error(401, None).await;
+
+    assert!(matches!(error, TranslationError::Authentication));
+    assert_eq!(hits, 1);
+}
+
+#[tokio::test]
+async fn openai_maps_404_to_not_found() {
+    let (error, hits) = openai_error(404, None).await;
+
+    assert!(matches!(error, TranslationError::NotFound));
+    assert_eq!(hits, 1);
+}
+
+#[tokio::test]
+async fn openai_maps_429_to_rate_limited() {
+    let (error, hits) = openai_error(429, Some("41")).await;
+
+    assert!(matches!(error, TranslationError::RateLimited { retry_after_seconds: Some(41) }));
+    assert_eq!(hits, 1);
+}
+
+#[tokio::test]
+async fn openai_maps_request_timeout_to_timeout() {
+    let server = MockServer::start_async().await;
+    let request = server.mock_async(|when, then| {
+        when.method(POST).path("/chat/completions");
+        then.status(200)
+            .delay(Duration::from_millis(250))
+            .json_body(json!({
+                "choices": [{ "message": { "content": "too late" } }]
+            }));
+    }).await;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(20))
+        .build()
+        .unwrap();
+    let provider = OpenAiTranslationProvider::new(
+        client, server.base_url(), "gpt-4.1-mini".into(), None, vec![],
+    ).unwrap();
+
+    let error = provider.translate(REQUEST).await.unwrap_err();
+
+    assert!(matches!(error, TranslationError::Timeout));
+    request.assert_hits_async(1).await;
+}
+
+#[tokio::test]
+async fn openai_maps_response_body_timeout_to_timeout() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0_u8; 4096];
+        let _ = stream.read(&mut request).unwrap();
+        stream.write_all(
+            b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\nconnection: close\r\n\r\n{\"choices\":[",
+        ).unwrap();
+        stream.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+    });
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(100))
+        .build()
+        .unwrap();
+    let provider = OpenAiTranslationProvider::new(
+        client,
+        format!("http://{address}"),
+        "gpt-4.1-mini".into(),
+        None,
+        vec![],
+    ).unwrap();
+
+    let error = provider.translate(REQUEST).await.unwrap_err();
+    server.join().unwrap();
+
+    assert!(matches!(error, TranslationError::Timeout));
+}
+
+#[tokio::test]
+async fn openai_rejects_empty_choices_as_provider_error() {
+    let server = MockServer::start_async().await;
+    server.mock_async(|when, then| {
+        when.method(POST).path("/chat/completions");
+        then.status(200).json_body(json!({ "choices": [] }));
+    }).await;
+    let provider = OpenAiTranslationProvider::new(
+        reqwest::Client::new(), server.base_url(), "gpt-4.1-mini".into(), None, vec![],
+    ).unwrap();
+
+    let error = provider.translate(REQUEST).await.unwrap_err();
+
+    assert!(matches!(error, TranslationError::Provider));
+}
+
+#[tokio::test]
+async fn openai_rejects_empty_content_as_provider_error() {
+    let server = MockServer::start_async().await;
+    server.mock_async(|when, then| {
+        when.method(POST).path("/chat/completions");
+        then.status(200).json_body(json!({
+            "choices": [{ "message": { "content": " \n\t " } }]
+        }));
+    }).await;
+    let provider = OpenAiTranslationProvider::new(
+        reqwest::Client::new(), server.base_url(), "gpt-4.1-mini".into(), None, vec![],
+    ).unwrap();
+
+    let error = provider.translate(REQUEST).await.unwrap_err();
+
+    assert!(matches!(error, TranslationError::Provider));
+}
+
+async fn openai_error(status: u16, retry_after: Option<&str>) -> (TranslationError, usize) {
+    let server = MockServer::start_async().await;
+    let request = server.mock_async(|when, then| {
+        when.method(POST).path("/chat/completions");
+        let response = then.status(status).json_body(json!({
+            "error": { "message": "secret provider response" }
+        }));
+        if let Some(value) = retry_after { response.header("retry-after", value); }
+    }).await;
+    let provider = OpenAiTranslationProvider::new(
+        reqwest::Client::new(), server.base_url(), "gpt-4.1-mini".into(),
+        Some("openai-secret".into()), vec![],
+    ).unwrap();
+
+    let error = provider.translate(REQUEST).await.unwrap_err();
+    let surfaced = format!("{error:?}");
+    for secret in ["openai-secret", REQUEST.body, "secret provider response"] {
+        assert!(!surfaced.contains(secret), "OpenAI error leaked {secret} in {surfaced}");
+    }
+    (error, request.hits_async().await)
+}
 
 #[tokio::test]
 async fn libre_discovers_zh_and_sends_the_exact_json_contract_with_optional_auth() {

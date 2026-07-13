@@ -2,6 +2,7 @@ pub mod baidu;
 pub mod google;
 pub mod libretranslate;
 pub mod microsoft;
+pub mod openai;
 pub mod provider;
 pub mod registry;
 
@@ -42,7 +43,7 @@ pub async fn translate_release(
         return repo.get_release(release_id).await.map_err(TranslationCommandError::repository);
     }
 
-    let provider_id = registry.active_provider_id().as_str();
+    let provider_id = registry.active_provider_id();
     if !repo.prepare_translation_job(release_id, language, &job.source_hash, provider_id).await.map_err(TranslationCommandError::repository)? {
         return Err(TranslationCommandError::source_changed());
     }
@@ -60,7 +61,9 @@ pub async fn translate_release(
                 TranslationError::Authentication => ("blocked", "provider_authentication"),
                 TranslationError::RateLimited { .. } => ("retrying", "provider_rate_limited"),
                 TranslationError::Transient => ("retrying", "provider_transient"),
+                TranslationError::Timeout => ("retrying", "provider_transient"),
                 TranslationError::InvalidRequest => ("failed", "provider_invalid_request"),
+                TranslationError::NotFound => ("failed", "provider_invalid_request"),
                 TranslationError::Provider => ("failed", "provider_error"),
             };
             if !repo.compare_and_mark_translation_error(release_id, language, &job.source_hash, provider_id, status, reason).await.map_err(TranslationCommandError::repository)? {
