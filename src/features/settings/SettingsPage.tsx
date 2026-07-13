@@ -116,7 +116,7 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
     window.setTimeout(() => trigger?.focus(), 0);
   };
 
-  const applySaveSuccess = (
+  const applySaveSuccess = async (
     category: PersistedSettingsCategory,
     submitted: SettingsDraft,
     submittedRevision: number,
@@ -124,7 +124,9 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
     target: SettingsCategory | null,
   ) => {
     queryClient.setQueryData(['settings'], canonical);
-    if (category !== 'downloads' && category !== 'mirrors') void queryClient.invalidateQueries({ queryKey: ['releases'] });
+    if (category === 'mirrors') {
+      await queryClient.invalidateQueries({ queryKey: ['releases'] });
+    }
 
     const current = draftRef.current ?? submitted;
     const reconciled = reconcileCategorySaveSuccess(category, current, submitted, canonical);
@@ -201,7 +203,7 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
           : category === 'mirrors'
             ? await saveMirrorSettings(buildMirrorRequest(submitted))
             : await saveTranslationSettings(buildTranslationRequest(submitted));
-      applySaveSuccess(category, submitted, submittedRevision, canonical, target);
+      await applySaveSuccess(category, submitted, submittedRevision, canonical, target);
     } catch (error) {
       setSaveStates((current) => ({
         ...current,

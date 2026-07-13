@@ -588,7 +588,7 @@ describe('SettingsPage categorized settings', () => {
     expect(saveNetworkSettings).not.toHaveBeenCalled();
   });
 
-  it('saves only the network payload and invalidates settings and releases caches', async () => {
+  it('saves only the network payload without invalidating release caches', async () => {
     getSettings.mockResolvedValue(loadedSettings);
     const canonical = { ...loadedSettings, proxyUrl: 'https://canonical.example' };
     saveNetworkSettings.mockResolvedValue(canonical);
@@ -608,7 +608,7 @@ describe('SettingsPage categorized settings', () => {
     expect(saveMirrorSettings).not.toHaveBeenCalled();
     expect(saveTranslationSettings).not.toHaveBeenCalled();
     expect(client.getQueryData(['settings'])).toEqual(canonical);
-    expect(client.getQueryState(['releases', 'project-a'])?.isInvalidated).toBe(true);
+    expect(client.getQueryState(['releases', 'project-a'])?.isInvalidated).toBe(false);
     expect(client.getQueryState(['projects'])?.isInvalidated).toBe(false);
   });
 
@@ -711,6 +711,36 @@ describe('SettingsPage categorized settings', () => {
     expect(saveMirrorSettings.mock.calls[0][0].mirrors.map((mirror) => mirror.id)).toEqual(['mirror-2']);
   });
 
+  it('waits for mirror release invalidation before reporting the save as successful', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    const canonical = {
+      ...loadedSettings,
+      mirrors: loadedSettings.mirrors.map((mirror) => mirror.id === 'mirror-1'
+        ? { ...mirror, name: 'Primary updated' }
+        : mirror),
+    };
+    saveMirrorSettings.mockResolvedValue(canonical);
+    const { client } = renderSettings();
+    const invalidation = deferred<void>();
+    const invalidateQueries = vi.spyOn(client, 'invalidateQueries').mockReturnValue(invalidation.promise);
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Download sources');
+    await user.click(screen.getByRole('button', { name: 'Edit mirror 1: Primary' }));
+    const name = screen.getByRole('textbox', { name: /mirror 1 name/i });
+    await user.clear(name);
+    await user.type(name, 'Primary updated');
+    await user.click(screen.getByRole('button', { name: /save download sources/i }));
+
+    await waitFor(() => expect(saveMirrorSettings).toHaveBeenCalledOnce());
+    expect(invalidateQueries).toHaveBeenCalledOnce();
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ['releases'] });
+    expect(screen.queryByText('Settings saved')).not.toBeInTheDocument();
+
+    invalidation.resolve(undefined);
+    expect(await screen.findByText('Settings saved')).toBeInTheDocument();
+  });
+
   it('adds, reorders, and removes mirrors and saves only their ordered payload', async () => {
     getSettings.mockResolvedValue(loadedSettings);
     const canonical = {
@@ -745,7 +775,7 @@ describe('SettingsPage categorized settings', () => {
     expect(saveNetworkSettings).not.toHaveBeenCalled();
     expect(saveTranslationSettings).not.toHaveBeenCalled();
     expect(client.getQueryData(['settings'])).toEqual(canonical);
-    expect(client.getQueryState(['releases', 'project-a'])?.isInvalidated).toBe(false);
+    expect(client.getQueryState(['releases', 'project-a'])?.isInvalidated).toBe(true);
   });
   it('adds, opens, and focuses the first mirror before saving only its exact mirror payload', async () => {
     const emptySettings = { ...loadedSettings, mirrors: [] };
@@ -780,7 +810,7 @@ describe('SettingsPage categorized settings', () => {
     expect(saveNetworkSettings).not.toHaveBeenCalled();
     expect(saveTranslationSettings).not.toHaveBeenCalled();
     expect(client.getQueryData(['settings'])).toEqual(canonical);
-    expect(client.getQueryState(['releases', 'project-a'])?.isInvalidated).toBe(false);
+    expect(client.getQueryState(['releases', 'project-a'])?.isInvalidated).toBe(true);
     expect(client.getQueryState(['projects'])?.isInvalidated).toBe(false);
   });
 
@@ -1002,7 +1032,7 @@ describe('SettingsPage categorized settings', () => {
     expect(baidu?.credential !== null && baidu?.clearCredential).toBe(false);
   });
 
-  it('saves only the translation payload and invalidates settings and releases caches', async () => {
+  it('saves only the translation payload without invalidating release caches', async () => {
     getSettings.mockResolvedValue(loadedSettings);
     const canonical = { ...loadedSettings, activeTranslationProvider: 'microsoft' as const };
     saveTranslationSettings.mockResolvedValue(canonical);
@@ -1031,7 +1061,7 @@ describe('SettingsPage categorized settings', () => {
     expect(saveNetworkSettings).not.toHaveBeenCalled();
     expect(saveMirrorSettings).not.toHaveBeenCalled();
     expect(client.getQueryData(['settings'])).toEqual(canonical);
-    expect(client.getQueryState(['releases', 'project-a'])?.isInvalidated).toBe(true);
+    expect(client.getQueryState(['releases', 'project-a'])?.isInvalidated).toBe(false);
     expect(client.getQueryState(['projects'])?.isInvalidated).toBe(false);
   });
 

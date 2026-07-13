@@ -686,17 +686,23 @@ describe('ContentPage release workspace', () => {
       expect(within(asset).getByRole('button', { name: `Download ${releases[1].assets[0].name} from Original` })).toBeInTheDocument();
     });
 
-    it('starts the selected source without a save dialog and caches the returned task', async () => {
+    it.each([
+      { label: 'Original', sourceId: 'original' },
+      { label: 'Fast mirror', sourceId: 'mirror-fast' },
+    ])('starts the $label source without a save dialog or leaving the release reader, then caches the task', async ({ label, sourceId }) => {
       useEnglishLocale();
-      const queued = downloadTask('asset-windows', 'mirror-fast');
+      const queued = downloadTask('asset-windows', sourceId);
       startDownload.mockResolvedValue(queued);
       const { client } = renderContentPage();
 
-      await userEvent.setup().click(screen.getByRole('button', { name: `Download ${releases[0].assets[0].name} from Fast mirror` }));
+      await userEvent.setup().click(screen.getByRole('button', { name: `Download ${releases[0].assets[0].name} from ${label}` }));
 
-      await waitFor(() => expect(startDownload).toHaveBeenCalledWith('asset-windows', 'mirror-fast'));
+      await waitFor(() => expect(startDownload).toHaveBeenCalledWith('asset-windows', sourceId));
       expect(client.getQueryData(['downloads'])).toEqual([queued]);
       expect(await screen.findByText('Added to downloads.')).toHaveAttribute('role', 'status');
+      expect(screen.getByRole('article', { name: 'Release reader' })).toBeInTheDocument();
+      expect(screen.getByText(project.displayName)).toBeInTheDocument();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
 
     it('announces pending creation and disables only the pending asset row', async () => {
