@@ -230,12 +230,17 @@ export function buildAiProfileRequest(profile: AiProfileDraft): SaveAiProfileSet
     model: profile.model.trim(),
     apiKey: profile.clearApiKey ? null : trimmedOrNull(profile.apiKey),
     clearApiKey: profile.clearApiKey,
-    headers: profile.headers.map((header) => ({
-      id: header.id,
-      name: header.name.trim(),
-      value: header.clearValue ? null : trimmedOrNull(header.value),
-      clearValue: header.clearValue,
-    })),
+    headers: profile.headers
+      .filter((header) => Boolean(header.name.trim())
+        || Boolean(header.value.trim())
+        || (header.valueStatus === 'configured' && !header.clearValue)
+        || header.clearValue)
+      .map((header) => ({
+        id: header.id,
+        name: header.name.trim(),
+        value: header.clearValue ? null : trimmedOrNull(header.value),
+        clearValue: header.clearValue,
+      })),
   };
 }
 

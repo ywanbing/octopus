@@ -424,6 +424,39 @@ describe('settings category drafts', () => {
       ],
     });
   });
+
+  it('filters blank placeholder headers from save requests without changing the controlled draft', () => {
+    const draft = createSettingsDraft(settingsWithAiProfile);
+    draft.translation.aiProfiles[0].headers.push({
+      id: '00000000-0000-4000-8000-000000000202',
+      name: '   ',
+      valueStatus: 'missing',
+      value: '   ',
+      clearValue: false,
+    });
+
+    const request = buildTranslationRequest(draft);
+
+    expect(request.aiProfiles[0].headers).toEqual([
+      expect.objectContaining({ id: AI_HEADER_ID, name: 'X-Workspace' }),
+    ]);
+    expect(draft.translation.aiProfiles[0].headers).toHaveLength(2);
+  });
+  it('retains a cleared configured Header with a blank name in save requests', () => {
+    const draft = createSettingsDraft(settingsWithAiProfile);
+    const header = draft.translation.aiProfiles[0].headers[0];
+    header.name = ' ';
+    header.value = '';
+    header.clearValue = true;
+
+    expect(buildTranslationRequest(draft).aiProfiles[0].headers).toEqual([{
+      id: AI_HEADER_ID,
+      name: '',
+      value: null,
+      clearValue: true,
+    }]);
+  });
+
   it('adopts the complete canonical response when the saved category did not change in flight', () => {
     const submitted = createSettingsDraft(settingsFixture);
     const canonicalSettings: Settings = {

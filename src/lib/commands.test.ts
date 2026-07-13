@@ -186,6 +186,38 @@ describe('settings category commands', () => {
     );
   });
 
+  it('filters blank placeholder headers from AI test requests without changing the controlled draft', () => {
+    const draft = {
+      proxyUrl: '',
+      mirrors: [],
+      translation: {
+        mode: 'ai' as const,
+        activeAiProfileId: AI_PROFILE_ID,
+        aiProfiles: [{
+          id: AI_PROFILE_ID,
+          name: 'DeepSeek',
+          baseUrl: 'https://api.deepseek.example/v1',
+          model: 'deepseek-chat',
+          apiKeyStatus: 'missing' as const,
+          apiKey: '',
+          clearApiKey: false,
+          headers: [{
+            id: AI_HEADER_ID,
+            name: ' ',
+            valueStatus: 'missing' as const,
+            value: ' ',
+            clearValue: false,
+          }],
+        }],
+        activeProviderId: 'libretranslate' as const,
+        providers: [],
+      },
+    };
+
+    expect(buildAiTestRequest(draft, AI_PROFILE_ID).profile.headers).toEqual([]);
+    expect(draft.translation.aiProfiles[0].headers).toHaveLength(1);
+  });
+
   it('gives clear intent precedence over conflicting AI secrets in test requests', () => {
     const draft = {
       proxyUrl: '',
