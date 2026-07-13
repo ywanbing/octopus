@@ -65,22 +65,32 @@ fn entries(path: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
-fn desktop_capability_grants_only_core_and_save_access() {
+fn desktop_capability_grants_only_directory_selection_and_no_arbitrary_opener() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities/default.json");
     let contents = fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("missing desktop capability {}: {error}", path.display()));
     let capability: serde_json::Value = serde_json::from_str(&contents).unwrap();
 
     assert_eq!(capability["windows"], serde_json::json!(["main"]));
-    assert_eq!(capability["permissions"], serde_json::json!([
-        "core:default",
-        "dialog:allow-save",
-    ]));
+    assert_eq!(
+        capability["permissions"],
+        serde_json::json!(["core:default", "dialog:allow-open"])
+    );
+    let permissions = capability["permissions"].as_array().unwrap();
+    assert!(permissions.iter().all(|permission| {
+        let identifier = permission.as_str().unwrap_or_default();
+        !identifier.starts_with("shell:") && !identifier.starts_with("opener:allow-")
+    }));
 
     let manifest = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
-    assert!(!manifest.contains("tauri-plugin-clipboard-manager"));
+    assert!(manifest.contains("tauri-plugin-opener"));
+    assert!(!manifest.contains("tauri-plugin-shell"));
+    let package = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../package.json")).unwrap();
+    assert!(package.contains("@tauri-apps/plugin-opener"));
+    assert!(!package.contains("@tauri-apps/plugin-shell"));
     let builder = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs")).unwrap();
-    assert!(!builder.contains("tauri_plugin_clipboard_manager"));
+    assert!(builder.contains("tauri_plugin_opener::init()"));
+    assert!(!builder.contains("tauri_plugin_shell"));
 }
 
 #[tokio::test]

@@ -4,7 +4,7 @@ use octopus_lib::db::repository::Repository;
 use octopus_lib::runtime::RuntimeServices;
 use octopus_lib::settings::credentials::{CredentialError, CredentialStore};
 use octopus_lib::settings::{
-    save_download_settings, save_mirror_settings, save_network_settings,
+    resolve_download_directory, save_download_settings, save_mirror_settings, save_network_settings,
     save_translation_settings, CredentialStatus, MirrorSetting, MirrorSettingInput,
     SaveDownloadSettingsRequest, SaveMirrorSettingsRequest, SaveNetworkSettingsRequest,
     SaveTranslationSettingsRequest, SettingsError, SettingsRecord, SettingsView,
@@ -244,16 +244,20 @@ async fn download_save_changes_only_directory_and_returns_complete_view() {
         TranslationProviderId::LibreTranslate,
     );
     install_record(&harness, &initial).await;
+    let selected = tempfile::tempdir().unwrap();
+    let selected_with_dot = selected.path().join(".");
+    let canonical = std::fs::canonicalize(selected.path()).unwrap();
 
     let view = harness
         .save_download(SaveDownloadSettingsRequest {
-            download_directory: "D:/Selected Downloads".into(),
+            download_directory: selected_with_dot.to_string_lossy().into_owned(),
         })
         .await
         .unwrap();
     let saved = harness.repo.get_settings().await.unwrap();
 
-    assert_eq!(saved.download_directory.as_deref(), Some("D:/Selected Downloads"));
+    assert_eq!(saved.download_directory.as_deref(), canonical.to_str());
+    assert_eq!(view.download_directory.as_deref(), canonical.to_str());
     assert_eq!(saved.proxy_url, initial.proxy_url);
     assert_eq!(saved.mirrors, initial.mirrors);
     assert_eq!(saved.active_translation_provider, initial.active_translation_provider);
@@ -268,6 +272,42 @@ async fn download_save_changes_only_directory_and_returns_complete_view() {
             (TranslationProviderId::Microsoft, CredentialStatus::Missing),
         ],
     );
+}
+
+#[test]
+fn save_download_resolves_configured_or_system_directory_without_persisting_fallback() {
+    let configured = std::path::Path::new("C:/Configured Downloads");
+    let system = std::path::Path::new("C:/System Downloads");
+
+    assert_eq!(
+        resolve_download_directory(Some(configured.to_string_lossy().as_ref()), Some(system)).unwrap(),
+        configured
+    );
+    assert_eq!(resolve_download_directory(None, Some(system)).unwrap(), system);
+    let error = resolve_download_directory(None, None).unwrap_err();
+    assert_eq!(error.code(), "download_directory_unavailable");
+}
+
+#[tokio::test]
+async fn save_download_rejects_files_and_missing_directories_without_mutation() {
+    let harness = Harness::new().await;
+    let initial = harness.repo.get_settings().await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("not-a-directory");
+    std::fs::write(&file, b"sentinel").unwrap();
+    let missing = root.path().join("missing");
+
+    for invalid in [&file, &missing] {
+        let error = harness
+            .save_download(SaveDownloadSettingsRequest {
+                download_directory: invalid.to_string_lossy().into_owned(),
+            })
+            .await
+            .expect_err("invalid download directory must be rejected");
+
+        assert_eq!(error.code(), "invalid_settings");
+        assert_eq!(harness.repo.get_settings().await.unwrap(), initial);
+    }
 }
 
 

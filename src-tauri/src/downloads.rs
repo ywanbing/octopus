@@ -132,12 +132,22 @@ pub async fn create_download_task(
     asset_id: &str,
     source_id: &str,
 ) -> Result<DownloadTaskView, DownloadError> {
-    let resolved = resolve_download(repo, asset_id, source_id).await?;
     let directory = repo
         .load_download_directory()
         .await
         .map_err(download_repository)?;
     let directory = validate_download_directory(directory.as_deref())?;
+    create_download_task_in_directory(repo, asset_id, source_id, &directory).await
+}
+
+pub(crate) async fn create_download_task_in_directory(
+    repo: &Repository,
+    asset_id: &str,
+    source_id: &str,
+    directory: &Path,
+) -> Result<DownloadTaskView, DownloadError> {
+    let resolved = resolve_download(repo, asset_id, source_id).await?;
+    let directory = validate_download_directory_path(directory)?;
     let task_id = Uuid::new_v4().to_string();
     let safe_name = sanitize_file_name(&resolved.file_name);
     let (file_name, destination_path, temporary_path) =
@@ -224,15 +234,18 @@ fn validate_download_directory(value: Option<&str>) -> Result<PathBuf, DownloadE
     let value = value
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| DownloadError::InvalidDownloadDirectory("not configured".into()))?;
-    let path = PathBuf::from(value);
-    let metadata = fs::metadata(&path).map_err(invalid_download_directory)?;
+    validate_download_directory_path(Path::new(value))
+}
+
+fn validate_download_directory_path(path: &Path) -> Result<PathBuf, DownloadError> {
+    let metadata = fs::metadata(path).map_err(invalid_download_directory)?;
     if !metadata.is_dir() {
         return Err(DownloadError::InvalidDownloadDirectory(format!(
             "not a directory: {}",
             path.display()
         )));
     }
-    fs::canonicalize(&path).map_err(invalid_download_directory)
+    fs::canonicalize(path).map_err(invalid_download_directory)
 }
 
 fn sanitize_file_name(value: &str) -> String {

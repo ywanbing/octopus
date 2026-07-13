@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use crate::db::models::{DownloadFailure, DownloadStatus, DownloadTaskView};
 use crate::db::repository::{Repository, RepositoryError};
-use crate::downloads::{create_download_task, DownloadError};
+use crate::downloads::{create_download_task_in_directory, DownloadError};
 use crate::network::NetworkClients;
 use futures_util::StreamExt;
 use std::collections::{HashMap, HashSet};
@@ -84,6 +84,8 @@ pub enum DownloadManagerError {
     Repository(#[from] RepositoryError),
     #[error("download setup: {0}")]
     Setup(#[from] DownloadError),
+    #[error("system download directory is unavailable")]
+    DownloadDirectoryUnavailable,
     #[error("cannot {operation} download in state {status:?}")]
     InvalidState {
         operation: &'static str,
@@ -101,6 +103,7 @@ impl DownloadManagerError {
             Self::Repository(RepositoryError::NotFound) => "download_not_found",
             Self::Repository(_) => "download_repository_error",
             Self::Setup(error) => error.code(),
+            Self::DownloadDirectoryUnavailable => "download_directory_unavailable",
             Self::InvalidState { .. } => "invalid_download_state",
             Self::CleanupRequired => "download_cleanup_required",
             Self::ControlUnavailable => "download_control_unavailable",
@@ -148,6 +151,7 @@ struct DownloadControl {
 pub struct DownloadManager {
     repo: Repository,
     network: Arc<RwLock<NetworkClients>>,
+    system_download_directory: Option<PathBuf>,
     controls: Mutex<HashMap<String, DownloadControl>>,
     notifier: Arc<dyn DownloadNotifier>,
     clock: Arc<dyn Clock>,
@@ -160,26 +164,29 @@ impl DownloadManager {
         network: Arc<RwLock<NetworkClients>>,
         notifier: Arc<dyn DownloadNotifier>,
         clock: Arc<dyn Clock>,
+        system_download_directory: Option<PathBuf>,
     ) -> Arc<Self> {
         Self::new_with_file_ops(
             repo,
             network,
             notifier,
             clock,
+            system_download_directory,
             Arc::new(SystemDownloadFileOps),
         )
     }
-
     pub fn new_with_file_ops(
         repo: Repository,
         network: Arc<RwLock<NetworkClients>>,
         notifier: Arc<dyn DownloadNotifier>,
         clock: Arc<dyn Clock>,
+        system_download_directory: Option<PathBuf>,
         file_ops: Arc<dyn DownloadFileOps>,
     ) -> Arc<Self> {
         Arc::new(Self {
             repo,
             network,
+            system_download_directory,
             controls: Mutex::new(HashMap::new()),
             notifier,
             clock,
@@ -192,7 +199,18 @@ impl DownloadManager {
         asset_id: &str,
         source_id: &str,
     ) -> Result<DownloadTaskView, DownloadManagerError> {
-        let task = create_download_task(&self.repo, asset_id, source_id).await?;
+        let configured = self.repo.load_download_directory().await?;
+        let directory = configured
+            .map(PathBuf::from)
+            .or_else(|| self.system_download_directory.clone())
+            .ok_or(DownloadManagerError::DownloadDirectoryUnavailable)?;
+        let task = create_download_task_in_directory(
+            &self.repo,
+            asset_id,
+            source_id,
+            &directory,
+        )
+        .await?;
         self.notifier.notify(task.clone());
         self.start_worker(&task.id).await;
         Ok(task)

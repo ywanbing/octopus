@@ -10,6 +10,7 @@ use octopus_lib::providers::{CanonicalAsset, CanonicalRelease, SourceKind};
 use octopus_lib::settings::SettingsRecord;
 use sqlx::{Connection, SqliteConnection};
 use std::collections::{HashMap, HashSet};
+use octopus_lib::resolve_download_folder;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -22,6 +23,152 @@ use std::time::Duration;
 use tokio::sync::{Notify, RwLock};
 #[cfg(windows)]
 use std::process::Command;
+#[test]
+fn tauri_contract_exposes_snapshot_commands_and_controlled_folder_opening() {
+    let source = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs")).unwrap();
+
+    assert!(source.contains("const DOWNLOAD_CHANGED_EVENT: &str = \"download://changed\";"));
+    assert!(source.contains("app.emit(DOWNLOAD_CHANGED_EVENT, task)"));
+    for signature in [
+        "async fn start_download(",
+        "async fn list_downloads(",
+        "async fn pause_download(",
+        "async fn resume_download(",
+        "async fn cancel_download(",
+        "async fn retry_download(",
+    ] {
+        assert!(source.contains(signature), "missing snapshot command {signature}");
+    }
+    assert!(source.contains("Result<DownloadTaskView, CommandError>"));
+    assert!(source.contains("Result<Vec<DownloadTaskView>, CommandError>"));
+    assert!(source.contains("async fn save_download_settings("));
+    assert!(source.contains("async fn open_download_folder(task_id: Option<String>"));
+    assert!(!source.contains("open_download_folder(path:"));
+
+    let handler = source.split("tauri::generate_handler![").nth(1).unwrap();
+    for command in [
+        "start_download",
+        "list_downloads",
+        "pause_download",
+        "resume_download",
+        "cancel_download",
+        "retry_download",
+        "save_download_settings",
+        "open_download_folder",
+    ] {
+        assert!(handler.contains(command), "handler missing {command}");
+    }
+    assert!(!handler.contains("download_asset"), "legacy handler must be removed");
+    assert!(
+        source.matches("let _command_guard = state.settings_command_lock.lock().await;").count() >= 4,
+        "settings saves must serialize runtime and manager-client publication"
+    );
+    assert!(
+        !source.contains("expect(\"failed to resolve download directory\")"),
+        "missing system directory must remain a command error, not abort setup"
+    );
+
+    let recovery = source.find("recover_interrupted().await").unwrap();
+    let managed = source.find("app.manage(AppState").unwrap();
+    assert!(recovery < managed, "recovery must finish before AppState is managed");
+}
+
+
+#[tokio::test]
+async fn manager_uses_runtime_fallback_until_a_custom_directory_is_saved() {
+    let fallback = tempfile::tempdir().unwrap();
+    let custom = tempfile::tempdir().unwrap();
+    let expected_fallback = fs::canonicalize(fallback.path()).unwrap();
+    let expected_custom = fs::canonicalize(custom.path()).unwrap();
+    let (manager, repo, _notifier, asset_id) = manager_fixture(
+        "http://127.0.0.1:9/unreachable",
+        fallback.path(),
+        Arc::new(StepClock::new(0, 0)),
+    )
+    .await;
+    let mut settings = repo.get_settings().await.unwrap();
+    settings.download_directory = None;
+    repo.persist_settings(&settings).await.unwrap();
+
+    let unavailable_manager = DownloadManager::new(
+        repo.clone(),
+        Arc::new(RwLock::new(NetworkClients::build(&settings).unwrap())),
+        Arc::new(RecordingNotifier::default()),
+        Arc::new(StepClock::new(0, 0)),
+        None,
+    );
+    let unavailable = unavailable_manager.create(&asset_id, "original").await.unwrap_err();
+    assert_eq!(unavailable.code(), "download_directory_unavailable");
+    assert_eq!(repo.get_settings().await.unwrap().download_directory, None);
+
+    let fallback_task = manager.create(&asset_id, "original").await.unwrap();
+
+    assert_eq!(
+        Path::new(&fallback_task.destination_path).parent(),
+        Some(expected_fallback.as_path())
+    );
+    assert_eq!(repo.get_settings().await.unwrap().download_directory, None);
+
+    settings.download_directory = Some(expected_custom.to_string_lossy().into_owned());
+    repo.persist_settings(&settings).await.unwrap();
+    let custom_task = unavailable_manager.create(&asset_id, "original").await.unwrap();
+
+    assert_eq!(
+        Path::new(&custom_task.destination_path).parent(),
+        Some(expected_custom.as_path())
+    );
+    assert_eq!(
+        repo.get_settings().await.unwrap().download_directory.as_deref(),
+        expected_custom.to_str()
+    );
+}
+
+#[tokio::test]
+async fn open_download_folder_allows_only_default_or_completed_task_parent() {
+    let repo = Repository::new_in_memory().await.unwrap();
+    let default_directory = tempfile::tempdir().unwrap();
+    let completed_directory = tempfile::tempdir().unwrap();
+    let expected_default = fs::canonicalize(default_directory.path()).unwrap();
+    let expected_completed = fs::canonicalize(completed_directory.path()).unwrap();
+
+    assert_eq!(
+        resolve_download_folder(&repo, Some(expected_default.as_path()), None).await.unwrap(),
+        expected_default
+    );
+
+    let mut settings = repo.get_settings().await.unwrap();
+    settings.download_directory = Some(expected_completed.to_string_lossy().into_owned());
+    repo.persist_settings(&settings).await.unwrap();
+    assert_eq!(
+        resolve_download_folder(&repo, None, None).await.unwrap(),
+        expected_completed
+    );
+
+    let unknown = resolve_download_folder(&repo, Some(expected_default.as_path()), Some("missing"))
+        .await
+        .unwrap_err();
+    assert_eq!(serde_json::to_value(unknown).unwrap()["code"], "download_not_found");
+
+    let mut input = new_task("folder", "original");
+    input.destination_path = completed_directory.path().join("folder.zip").to_string_lossy().into_owned();
+    input.temporary_path = completed_directory.path().join(".folder.part").to_string_lossy().into_owned();
+    let queued = repo.insert_download_task(&input).await.unwrap();
+    let incomplete = resolve_download_folder(&repo, Some(expected_default.as_path()), Some(&queued.id))
+        .await
+        .unwrap_err();
+    assert_eq!(serde_json::to_value(incomplete).unwrap()["code"], "download_not_completed");
+
+    repo.mark_download_started(&queued.id, None).await.unwrap();
+    repo.update_download_status(&queued.id, DownloadStatus::Completed, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        resolve_download_folder(&repo, Some(expected_default.as_path()), Some(&queued.id))
+            .await
+            .unwrap(),
+        expected_completed
+    );
+}
 
 #[tokio::test]
 async fn create_task_reserves_incrementing_final_names_and_unique_hidden_parts() {
@@ -1502,6 +1649,7 @@ async fn completed_db_transition_failure_removes_the_persisted_final_file() {
         Arc::new(RwLock::new(NetworkClients::build(&settings).unwrap())),
         notifier.clone(),
         Arc::new(StepClock::new(0, 250)),
+        Some(directory.path().to_path_buf()),
     );
     let task = manager.create(&asset_id, "original").await.unwrap();
     notifier.wait_until_blocked().await;
@@ -1545,6 +1693,7 @@ async fn completion_cleanup_obligation_survives_double_rollback_failure_and_reco
         Arc::new(RwLock::new(NetworkClients::build(&settings).unwrap())),
         notifier.clone(),
         Arc::new(StepClock::new(0, 250)),
+        Some(directory.path().to_path_buf()),
         file_ops.clone(),
     );
     let task = manager.create(&asset_id, "original").await.unwrap();
@@ -1573,6 +1722,7 @@ async fn completion_cleanup_obligation_survives_double_rollback_failure_and_reco
         Arc::new(RwLock::new(NetworkClients::build(&settings).unwrap())),
         notifier,
         Arc::new(StepClock::new(0, 250)),
+        Some(directory.path().to_path_buf()),
         file_ops.clone(),
     );
     assert!(recovering.recover_interrupted().await.is_err());
@@ -1795,6 +1945,7 @@ async fn rollback_operates_on_quarantine_after_external_replaces_final_name() {
         Arc::new(RwLock::new(NetworkClients::build(&settings).unwrap())),
         notifier.clone(),
         Arc::new(StepClock::new(0, 250)),
+        Some(directory.path().to_path_buf()),
         file_ops.clone(),
     );
     let task = manager.create(&asset_id, "original").await.unwrap();
@@ -1854,6 +2005,7 @@ async fn startup_recovery_operates_on_quarantine_after_external_replaces_final_n
         Arc::new(RwLock::new(NetworkClients::build(&settings).unwrap())),
         Arc::new(RecordingNotifier::default()),
         Arc::new(StepClock::new(0, 250)),
+        Some(directory.path().to_path_buf()),
         file_ops,
     );
 
@@ -1901,6 +2053,7 @@ async fn mismatched_quarantine_and_new_final_winner_are_both_preserved() {
         Arc::new(RwLock::new(NetworkClients::build(&settings).unwrap())),
         Arc::new(RecordingNotifier::default()),
         Arc::new(StepClock::new(0, 250)),
+        Some(directory.path().to_path_buf()),
         file_ops,
     );
 
@@ -2092,6 +2245,7 @@ async fn assert_control_releases_connection_before_notification(
         Arc::new(RwLock::new(NetworkClients::build(&settings).unwrap())),
         notifier.clone(),
         Arc::new(StepClock::new(0, 0)),
+        Some(directory.path().to_path_buf()),
     );
     let task = manager.create(&asset_id, "original").await.unwrap();
     wait_for_channel(started_rx, "server did not observe request").await;
@@ -2575,6 +2729,7 @@ async fn manager_fixture_with_repo(
         Arc::new(RwLock::new(clients)),
         notifier.clone(),
         clock,
+        Some(directory.to_path_buf()),
     );
     let asset_id = repo.get_release(&release_id).await.unwrap().assets[0]
         .id
