@@ -155,8 +155,17 @@ pub async fn resolve_download_folder(
                 .ok_or_else(|| CommandError::new("invalid_download_path", "下载文件没有父目录"))?
         }
     };
-    fs::canonicalize(&directory)
-        .map_err(|error| CommandError::new("invalid_download_directory", error.to_string()))
+    let directory = fs::canonicalize(&directory)
+        .map_err(|error| CommandError::new("invalid_download_directory", error.to_string()))?;
+    let metadata = fs::metadata(&directory)
+        .map_err(|error| CommandError::new("invalid_download_directory", error.to_string()))?;
+    if !metadata.is_dir() {
+        return Err(CommandError::new(
+            "invalid_download_directory",
+            format!("not a directory: {}", directory.display()),
+        ));
+    }
+    Ok(directory)
 }
 
 #[tauri::command]

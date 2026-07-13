@@ -42,8 +42,20 @@ fn tauri_contract_exposes_snapshot_commands_and_controlled_folder_opening() {
     assert!(source.contains("Result<DownloadTaskView, CommandError>"));
     assert!(source.contains("Result<Vec<DownloadTaskView>, CommandError>"));
     assert!(source.contains("async fn save_download_settings("));
-    assert!(source.contains("async fn open_download_folder(task_id: Option<String>"));
-    assert!(!source.contains("open_download_folder(path:"));
+    let open_parameters = source
+        .split("async fn open_download_folder(")
+        .nth(1)
+        .and_then(|tail| tail.split(") -> Result<(), CommandError>").next())
+        .expect("open_download_folder signature must be present");
+    let open_parameters = open_parameters
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect::<String>();
+    assert_eq!(
+        open_parameters,
+        "task_id:Option<String>,app:tauri::AppHandle,state:tauri::State<'_,AppState>",
+        "frontend command must not accept any arbitrary path parameter"
+    );
 
     let handler = source.split("tauri::generate_handler![").nth(1).unwrap();
     for command in [
@@ -111,10 +123,15 @@ async fn manager_uses_runtime_fallback_until_a_custom_directory_is_saved() {
 
     settings.download_directory = Some(expected_custom.to_string_lossy().into_owned());
     repo.persist_settings(&settings).await.unwrap();
-    let custom_task = unavailable_manager.create(&asset_id, "original").await.unwrap();
+    let custom_task = manager.create(&asset_id, "original").await.unwrap();
 
     assert_eq!(
         Path::new(&custom_task.destination_path).parent(),
+        Some(expected_custom.as_path())
+    );
+    let custom_without_fallback = unavailable_manager.create(&asset_id, "original").await.unwrap();
+    assert_eq!(
+        Path::new(&custom_without_fallback.destination_path).parent(),
         Some(expected_custom.as_path())
     );
     assert_eq!(
@@ -136,11 +153,18 @@ async fn open_download_folder_allows_only_default_or_completed_task_parent() {
         expected_default
     );
 
+    let ordinary_file = default_directory.path().join("not-a-directory");
+    fs::write(&ordinary_file, b"sentinel").unwrap();
+    let invalid_default = resolve_download_folder(&repo, Some(&ordinary_file), None)
+        .await
+        .unwrap_err();
+    assert_eq!(serde_json::to_value(invalid_default).unwrap()["code"], "invalid_download_directory");
+
     let mut settings = repo.get_settings().await.unwrap();
     settings.download_directory = Some(expected_completed.to_string_lossy().into_owned());
     repo.persist_settings(&settings).await.unwrap();
     assert_eq!(
-        resolve_download_folder(&repo, None, None).await.unwrap(),
+        resolve_download_folder(&repo, Some(expected_default.as_path()), None).await.unwrap(),
         expected_completed
     );
 
@@ -168,6 +192,25 @@ async fn open_download_folder_allows_only_default_or_completed_task_parent() {
             .unwrap(),
         expected_completed
     );
+
+    let parent_file = default_directory.path().join("completed-parent-is-file");
+    fs::write(&parent_file, b"sentinel").unwrap();
+    let mut invalid_parent = new_task("invalid-parent", "original");
+    invalid_parent.destination_path = parent_file.join("asset.zip").to_string_lossy().into_owned();
+    invalid_parent.temporary_path = parent_file.join(".asset.part").to_string_lossy().into_owned();
+    let invalid_parent = repo.insert_download_task(&invalid_parent).await.unwrap();
+    repo.mark_download_started(&invalid_parent.id, None).await.unwrap();
+    repo.update_download_status(&invalid_parent.id, DownloadStatus::Completed, None)
+        .await
+        .unwrap();
+    let invalid_parent = resolve_download_folder(
+        &repo,
+        Some(expected_default.as_path()),
+        Some(&invalid_parent.id),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(serde_json::to_value(invalid_parent).unwrap()["code"], "invalid_download_directory");
 }
 
 #[tokio::test]
