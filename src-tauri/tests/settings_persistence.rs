@@ -6,7 +6,7 @@ use octopus_lib::settings::credentials::{CredentialError, CredentialStore};
 use octopus_lib::settings::{
     save_mirror_settings, save_network_settings, save_translation_settings, CredentialStatus,
     MirrorSetting, MirrorSettingInput, SaveMirrorSettingsRequest, SaveNetworkSettingsRequest,
-    SaveTranslationSettingsRequest, SettingsError, SettingsRecord, SettingsView,
+    SaveTranslationSettingsRequest, SettingsError, SettingsRecord, SettingsView, TranslationMode,
     TranslationProviderId, TranslationProviderInput, TranslationProviderRecord,
 };
 use sqlx::{Connection, Row, SqliteConnection};
@@ -876,6 +876,9 @@ fn record(
     SettingsRecord {
         proxy_url: proxy_url.map(str::to_owned),
         mirrors,
+        translation_mode: TranslationMode::Provider,
+        active_ai_profile_id: None,
+        ai_profiles: vec![],
         active_translation_provider,
         translation_providers: provider_records(),
     }

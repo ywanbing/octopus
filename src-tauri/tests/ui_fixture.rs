@@ -3,7 +3,8 @@
 use octopus_lib::db::repository::Repository;
 use octopus_lib::providers::{CanonicalAsset, CanonicalRelease, SourceKind};
 use octopus_lib::settings::{
-    MirrorSetting, SettingsRecord, TranslationProviderId, TranslationProviderRecord,
+    MirrorSetting, SettingsRecord, TranslationMode, TranslationProviderId,
+    TranslationProviderRecord,
 };
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, Row, SqliteConnection};
@@ -376,6 +377,9 @@ async fn seed_fixture(directory: &Path) {
             enabled: true,
             sort_order: 0,
         }],
+        translation_mode: TranslationMode::Provider,
+        active_ai_profile_id: None,
+        ai_profiles: vec![],
         active_translation_provider: TranslationProviderId::LibreTranslate,
         translation_providers: providers,
     })

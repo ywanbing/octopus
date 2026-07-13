@@ -1,4 +1,10 @@
 pub mod credentials;
+mod translation;
+
+pub use translation::{
+    AiHeaderInput, AiHeaderRecord, AiHeaderView, AiProfileInput, AiProfileRecord, AiProfileView,
+    TranslationMode,
+};
 
 use crate::db::repository::Repository;
 use crate::runtime::RuntimeServices;
@@ -47,10 +53,31 @@ impl TranslationProviderRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SettingsRecord { pub proxy_url: Option<String>, pub mirrors: Vec<MirrorSetting>, pub active_translation_provider: TranslationProviderId, pub translation_providers: Vec<TranslationProviderRecord> }
+pub struct SettingsRecord {
+    pub proxy_url: Option<String>,
+    pub mirrors: Vec<MirrorSetting>,
+    pub translation_mode: TranslationMode,
+    pub active_ai_profile_id: Option<String>,
+    pub ai_profiles: Vec<AiProfileRecord>,
+    pub active_translation_provider: TranslationProviderId,
+    pub translation_providers: Vec<TranslationProviderRecord>,
+}
 
 impl Default for SettingsRecord {
-    fn default() -> Self { Self { proxy_url: None, mirrors: Vec::new(), active_translation_provider: TranslationProviderId::LibreTranslate, translation_providers: TranslationProviderId::ALL.into_iter().map(TranslationProviderRecord::default_for).collect() } }
+    fn default() -> Self {
+        Self {
+            proxy_url: None,
+            mirrors: Vec::new(),
+            translation_mode: TranslationMode::Provider,
+            active_ai_profile_id: None,
+            ai_profiles: Vec::new(),
+            active_translation_provider: TranslationProviderId::LibreTranslate,
+            translation_providers: TranslationProviderId::ALL
+                .into_iter()
+                .map(TranslationProviderRecord::default_for)
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -84,7 +111,15 @@ pub struct TranslationProviderView { pub provider_id: TranslationProviderId, pub
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SettingsView { pub proxy_url: Option<String>, pub mirrors: Vec<MirrorSetting>, pub active_translation_provider: TranslationProviderId, pub translation_providers: Vec<TranslationProviderView> }
+pub struct SettingsView {
+    pub proxy_url: Option<String>,
+    pub mirrors: Vec<MirrorSetting>,
+    pub translation_mode: TranslationMode,
+    pub active_ai_profile_id: Option<String>,
+    pub ai_profiles: Vec<AiProfileView>,
+    pub active_translation_provider: TranslationProviderId,
+    pub translation_providers: Vec<TranslationProviderView>,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum SettingsError {
@@ -306,6 +341,28 @@ fn view_from(record: &SettingsRecord, snapshots: &HashMap<TranslationProviderId,
     SettingsView {
         proxy_url: record.proxy_url.clone(),
         mirrors: record.mirrors.clone(),
+        translation_mode: record.translation_mode,
+        active_ai_profile_id: record.active_ai_profile_id.clone(),
+        ai_profiles: record
+            .ai_profiles
+            .iter()
+            .map(|profile| AiProfileView {
+                id: profile.id.clone(),
+                name: profile.name.clone(),
+                base_url: profile.base_url.clone(),
+                model: profile.model.clone(),
+                api_key_status: CredentialStatus::Missing,
+                headers: profile
+                    .headers
+                    .iter()
+                    .map(|header| AiHeaderView {
+                        id: header.id.clone(),
+                        name: header.name.clone(),
+                        value_status: CredentialStatus::Missing,
+                    })
+                    .collect(),
+            })
+            .collect(),
         active_translation_provider: record.active_translation_provider,
         translation_providers: record.translation_providers.iter().map(|provider| TranslationProviderView {
             provider_id: provider.provider_id,

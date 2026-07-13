@@ -1,4 +1,5 @@
 use octopus_lib::db::repository::Repository;
+use octopus_lib::settings::{AiHeaderRecord, AiProfileRecord, TranslationMode};
 use octopus_lib::providers::{CanonicalAsset, CanonicalRelease, SourceKind};
 use sha2::{Digest, Sha384};
 use sqlx::sqlite::SqliteConnectOptions;
@@ -7,6 +8,55 @@ use std::path::Path;
 
 async fn repo() -> Repository {
     Repository::new_in_memory().await.unwrap()
+}
+
+#[tokio::test]
+async fn settings_round_trip_preserves_ai_profiles_and_headers() {
+    let repo = Repository::new_in_memory().await.unwrap();
+    let mut settings = repo.get_settings().await.unwrap();
+    settings.translation_mode = TranslationMode::Ai;
+    settings.active_ai_profile_id = Some("ai-1".into());
+    settings.ai_profiles = vec![AiProfileRecord {
+        id: "ai-1".into(),
+        name: "DeepSeek 翻译".into(),
+        base_url: "https://api.deepseek.com/v1".into(),
+        model: "deepseek-chat".into(),
+        headers: vec![AiHeaderRecord {
+            id: "header-1".into(),
+            name: "X-Workspace".into(),
+        }],
+    }];
+
+    repo.persist_settings(&settings).await.unwrap();
+    let loaded = repo.get_settings().await.unwrap();
+
+    assert_eq!(loaded.translation_mode, TranslationMode::Ai);
+    assert_eq!(loaded.active_ai_profile_id.as_deref(), Some("ai-1"));
+    assert_eq!(loaded.ai_profiles, settings.ai_profiles);
+}
+
+#[tokio::test]
+async fn persist_settings_rejects_missing_active_ai_profile_without_changing_stored_settings() {
+    let repo = Repository::new_in_memory().await.unwrap();
+    let mut stored = repo.get_settings().await.unwrap();
+    stored.translation_mode = TranslationMode::Ai;
+    stored.active_ai_profile_id = Some("ai-1".into());
+    stored.ai_profiles = vec![AiProfileRecord {
+        id: "ai-1".into(),
+        name: "Stored profile".into(),
+        base_url: "https://example.com/v1".into(),
+        model: "stored-model".into(),
+        headers: vec![],
+    }];
+    repo.persist_settings(&stored).await.unwrap();
+    let stored = repo.get_settings().await.unwrap();
+
+    let mut invalid = stored.clone();
+    invalid.active_ai_profile_id = Some("missing-profile".into());
+    invalid.ai_profiles.clear();
+
+    assert!(repo.persist_settings(&invalid).await.is_err());
+    assert_eq!(repo.get_settings().await.unwrap(), stored);
 }
 
 #[tokio::test]
