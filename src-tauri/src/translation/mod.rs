@@ -39,11 +39,15 @@ pub async fn translate_release(
     let language = "zh-CN";
     let _release_lease = registry.acquire_release(release_id).await;
     let job = repo.load_translation_job(release_id, language).await.map_err(TranslationCommandError::repository)?;
-    if job.status == "ready" && job.translation_source_hash == job.source_hash && job.translated_body.is_some() {
+    let provider_id = registry.active_provider_id();
+    if job.status == "ready"
+        && job.translation_source_hash == job.source_hash
+        && job.provider_id == provider_id
+        && job.translated_body.is_some()
+    {
         return repo.get_release(release_id).await.map_err(TranslationCommandError::repository);
     }
 
-    let provider_id = registry.active_provider_id();
     if !repo.prepare_translation_job(release_id, language, &job.source_hash, provider_id).await.map_err(TranslationCommandError::repository)? {
         return Err(TranslationCommandError::source_changed());
     }

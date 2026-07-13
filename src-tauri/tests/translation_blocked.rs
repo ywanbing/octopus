@@ -76,6 +76,74 @@ async fn ai_mode_persists_the_active_profile_uuid_as_translation_provider_id() {
     assert_eq!(release.translation.translated_body.as_deref(), Some("AI translated release notes"));
     request.assert_hits_async(1).await;
 }
+#[tokio::test]
+async fn ready_translation_cache_is_scoped_to_dynamic_ai_profile_uuid() {
+    let first_server = MockServer::start_async().await;
+    let first_request = first_server.mock_async(|when, then| {
+        when.method(POST).path("/v1/chat/completions");
+        then.status(200).json_body(serde_json::json!({
+            "choices": [{ "message": { "content": "first profile translation" } }]
+        }));
+    }).await;
+    let second_server = MockServer::start_async().await;
+    let second_request = second_server.mock_async(|when, then| {
+        when.method(POST).path("/v1/chat/completions");
+        then.status(200).json_body(serde_json::json!({
+            "choices": [{ "message": { "content": "second profile translation" } }]
+        }));
+    }).await;
+    let first_profile_id = "018f4a86-7d2b-7a0f-9c93-5d1cf7bda001";
+    let second_profile_id = "018f4a86-7d2b-7a0f-9c93-5d1cf7bda002";
+    let mut settings = octopus_lib::settings::SettingsRecord::default();
+    settings.translation_mode = TranslationMode::Ai;
+    settings.active_ai_profile_id = Some(first_profile_id.into());
+    settings.ai_profiles = vec![
+        AiProfileRecord {
+            id: first_profile_id.into(),
+            name: "First AI".into(),
+            base_url: format!("{}/v1", first_server.base_url()),
+            model: "gpt-4.1-mini".into(),
+            headers: vec![],
+        },
+        AiProfileRecord {
+            id: second_profile_id.into(),
+            name: "Second AI".into(),
+            base_url: format!("{}/v1", second_server.base_url()),
+            model: "gpt-4.1-mini".into(),
+            headers: vec![],
+        },
+    ];
+    let first_registry = TranslationRegistry::production(
+        &settings,
+        &HashMap::new(),
+        reqwest::Client::new(),
+        reqwest::Client::new(),
+    );
+    let (repo, release_id) = release_fixture("original release notes").await;
+
+    let first = translate_release(&repo, &first_registry, &release_id, &FixedClock).await.unwrap();
+    let cached = translate_release(&repo, &first_registry, &release_id, &FixedClock).await.unwrap();
+
+    assert_eq!(first.translation.provider_id, first_profile_id);
+    assert_eq!(first.translation.translated_body.as_deref(), Some("first profile translation"));
+    assert_eq!(cached.translation.translated_body.as_deref(), Some("first profile translation"));
+    first_request.assert_hits_async(1).await;
+
+    settings.active_ai_profile_id = Some(second_profile_id.into());
+    let second_registry = TranslationRegistry::production(
+        &settings,
+        &HashMap::new(),
+        reqwest::Client::new(),
+        reqwest::Client::new(),
+    );
+    let after_switch = translate_release(&repo, &second_registry, &release_id, &FixedClock).await.unwrap();
+
+    assert_eq!(after_switch.translation.provider_id, second_profile_id);
+    assert_eq!(after_switch.translation.translated_body.as_deref(), Some("second profile translation"));
+    first_request.assert_hits_async(1).await;
+    second_request.assert_hits_async(1).await;
+}
+
 
 #[tokio::test]
 async fn ai_mode_preserves_invalid_profile_configuration_and_persists_the_failure() {
@@ -237,7 +305,7 @@ impl TranslationProvider for CountingProvider {
 }
 
 #[tokio::test]
-async fn initial_translation_is_persisted_and_same_source_hash_is_a_provider_independent_cache_hit() {
+async fn ready_translation_cache_is_scoped_to_traditional_provider_identity() {
     let (repo, release_id) = release_fixture("original release notes").await;
     let first_provider = CountingProvider::succeeds("first cached translation");
     let first_registry = TranslationRegistry::for_tests(
@@ -251,18 +319,18 @@ async fn initial_translation_is_persisted_and_same_source_hash_is_a_provider_ind
     assert_eq!(first.translation.status, "ready");
     assert_eq!(first.translation.translated_body.as_deref(), Some("first cached translation"));
     assert_eq!(second.translation.translated_body.as_deref(), Some("first cached translation"));
-    assert_eq!(first_provider.calls(), 1, "a matching source hash must not be translated twice");
+    assert_eq!(first_provider.calls(), 1, "the same provider and source hash must use the cache");
 
-    let switched_provider = CountingProvider::succeeds("must not replace cache");
+    let switched_provider = CountingProvider::succeeds("replacement translation");
     let switched_registry = TranslationRegistry::for_tests(
         TranslationProviderId::Microsoft,
         Arc::new(switched_provider.clone()),
     );
     let after_switch = translate_release(&repo, &switched_registry, &release_id, &FixedClock).await.unwrap();
 
-    assert_eq!(after_switch.translation.provider_id, "google");
-    assert_eq!(after_switch.translation.translated_body.as_deref(), Some("first cached translation"));
-    assert_eq!(switched_provider.calls(), 0, "active-provider changes do not invalidate matching cached content");
+    assert_eq!(after_switch.translation.provider_id, "microsoft");
+    assert_eq!(after_switch.translation.translated_body.as_deref(), Some("replacement translation"));
+    assert_eq!(switched_provider.calls(), 1, "a provider change must invalidate cached content");
 }
 
 
