@@ -77,6 +77,7 @@ export function SettingsPage() {
   const [saveStates, setSaveStates] = useState(initialSaveStates);
   const editRevisions = useRef<Record<PersistedSettingsCategory, number>>({ network: 0, downloads: 0, mirrors: 0, translation: 0 });
   const [proxyError, setProxyError] = useState(false);
+  const [downloadFolderError, setDownloadFolderError] = useState<string | null>(null);
   const [providerErrors, setProviderErrors] = useState<Partial<Record<ProviderField, boolean>>>({});
   const [viewedProvider, setViewedProvider] = useState<TranslationProviderId | null>(null);
   const proxyInput = useRef<HTMLInputElement>(null);
@@ -216,6 +217,15 @@ export function SettingsPage() {
     editCategory('downloads', (current) => ({ ...current, downloadDirectory: selected }));
   };
 
+  const openConfiguredDownloadDirectory = async () => {
+    setDownloadFolderError(null);
+    try {
+      await openDownloadFolder(null);
+    } catch {
+      setDownloadFolderError(t.openDownloadDirectoryFailed);
+    }
+  };
+
   const selectCategory = (category: SettingsCategory, trigger: HTMLButtonElement) => {
     if (category === activeCategory || saving) return;
     if (draft && baseline && isCategoryDirty(activeCategory, draft, baseline)) {
@@ -276,12 +286,13 @@ export function SettingsPage() {
       {draft && baseline && activeCategory === 'downloads' && <DownloadSettingsPanel
         value={draft.downloadDirectory}
         onChoose={() => void chooseDownloadDirectory()}
-        onOpen={() => void openDownloadFolder(null)}
+        onOpen={() => void openConfiguredDownloadDirectory()}
         onSave={() => void saveCategory('downloads')}
         dirty={isCategoryDirty('downloads', draft, baseline)}
         saving={saveStates.downloads.status === 'saving'}
         status={saveStates.downloads.status}
         errorMessage={saveStates.downloads.errorMessage}
+        actionError={downloadFolderError}
       />}
       {draft && baseline && activeCategory === 'mirrors' && <MirrorSettingsPanel
         value={draft.mirrors}

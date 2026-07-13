@@ -24,10 +24,12 @@ describe('localization messages', () => {
       generalSettingsDescription: '应用语言与基础偏好',
       networkSettingsDescription: '配置 Octopus 的外部连接方式',
       downloadSettings: '下载设置',
+      downloadSettingsUnsavedName: '下载',
       downloadSettingsDescription: '设置新下载任务的默认保存位置',
       downloadDirectory: '默认下载位置',
       chooseDownloadDirectory: '选择文件夹',
       openDownloadDirectory: '打开',
+      openDownloadDirectoryFailed: '无法打开下载文件夹，请重试。',
       downloadDirectoryRestartNotice: '修改仅影响新的下载任务。重启后，未完成的下载任务仍从原保存位置继续。',
       downloadSources: '下载源',
       downloadSourcesDescription: '按顺序管理下载镜像',
@@ -47,10 +49,12 @@ describe('localization messages', () => {
       generalSettingsDescription: 'Language and basic preferences',
       networkSettingsDescription: 'Configure how Octopus connects externally',
       downloadSettings: 'Downloads',
+      downloadSettingsUnsavedName: 'Downloads',
       downloadSettingsDescription: 'Choose where new downloads are saved by default',
       downloadDirectory: 'Default download location',
       chooseDownloadDirectory: 'Choose folder',
       openDownloadDirectory: 'Open',
+      openDownloadDirectoryFailed: 'Could not open the download folder. Try again.',
       downloadDirectoryRestartNotice: 'Changes apply to new downloads only. After restart, incomplete downloads continue from their original save location.',
       downloadSources: 'Download sources',
       downloadSourcesDescription: 'Manage download mirrors in order',
@@ -69,6 +73,8 @@ describe('localization messages', () => {
   it('renders the approved bilingual unsaved-category dialog and accessibility copy', () => {
     expect(messages['zh-CN'].unsavedCategoryTitle('网络')).toBe('保存网络设置？');
     expect(messages.en.unsavedCategoryTitle('Network')).toBe('Save Network settings?');
+    expect(messages['zh-CN'].unsavedCategoryTitle(messages['zh-CN'].downloadSettingsUnsavedName)).toBe('保存下载设置？');
+    expect(messages.en.unsavedCategoryTitle(messages.en.downloadSettingsUnsavedName)).toBe('Save Downloads settings?');
     expect(messages['zh-CN'].unsavedCategoryDescription('网络', '下载源')).toBe(
       '网络存在未保存的修改。切换到下载源前，请保存或放弃这些修改。',
     );

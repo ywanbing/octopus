@@ -191,6 +191,26 @@ describe('SettingsPage categorized settings', () => {
     expect(openDownloadFolder).toHaveBeenCalledWith(null);
   });
 
+  it('shows a localized folder-open error and clears it when a retry starts', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    openDownloadFolder
+      .mockRejectedValueOnce(new Error('system path detail'))
+      .mockResolvedValueOnce();
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Downloads');
+    const openFolder = screen.getByRole('button', { name: 'Open' });
+    await user.click(openFolder);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not open the download folder. Try again.');
+    expect(openDownloadFolder).toHaveBeenLastCalledWith(null);
+
+    await user.click(openFolder);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(openDownloadFolder).toHaveBeenCalledTimes(2);
+  });
+
   it('marks a selected directory dirty and uses the existing unsaved-category dialog', async () => {
     getSettings.mockResolvedValue(loadedSettings);
     openDirectory.mockResolvedValue('D:\\Octopus');
@@ -205,6 +225,22 @@ describe('SettingsPage categorized settings', () => {
     const dialog = screen.getByRole('dialog', { name: /save downloads settings/i });
     await user.click(within(dialog).getByRole('button', { name: /cancel/i }));
     expect(screen.getByRole('textbox', { name: 'Default download location' })).toHaveValue('D:\\Octopus');
+  });
+
+  it('uses a grammar-safe Chinese title for unsaved download settings without changing the navigation label', async () => {
+    localStorage.setItem('octopus.locale', 'zh-CN');
+    getSettings.mockResolvedValue(loadedSettings);
+    openDirectory.mockResolvedValue('D:\\Octopus');
+    renderSettings();
+    const user = userEvent.setup();
+    const navigation = await screen.findByRole('navigation', { name: '设置分类' });
+
+    await user.click(within(navigation).getByRole('button', { name: '下载设置' }));
+    await user.click(screen.getByRole('button', { name: '选择文件夹' }));
+    await user.click(within(navigation).getByRole('button', { name: '网络' }));
+
+    expect(screen.getByRole('dialog', { name: '保存下载设置？' })).toBeInTheDocument();
+    expect(within(navigation).getByRole('button', { name: '下载设置' })).toBeInTheDocument();
   });
 
   it('saves only the selected directory and does not invalidate releases', async () => {

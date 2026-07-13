@@ -9,6 +9,7 @@ type Props = {
   saving: boolean;
   status: 'idle' | 'saving' | 'saved' | 'error';
   errorMessage: string | null;
+  actionError: string | null;
 };
 
 export function DownloadSettingsPanel({
@@ -20,6 +21,7 @@ export function DownloadSettingsPanel({
   saving,
   status,
   errorMessage,
+  actionError,
 }: Props) {
   const { t } = useI18n();
 
@@ -39,6 +41,7 @@ export function DownloadSettingsPanel({
     {status === 'saving' && <div className="settings-feedback" role="status">{t.savingSettings}</div>}
     {status === 'saved' && <div className="settings-feedback settings-feedback--success" role="status">{t.settingsSaved}</div>}
     {status === 'error' && <div className="settings-feedback settings-feedback--error" role="alert">{errorMessage}</div>}
+    {actionError && <div className="settings-feedback settings-feedback--error" role="alert">{actionError}</div>}
     <div className="settings-panel__actions">
       <button type="button" onClick={onChoose}>{t.chooseDownloadDirectory}</button>
       <button type="button" onClick={onOpen}>{t.openDownloadDirectory}</button>

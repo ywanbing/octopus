@@ -18,7 +18,7 @@ export function UnsavedSettingsDialog({ current, target, saving, onSaveAndSwitch
   const labels: Record<SettingsCategory, string> = {
     general: t.generalSettings,
     network: t.networkSettings,
-    downloads: t.downloadSettings,
+    downloads: t.downloadSettingsUnsavedName,
     mirrors: t.downloadSources,
     translation: t.translationSettings,
   };

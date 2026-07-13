@@ -12,10 +12,12 @@ export type MessageDictionary = {
   generalSettingsDescription: string;
   networkSettingsDescription: string;
   downloadSettings: string;
+  downloadSettingsUnsavedName: string;
   downloadSettingsDescription: string;
   downloadDirectory: string;
   chooseDownloadDirectory: string;
   openDownloadDirectory: string;
+  openDownloadDirectoryFailed: string;
   downloadDirectoryRestartNotice: string;
   downloadSources: string;
   downloadSourcesDescription: string;
@@ -150,10 +152,12 @@ export const messages: Record<Locale, MessageDictionary> = {
     generalSettingsDescription: '应用语言与基础偏好',
     networkSettingsDescription: '配置 Octopus 的外部连接方式',
     downloadSettings: '下载设置',
+    downloadSettingsUnsavedName: '下载',
     downloadSettingsDescription: '设置新下载任务的默认保存位置',
     downloadDirectory: '默认下载位置',
     chooseDownloadDirectory: '选择文件夹',
     openDownloadDirectory: '打开',
+    openDownloadDirectoryFailed: '无法打开下载文件夹，请重试。',
     downloadDirectoryRestartNotice: '修改仅影响新的下载任务。重启后，未完成的下载任务仍从原保存位置继续。',
     downloadSources: '下载源',
     downloadSourcesDescription: '按顺序管理下载镜像',
@@ -293,10 +297,12 @@ export const messages: Record<Locale, MessageDictionary> = {
     generalSettingsDescription: 'Language and basic preferences',
     networkSettingsDescription: 'Configure how Octopus connects externally',
     downloadSettings: 'Downloads',
+    downloadSettingsUnsavedName: 'Downloads',
     downloadSettingsDescription: 'Choose where new downloads are saved by default',
     downloadDirectory: 'Default download location',
     chooseDownloadDirectory: 'Choose folder',
     openDownloadDirectory: 'Open',
+    openDownloadDirectoryFailed: 'Could not open the download folder. Try again.',
     downloadDirectoryRestartNotice: 'Changes apply to new downloads only. After restart, incomplete downloads continue from their original save location.',
     downloadSources: 'Download sources',
     downloadSourcesDescription: 'Manage download mirrors in order',
