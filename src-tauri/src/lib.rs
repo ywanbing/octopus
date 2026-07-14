@@ -339,6 +339,9 @@ mod tests {
             (settings::AiTranslationTestError::NotFound, "not_found"),
             (settings::AiTranslationTestError::RateLimited, "rate_limited"),
             (settings::AiTranslationTestError::Timeout, "timeout"),
+            (settings::AiTranslationTestError::Network, "network"),
+            (settings::AiTranslationTestError::Http, "http"),
+
             (settings::AiTranslationTestError::Provider, "provider"),
             (settings::AiTranslationTestError::InvalidRequest, "invalid_request"),
         ] {

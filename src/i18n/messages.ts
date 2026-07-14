@@ -106,6 +106,8 @@ export type MessageDictionary = {
   testNotFound: string;
   testRateLimited: string;
   testTimeout: string;
+  testNetwork: string;
+  testHttp: string;
   testProviderFailed: string;
   testInvalidRequest: string;
   activeAiProfileRequired: string;
@@ -289,6 +291,8 @@ export const messages: Record<Locale, MessageDictionary> = {
     testNotFound: '未找到接口路径或模型。',
     testRateLimited: '请求受限，请稍后重试。',
     testTimeout: '连接超时，请检查网络或服务地址。',
+    testNetwork: '无法连接到服务。请检查网络和 Base URL，然后重试。',
+    testHttp: '服务返回了意外的 HTTP 状态。请检查 Base URL 和模型，然后重试。',
     testProviderFailed: '服务返回了无效响应，请重试。',
     testInvalidRequest: '当前配置无效，请修正标记的字段。',
     activeAiProfileRequired: '请添加一个 AI 配置，或将现有配置设为当前使用。',
@@ -477,6 +481,8 @@ export const messages: Record<Locale, MessageDictionary> = {
     testNotFound: 'The API path or model was not found.',
     testRateLimited: 'The request was rate limited. Try again later.',
     testTimeout: 'The connection timed out. Check the network and Base URL.',
+    testNetwork: 'Could not reach the service. Check the network and Base URL, then try again.',
+    testHttp: 'The service returned an unexpected HTTP status. Check the Base URL and model, then try again.',
     testProviderFailed: 'The service returned an invalid response. Try again.',
     testInvalidRequest: 'The current configuration is invalid. Correct the marked fields.',
     activeAiProfileRequired: 'Add an AI configuration or choose one as the current configuration.',

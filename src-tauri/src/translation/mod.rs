@@ -91,6 +91,11 @@ async fn translate_release_with_policy(
                 TranslationError::RateLimited { .. } => ("retrying", "provider_rate_limited"),
                 TranslationError::Transient => ("retrying", "provider_transient"),
                 TranslationError::Timeout => ("retrying", "provider_transient"),
+                TranslationError::Network => ("retrying", "provider_transient"),
+                TranslationError::Http { status: 500..=599 } => ("retrying", "provider_transient"),
+                TranslationError::Http { status: 400..=499 } => ("failed", "provider_invalid_request"),
+                TranslationError::Http { .. } => ("failed", "provider_error"),
+
                 TranslationError::InvalidRequest => ("failed", "provider_invalid_request"),
                 TranslationError::NotFound => ("failed", "provider_invalid_request"),
                 TranslationError::Provider => ("failed", "provider_error"),

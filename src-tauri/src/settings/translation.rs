@@ -87,6 +87,10 @@ pub enum AiTranslationTestError {
     RateLimited,
     #[error("AI translation request timed out")]
     Timeout,
+    #[error("AI translation service could not be reached")]
+    Network,
+    #[error("AI translation service returned an unexpected HTTP status")]
+    Http,
     #[error("AI translation provider returned an invalid response")]
     Provider,
     #[error("AI translation request is invalid")]
@@ -100,6 +104,8 @@ impl AiTranslationTestError {
             Self::NotFound => "not_found",
             Self::RateLimited => "rate_limited",
             Self::Timeout => "timeout",
+            Self::Network => "network",
+            Self::Http => "http",
             Self::Provider => "provider",
             Self::InvalidRequest => "invalid_request",
         }
@@ -115,6 +121,9 @@ impl From<crate::translation::provider::TranslationError> for AiTranslationTestE
             TranslationError::NotFound => Self::NotFound,
             TranslationError::RateLimited { .. } => Self::RateLimited,
             TranslationError::Timeout => Self::Timeout,
+            TranslationError::Network => Self::Network,
+            TranslationError::Http { .. } => Self::Http,
+
             TranslationError::InvalidRequest => Self::InvalidRequest,
             TranslationError::Unconfigured
             | TranslationError::Transient

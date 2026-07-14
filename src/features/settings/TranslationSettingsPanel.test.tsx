@@ -345,6 +345,35 @@ describe('TranslationSettingsPanel', () => {
     expect(screen.getByRole('button', { name: /retry connection test/i })).toBeEnabled();
   });
 
+  it.each([
+    ['network', /could not reach the service.*try again/i],
+    ['http', /unexpected HTTP status.*try again/i],
+  ])('renders the %s connection-test error distinctly', async (code, message) => {
+    const user = userEvent.setup();
+    onTestAiProfile.mockRejectedValue({ code, message: 'backend detail' });
+    renderPanel();
+
+    await user.click(screen.getByRole('button', { name: /test connection/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(message);
+    expect(screen.getByRole('button', { name: /retry connection test/i })).toBeEnabled();
+  });
+
+  it('clears a completed connection error when the profile is edited', async () => {
+    const user = userEvent.setup();
+    onTestAiProfile.mockRejectedValue({ code: 'network', message: 'backend detail' });
+    renderPanel();
+
+    await user.click(screen.getByRole('button', { name: /test connection/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/could not reach the service/i);
+
+    await user.type(screen.getByRole('textbox', { name: /model name/i }), '-edited');
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /retry connection test/i })).not.toBeInTheDocument();
+  });
+
+
   it('restores focus after cancelling deletion and focuses a neighbor after confirming', async () => {
     const user = userEvent.setup();
     renderPanel({ viewedAiProfileId: 'profile-b' });

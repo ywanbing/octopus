@@ -33,6 +33,10 @@ pub enum TranslationError {
     NotFound,
     #[error("translation provider request timed out")]
     Timeout,
+    #[error("translation provider could not be reached")]
+    Network,
+    #[error("translation provider returned HTTP status {status}")]
+    Http { status: u16 },
     #[error("translation request is invalid")]
     InvalidRequest,
     #[error("translation provider returned an invalid response")]
@@ -70,7 +74,7 @@ impl TranslationProvider for InvalidConfigurationTranslationProvider {
 
 pub(crate) async fn checked(response: Result<Response, reqwest::Error>) -> Result<Response, TranslationError> {
     let response = response.map_err(|error| {
-        if error.is_timeout() { TranslationError::Timeout } else { TranslationError::Transient }
+        if error.is_timeout() { TranslationError::Timeout } else { TranslationError::Network }
     })?;
     let status = response.status();
     if status.is_success() { return Ok(response); }
@@ -81,8 +85,7 @@ pub(crate) async fn checked(response: Result<Response, reqwest::Error>) -> Resul
             retry_after_seconds: response.headers().get(reqwest::header::RETRY_AFTER)
                 .and_then(|value| value.to_str().ok()).and_then(|value| value.parse().ok()),
         }),
-        status if status.is_server_error() => Err(TranslationError::Transient),
-        status if status.is_client_error() => Err(TranslationError::InvalidRequest),
-        _ => Err(TranslationError::Provider),
+        status => Err(TranslationError::Http { status: status.as_u16() }),
+
     }
 }

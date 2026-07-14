@@ -635,6 +635,11 @@ async fn command_maps_provider_failures_to_stable_statuses_and_codes_without_aut
         ("rate limited", TranslationError::RateLimited { retry_after_seconds: Some(29) }, "retrying", "provider_rate_limited"),
         ("transient", TranslationError::Transient, "retrying", "provider_transient"),
         ("timeout", TranslationError::Timeout, "retrying", "provider_transient"),
+        ("network", TranslationError::Network, "retrying", "provider_transient"),
+        ("HTTP 500", TranslationError::Http { status: 500 }, "retrying", "provider_transient"),
+        ("HTTP 418", TranslationError::Http { status: 418 }, "failed", "provider_invalid_request"),
+        ("HTTP redirect", TranslationError::Http { status: 302 }, "failed", "provider_error"),
+
         ("permanent 4xx", TranslationError::InvalidRequest, "failed", "provider_invalid_request"),
         ("not found", TranslationError::NotFound, "failed", "provider_invalid_request"),
         ("malformed provider response", TranslationError::Provider, "failed", "provider_error"),

@@ -87,6 +87,21 @@ describe('localization messages', () => {
     expect(messages['zh-CN'].deleteAiProfileTitle('公司代理')).toBe('删除公司代理？');
   });
 
+  it('provides distinct actionable bilingual network, HTTP, timeout, and invalid-response messages', () => {
+    expect(messages['zh-CN']).toMatchObject({
+      testNetwork: '无法连接到服务。请检查网络和 Base URL，然后重试。',
+      testHttp: '服务返回了意外的 HTTP 状态。请检查 Base URL 和模型，然后重试。',
+      testTimeout: '连接超时，请检查网络或服务地址。',
+      testProviderFailed: '服务返回了无效响应，请重试。',
+    });
+    expect(messages.en).toMatchObject({
+      testNetwork: 'Could not reach the service. Check the network and Base URL, then try again.',
+      testHttp: 'The service returned an unexpected HTTP status. Check the Base URL and model, then try again.',
+      testTimeout: 'The connection timed out. Check the network and Base URL.',
+      testProviderFailed: 'The service returned an invalid response. Try again.',
+    });
+  });
+
   it('renders the approved bilingual unsaved-category dialog and accessibility copy', () => {
     expect(messages['zh-CN'].unsavedCategoryTitle('网络')).toBe('保存网络设置？');
     expect(messages.en.unsavedCategoryTitle('Network')).toBe('Save Network settings?');

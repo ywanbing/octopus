@@ -10,6 +10,41 @@ import type {
 } from '../models/settings';
 import { buildAiProfileRequest, type SettingsDraft } from '../features/settings/settingsDraft';
 
+export type AiTranslationTestErrorCode =
+  | 'invalid_request'
+  | 'network'
+  | 'timeout'
+  | 'authentication'
+  | 'not_found'
+  | 'rate_limited'
+  | 'http'
+  | 'provider';
+
+export type AiTranslationTestCommandError = {
+  code: AiTranslationTestErrorCode;
+  message: string;
+};
+
+export function aiTranslationTestErrorCode(error: unknown): AiTranslationTestErrorCode {
+  const code = typeof error === 'object' && error !== null && 'code' in error
+    ? String(error.code)
+    : 'provider';
+  switch (code) {
+    case 'invalid_request':
+    case 'network':
+    case 'timeout':
+    case 'authentication':
+    case 'not_found':
+    case 'rate_limited':
+    case 'http':
+    case 'provider':
+      return code;
+    default:
+      return 'provider';
+  }
+}
+
+
 export function listGroups(): Promise<GroupView[]> { return invoke('list_groups'); }
 export function createGroup(name: string): Promise<GroupView> { return invoke('create_group', { name }); }
 export function addProject(groupId: string, source: SourceKind, owner: string, repo: string): Promise<ProjectView> { return invoke('add_project', { groupId, source, owner, repo }); }

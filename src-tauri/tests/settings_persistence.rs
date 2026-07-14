@@ -2003,9 +2003,14 @@ async fn test_ai_translation_rejects_query_and_fragment_before_credentials_or_ht
 async fn test_ai_translation_maps_provider_outcomes_to_stable_codes() {
     for (status, expected, code) in [
         (401, AiTranslationTestError::Authentication, "authentication"),
+        (403, AiTranslationTestError::Authentication, "authentication"),
         (404, AiTranslationTestError::NotFound, "not_found"),
         (429, AiTranslationTestError::RateLimited, "rate_limited"),
+        (400, AiTranslationTestError::Http, "http"),
+        (418, AiTranslationTestError::Http, "http"),
+        (500, AiTranslationTestError::Http, "http"),
     ] {
+
         let server = MockServer::start_async().await;
         let response = server
             .mock_async(|when, then| {
@@ -2058,6 +2063,29 @@ async fn test_ai_translation_maps_provider_outcomes_to_stable_codes() {
     assert_eq!(provider_error, AiTranslationTestError::Provider);
     assert_eq!(provider_error.code(), "provider");
 
+    let invalid_json_server = MockServer::start_async().await;
+    invalid_json_server
+        .mock_async(|when, then| {
+            when.method(POST).path("/chat/completions");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body("not valid JSON");
+        })
+        .await;
+    let invalid_json = test_ai_translation(
+        &harness.repo,
+        &harness.runtime,
+        &harness.store,
+        &harness.save_lock,
+        TestAiTranslationRequest {
+            profile: ai_profile_input(&invalid_json_server.base_url()),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(invalid_json, AiTranslationTestError::Provider);
+    assert_eq!(invalid_json.code(), "provider");
+
     let mut invalid_profile = ai_profile_input("not a URL");
     invalid_profile.api_key = None;
     let invalid_request = test_ai_translation(
@@ -2073,6 +2101,49 @@ async fn test_ai_translation_maps_provider_outcomes_to_stable_codes() {
     .unwrap_err();
     assert_eq!(invalid_request, AiTranslationTestError::InvalidRequest);
     assert_eq!(invalid_request.code(), "invalid_request");
+
+    let mut missing_model = ai_profile_input("https://ai.example.test/v1");
+    missing_model.model = " ".into();
+    let invalid_field = test_ai_translation(
+        &harness.repo,
+        &harness.runtime,
+        &harness.store,
+        &harness.save_lock,
+        TestAiTranslationRequest {
+            profile: missing_model,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(invalid_field, AiTranslationTestError::InvalidRequest);
+    assert_eq!(invalid_field.code(), "invalid_request");
+
+}
+
+#[tokio::test]
+async fn test_ai_translation_maps_non_timeout_transport_failure_to_network_code() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut client_hello = [0_u8; 1024];
+        let _ = stream.read(&mut client_hello);
+        let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n");
+    });
+    let harness = Harness::new().await;
+
+    let error = harness
+        .test_ai_translation(TestAiTranslationRequest {
+            profile: ai_profile_input(&format!("https://{address}")),
+        })
+        .await
+        .unwrap_err();
+    server.join().unwrap();
+
+    assert_eq!(error, AiTranslationTestError::Network);
+    assert_eq!(error.code(), "network");
 }
 
 #[test]
@@ -2082,6 +2153,7 @@ fn test_ai_translation_maps_timeout_to_stable_code() {
     assert_eq!(timeout, AiTranslationTestError::Timeout);
     assert_eq!(timeout.code(), "timeout");
 }
+
 
 fn ai_profile_input(base_url: &str) -> AiProfileInput {
     AiProfileInput {

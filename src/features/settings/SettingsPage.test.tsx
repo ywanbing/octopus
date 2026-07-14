@@ -749,9 +749,12 @@ describe('SettingsPage categorized settings', () => {
     expect(test).toHaveFocus();
   });
 
-  it('surfaces AI test errors without moving focus away from the connection action', async () => {
+  it.each([
+    ['network', /could not reach the service.*try again/i],
+    ['http', /unexpected HTTP status.*try again/i],
+  ])('surfaces the %s AI test error without moving focus away from the connection action', async (code, message) => {
     getSettings.mockResolvedValue({ ...loadedSettings, translationMode: 'ai' });
-    testAiTranslation.mockRejectedValue({ code: 'timeout', message: 'timed out' });
+    testAiTranslation.mockRejectedValue({ code, message: 'backend detail' });
     renderSettings();
     const user = userEvent.setup();
 
@@ -759,10 +762,27 @@ describe('SettingsPage categorized settings', () => {
     const test = screen.getByRole('button', { name: /test connection/i });
     await user.click(test);
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(/timed out/i);
+    expect(await screen.findByRole('alert')).toHaveTextContent(message);
     expect(screen.getByRole('button', { name: /retry connection test/i })).toBeEnabled();
     expect(test).toHaveFocus();
   });
+
+  it('clears a stale AI connection-test result after editing the profile', async () => {
+    getSettings.mockResolvedValue({ ...loadedSettings, translationMode: 'ai' });
+    testAiTranslation.mockRejectedValue({ code: 'http', message: 'backend detail' });
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    await user.click(screen.getByRole('button', { name: /test connection/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/unexpected HTTP status/i);
+
+    await user.type(screen.getByRole('textbox', { name: /model name/i }), '-edited');
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /retry connection test/i })).not.toBeInTheDocument();
+  });
+
   it.each([
     ['query', 'https://ai.company.test/v1?tenant=x'],
     ['fragment', 'https://ai.company.test/v1#fragment'],

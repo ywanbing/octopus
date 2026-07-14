@@ -146,6 +146,48 @@ async fn openai_maps_429_to_rate_limited() {
 }
 
 #[tokio::test]
+async fn openai_maps_non_timeout_transport_failures_to_network() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut client_hello = [0_u8; 1024];
+        let _ = stream.read(&mut client_hello);
+        let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n");
+    });
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(1))
+        .build()
+        .unwrap();
+    let provider = OpenAiTranslationProvider::new(
+        client,
+        format!("https://{address}"),
+        "gpt-4.1-mini".into(),
+        None,
+        vec![],
+    ).unwrap();
+
+    let error = provider.translate(REQUEST).await.unwrap_err();
+    server.join().unwrap();
+
+    assert_eq!(error, TranslationError::Network);
+}
+
+
+#[tokio::test]
+async fn openai_preserves_other_http_statuses_for_connection_taxonomy() {
+    for status in [400_u16, 418, 500] {
+        let (error, hits) = openai_error(status, None).await;
+
+        assert_eq!(error, TranslationError::Http { status });
+        assert_eq!(hits, 1);
+    }
+}
+
+#[tokio::test]
 async fn openai_maps_request_timeout_to_timeout() {
     let server = MockServer::start_async().await;
     let request = server.mock_async(|when, then| {
@@ -202,6 +244,24 @@ async fn openai_maps_response_body_timeout_to_timeout() {
     server.join().unwrap();
 
     assert!(matches!(error, TranslationError::Timeout));
+}
+
+#[tokio::test]
+async fn openai_rejects_invalid_json_as_provider_error() {
+    let server = MockServer::start_async().await;
+    server.mock_async(|when, then| {
+        when.method(POST).path("/chat/completions");
+        then.status(200)
+            .header("content-type", "application/json")
+            .body("not valid JSON");
+    }).await;
+    let provider = OpenAiTranslationProvider::new(
+        reqwest::Client::new(), server.base_url(), "gpt-4.1-mini".into(), None, vec![],
+    ).unwrap();
+
+    let error = provider.translate(REQUEST).await.unwrap_err();
+
+    assert_eq!(error, TranslationError::Provider);
 }
 
 #[tokio::test]
@@ -505,7 +565,7 @@ async fn microsoft_omits_the_optional_region_header_when_region_is_blank() {
 }
 
 #[tokio::test]
-async fn every_provider_classifies_auth_rate_limit_and_server_failures_without_retrying() {
+async fn every_provider_preserves_auth_rate_limit_and_other_http_failures_without_retrying() {
     for provider_id in ["libretranslate", "baidu", "google", "microsoft"] {
         for status in [401_u16, 403] {
             let (error, hits) = provider_error(provider_id, status, None).await;
@@ -519,20 +579,21 @@ async fn every_provider_classifies_auth_rate_limit_and_server_failures_without_r
 
         for status in [500_u16, 502, 503, 599] {
             let (error, hits) = provider_error(provider_id, status, None).await;
-            assert!(matches!(error, TranslationError::Transient), "{provider_id} status {status}: {error:?}");
+            assert_eq!(error, TranslationError::Http { status }, "{provider_id} status {status}: {error:?}");
             assert_eq!(hits, 1, "{provider_id} server failures must not be retried automatically");
         }
     }
 }
 
 #[tokio::test]
-async fn every_provider_classifies_non_authentication_4xx_as_invalid_requests() {
+async fn every_provider_preserves_non_authentication_4xx_statuses() {
     for provider_id in ["libretranslate", "baidu", "google", "microsoft"] {
         let (error, hits) = provider_error(provider_id, 422, None).await;
-        assert!(matches!(error, TranslationError::InvalidRequest), "{provider_id}: {error:?}");
+        assert_eq!(error, TranslationError::Http { status: 422 }, "{provider_id}: {error:?}");
         assert_eq!(hits, 1);
     }
 }
+
 
 async fn provider_error(provider_id: &str, status: u16, retry_after: Option<&str>) -> (TranslationError, usize) {
     let server = MockServer::start_async().await;

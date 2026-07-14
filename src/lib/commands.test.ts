@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  aiTranslationTestErrorCode,
   buildAiTestRequest,
   retranslateRelease,
   saveMirrorSettings,
@@ -145,6 +146,23 @@ describe('settings category commands', () => {
     await testAiTranslation({ profile });
 
     expect(invokeMock).toHaveBeenCalledWith('test_ai_translation', { request: { profile } });
+  });
+
+  it('retains every stable AI connection-test error code at the command boundary', () => {
+    for (const code of [
+      'invalid_request',
+      'network',
+      'timeout',
+      'authentication',
+      'not_found',
+      'rate_limited',
+      'http',
+      'provider',
+    ]) {
+      expect(aiTranslationTestErrorCode({ code })).toBe(code);
+    }
+    expect(aiTranslationTestErrorCode({ code: 'secret-provider-detail' })).toBe('provider');
+    expect(aiTranslationTestErrorCode(new Error('transport detail'))).toBe('provider');
   });
 
   it('builds an AI test request from the requested unsaved profile', () => {

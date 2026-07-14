@@ -1,6 +1,7 @@
 import { Modal } from 'antd';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n/I18nProvider';
+import { aiTranslationTestErrorCode, type AiTranslationTestErrorCode } from '../../lib/commands';
 import type { MessageDictionary } from '../../i18n/messages';
 import type { AiTranslationTestResult } from '../../models/settings';
 import { createAiHeaderDraft, type AiProfileDraft } from './settingsDraft';
@@ -31,7 +32,7 @@ type TestState =
   | { status: 'idle' }
   | { status: 'testing' }
   | { status: 'success'; latencyMs: number }
-  | { status: 'error'; code: string };
+  | { status: 'error'; code: AiTranslationTestErrorCode };
 
 function validationMessage(t: MessageDictionary, code: TranslationValidationCode): string {
   switch (code) {
@@ -50,14 +51,16 @@ function validationMessage(t: MessageDictionary, code: TranslationValidationCode
   }
 }
 
-function testErrorMessage(t: MessageDictionary, code: string): string {
+function testErrorMessage(t: MessageDictionary, code: AiTranslationTestErrorCode): string {
   switch (code) {
     case 'authentication': return t.testAuthenticationFailed;
     case 'not_found': return t.testNotFound;
     case 'rate_limited': return t.testRateLimited;
+    case 'network': return t.testNetwork;
     case 'timeout': return t.testTimeout;
+    case 'http': return t.testHttp;
     case 'invalid_request': return t.testInvalidRequest;
-    default: return t.testProviderFailed;
+    case 'provider': return t.testProviderFailed;
   }
 }
 
@@ -159,9 +162,8 @@ export function AiTranslationProfileEditor({
         setTestState({ status: 'success', latencyMs: result.latencyMs });
       }
     } catch (error) {
-      const code = typeof error === 'object' && error !== null && 'code' in error
-        ? String(error.code)
-        : 'provider';
+      const code = aiTranslationTestErrorCode(error);
+
       if (!request.invalidated && activeTest.current === request) {
         setTestState({ status: 'error', code });
       }
