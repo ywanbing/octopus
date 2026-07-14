@@ -1,6 +1,6 @@
 use octopus_lib::db::repository::Repository;
-use octopus_lib::settings::{AiHeaderRecord, AiProfileRecord, TranslationMode};
 use octopus_lib::providers::{CanonicalAsset, CanonicalRelease, SourceKind};
+use octopus_lib::settings::{AiHeaderRecord, AiProfileRecord, MirrorSetting, TranslationMode};
 use sha2::{Digest, Sha384};
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, Executor, SqliteConnection};
@@ -116,6 +116,172 @@ async fn seed_first_migration(path: &Path, migration: &str) {
     .await
     .unwrap();
     connection.close().await.unwrap();
+}
+
+async fn seed_database_through_download_manager_migration(
+    path: &Path,
+    existing_mirror: Option<(&str, &str, &str, i64)>,
+) {
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true);
+    let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+    let migrations = [
+        (1_i64, "init", include_str!("../migrations/0001_init.sql")),
+        (
+            2,
+            "settings",
+            include_str!("../migrations/0002_settings.sql"),
+        ),
+        (
+            3,
+            "ai translation",
+            include_str!("fixtures/0003_ai_translation.sql"),
+        ),
+        (
+            4,
+            "download manager",
+            include_str!("../migrations/0004_download_manager.sql"),
+        ),
+    ];
+
+    for (_, _, migration) in migrations {
+        connection.execute(migration).await.unwrap();
+    }
+    if let Some((id, name, url_template, sort_order)) = existing_mirror {
+        sqlx::query(
+            "INSERT INTO download_mirrors(
+                id,name,url_template,enabled,sort_order,created_at,updated_at
+             ) VALUES(?,?,?,1,?,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')",
+        )
+        .bind(id)
+        .bind(name)
+        .bind(url_template)
+        .bind(sort_order)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    }
+    connection
+        .execute(
+            "CREATE TABLE _sqlx_migrations (
+                version BIGINT PRIMARY KEY,
+                description TEXT NOT NULL,
+                installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                success BOOLEAN NOT NULL,
+                checksum BLOB NOT NULL,
+                execution_time BIGINT NOT NULL
+            )",
+        )
+        .await
+        .unwrap();
+    for (version, description, migration) in migrations {
+        sqlx::query(
+            "INSERT INTO _sqlx_migrations(version, description, success, checksum, execution_time)
+             VALUES(?, ?, TRUE, ?, 0)",
+        )
+        .bind(version)
+        .bind(description)
+        .bind(Sha384::digest(migration.as_bytes()).to_vec())
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    }
+    connection.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn opens_database_created_through_download_manager_migration() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("octopus.sqlite");
+    seed_database_through_download_manager_migration(&path, None).await;
+
+    let repo = Repository::new_file(&path).await.unwrap();
+
+    let tables = repo.table_names().await.unwrap();
+    assert!(tables.contains(&"download_tasks".to_owned()));
+    assert!(tables.contains(&"ai_translation_profiles".to_owned()));
+}
+
+#[tokio::test]
+async fn fresh_database_seeds_editable_github_accelerator_without_restoring_deletion() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("octopus.sqlite");
+    let repo = Repository::new_file(&path).await.unwrap();
+
+    assert_eq!(
+        repo.get_settings().await.unwrap().mirrors,
+        vec![MirrorSetting {
+            id: "builtin-github-accelerator".into(),
+            name: "GitHub 加速".into(),
+            url_template: "https://gh-proxy.com/{url}".into(),
+            enabled: true,
+            sort_order: 0,
+        }]
+    );
+
+    let mut settings = repo.get_settings().await.unwrap();
+    settings.mirrors[0].url_template = "https://user.example/{url}".into();
+    repo.persist_settings(&settings).await.unwrap();
+    assert_eq!(
+        repo.get_settings().await.unwrap().mirrors[0].url_template,
+        "https://user.example/{url}"
+    );
+
+    settings.mirrors.clear();
+    repo.persist_settings(&settings).await.unwrap();
+    repo.close().await;
+
+    let reopened = Repository::new_file(&path).await.unwrap();
+    assert!(reopened.get_settings().await.unwrap().mirrors.is_empty());
+}
+
+#[tokio::test]
+async fn github_accelerator_migration_prepends_default_and_preserves_existing_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("octopus.sqlite");
+    seed_database_through_download_manager_migration(
+        &path,
+        Some(("custom", "Custom", "https://custom.example/{url}", 0)),
+    )
+    .await;
+
+    let mirrors = Repository::new_file(&path)
+        .await
+        .unwrap()
+        .get_settings()
+        .await
+        .unwrap()
+        .mirrors;
+
+    assert_eq!(mirrors[0].id, "builtin-github-accelerator");
+    assert_eq!(mirrors[0].sort_order, 0);
+    assert_eq!(mirrors[1].id, "custom");
+    assert_eq!(mirrors[1].sort_order, 1);
+}
+
+#[tokio::test]
+async fn github_accelerator_migration_does_not_overwrite_same_name_or_reorder_user_data() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("octopus.sqlite");
+    seed_database_through_download_manager_migration(
+        &path,
+        Some(("user-owned", "GitHub 加速", "https://user.example/{url}", 7)),
+    )
+    .await;
+
+    let mirrors = Repository::new_file(&path)
+        .await
+        .unwrap()
+        .get_settings()
+        .await
+        .unwrap()
+        .mirrors;
+
+    assert_eq!(mirrors.len(), 1);
+    assert_eq!(mirrors[0].id, "user-owned");
+    assert_eq!(mirrors[0].url_template, "https://user.example/{url}");
+    assert_eq!(mirrors[0].sort_order, 7);
 }
 
 #[tokio::test]

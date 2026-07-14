@@ -1,7 +1,8 @@
 use httpmock::prelude::*;
 use octopus_lib::db::repository::Repository;
 use octopus_lib::downloads::{
-    download_asset, resolve_download, DownloadError, DownloadRoute, DownloadSourceKind,
+    create_download_task, download_asset, resolve_download, DownloadError, DownloadRoute,
+    DownloadSourceKind,
 };
 use octopus_lib::network::NetworkClients;
 use octopus_lib::providers::{CanonicalAsset, CanonicalRelease, SourceKind};
@@ -15,15 +16,18 @@ use std::process::Command;
 use std::sync::mpsc;
 use std::thread;
 
-async fn release_fixture(download_url: String, mirrors: Vec<MirrorSetting>) -> (Repository, NetworkClients, String) {
-    let repo = Repository::new_in_memory().await.unwrap();
+async fn insert_asset_fixture(
+    repo: &Repository,
+    source: SourceKind,
+    download_url: String,
+) -> String {
     let group = repo.ensure_default_group().await.unwrap();
     let project = repo
-        .add_or_move_project(&group.id, SourceKind::Github, "octocat", "octopus")
+        .add_or_move_project(&group.id, source, "octocat", "octopus")
         .await
         .unwrap();
     let release = CanonicalRelease {
-        source: SourceKind::Github,
+        source,
         external_id: "release-external".into(),
         tag_name: "v1.0.0".into(),
         title: Some("Release".into()),
@@ -44,12 +48,28 @@ async fn release_fixture(download_url: String, mirrors: Vec<MirrorSetting>) -> (
         }],
     };
     let release_id = repo.upsert_release_with_assets(&project.id, &release).await.unwrap();
+    repo.get_release(&release_id).await.unwrap().assets[0].id.clone()
+}
+
+async fn release_fixture_for_source(
+    source: SourceKind,
+    download_url: String,
+    mirrors: Vec<MirrorSetting>,
+) -> (Repository, NetworkClients, String) {
+    let repo = Repository::new_in_memory().await.unwrap();
+    let asset_id = insert_asset_fixture(&repo, source, download_url).await;
     let mut settings = SettingsRecord::default();
     settings.mirrors = mirrors;
     repo.persist_settings(&settings).await.unwrap();
     let clients = NetworkClients::build(&settings).unwrap();
-    let asset_id = repo.get_release(&release_id).await.unwrap().assets[0].id.clone();
     (repo, clients, asset_id)
+}
+
+async fn release_fixture(
+    download_url: String,
+    mirrors: Vec<MirrorSetting>,
+) -> (Repository, NetworkClients, String) {
+    release_fixture_for_source(SourceKind::Github, download_url, mirrors).await
 }
 
 fn mirror(id: &str, name: &str, template: String, enabled: bool, sort_order: i64) -> MirrorSetting {
@@ -114,6 +134,122 @@ async fn release_asset_dto_hides_canonical_url_and_orders_original_before_enable
         {"id":"early", "kind":"mirror", "name":"Early mirror"},
         {"id":"late", "kind":"mirror", "name":"Late mirror"}
     ]));
+}
+
+#[tokio::test]
+async fn release_asset_sources_include_mirrors_for_github_but_only_original_for_gitee() {
+    let mirrors = vec![mirror(
+        "mirror",
+        "Mirror",
+        "https://mirror.example/{url}".into(),
+        true,
+        0,
+    )];
+    let (github_repo, _, github_asset_id) = release_fixture_for_source(
+        SourceKind::Github,
+        "https://github.com/octocat/octopus/releases/download/v1/octopus.bin".into(),
+        mirrors.clone(),
+    )
+    .await;
+    let (gitee_repo, _, gitee_asset_id) = release_fixture_for_source(
+        SourceKind::Gitee,
+        "https://gitee.com/octocat/octopus/releases/download/v1/octopus.bin".into(),
+        mirrors,
+    )
+    .await;
+
+    let github_release_id = github_repo.list_groups().await.unwrap()[0].projects[0]
+        .latest_release_id
+        .clone()
+        .unwrap();
+    let gitee_release_id = gitee_repo.list_groups().await.unwrap()[0].projects[0]
+        .latest_release_id
+        .clone()
+        .unwrap();
+    let github_asset = github_repo
+        .get_release(&github_release_id)
+        .await
+        .unwrap()
+        .assets
+        .into_iter()
+        .find(|asset| asset.id == github_asset_id)
+        .unwrap();
+    let gitee_asset = gitee_repo
+        .get_release(&gitee_release_id)
+        .await
+        .unwrap()
+        .assets
+        .into_iter()
+        .find(|asset| asset.id == gitee_asset_id)
+        .unwrap();
+
+    assert_eq!(
+        github_asset
+            .download_sources
+            .into_iter()
+            .map(|source| source.id)
+            .collect::<Vec<_>>(),
+        vec!["original", "mirror"]
+    );
+    assert_eq!(
+        gitee_asset
+            .download_sources
+            .into_iter()
+            .map(|source| source.id)
+            .collect::<Vec<_>>(),
+        vec!["original"]
+    );
+}
+
+#[tokio::test]
+async fn builtin_github_accelerator_resolves_default_template_without_proxy() {
+    let repo = Repository::new_in_memory().await.unwrap();
+    let canonical = "https://github.com/octocat/octopus/releases/download/v1/octopus.bin";
+    let asset_id = insert_asset_fixture(&repo, SourceKind::Github, canonical.into()).await;
+
+    let resolved = resolve_download(&repo, &asset_id, "builtin-github-accelerator")
+        .await
+        .unwrap();
+
+    assert_eq!(resolved.source_kind, DownloadSourceKind::Mirror);
+    assert_eq!(resolved.source_name.as_deref(), Some("GitHub 加速"));
+    assert_eq!(
+        resolved.resolved_url.as_str(),
+        format!("https://gh-proxy.com/{canonical}")
+    );
+    assert_eq!(resolved.route, DownloadRoute::NoProxy);
+}
+
+#[tokio::test]
+async fn gitee_mirror_source_is_rejected_before_task_or_file_creation() {
+    let (repo, _, asset_id) = release_fixture_for_source(
+        SourceKind::Gitee,
+        "https://gitee.com/octocat/octopus/releases/download/v1/octopus.bin".into(),
+        vec![mirror(
+            "mirror",
+            "Mirror",
+            "https://mirror.example/{url}".into(),
+            true,
+            0,
+        )],
+    )
+    .await;
+    let temp = tempfile::tempdir().unwrap();
+    let mut settings = repo.get_settings().await.unwrap();
+    settings.download_directory = Some(temp.path().to_string_lossy().into_owned());
+    repo.persist_settings(&settings).await.unwrap();
+
+    let resolve_error = resolve_download(&repo, &asset_id, "mirror")
+        .await
+        .unwrap_err();
+    let task_error = create_download_task(&repo, &asset_id, "mirror")
+        .await
+        .unwrap_err();
+
+    assert_eq!(code(&resolve_error), "invalid_download_source");
+    assert_eq!(code(&task_error), "invalid_download_source");
+    assert!(repo.list_download_tasks().await.unwrap().is_empty());
+    assert!(entries(temp.path()).is_empty());
 }
 
 #[tokio::test]

@@ -22,6 +22,7 @@ pub struct AssetDownloadSnapshot {
     pub release_tag: String,
     pub file_name: String,
     pub original_url: String,
+    pub source: SourceKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -378,26 +379,36 @@ impl Repository {
         Ok(out)
     }
     pub async fn get_release(&self, release_id: &str) -> Result<ReleaseView, RepositoryError> {
-        let row = sqlx::query("SELECT * FROM releases WHERE id=?")
-            .bind(release_id)
-            .fetch_one(&self.pool)
-            .await?;
-        let mirror_rows = sqlx::query(
-            "SELECT id,name FROM download_mirrors WHERE enabled=1 ORDER BY sort_order,id",
+        let row = sqlx::query(
+            "SELECT r.*, p.source AS project_source
+             FROM releases r
+             JOIN projects p ON p.id=r.project_id
+             WHERE r.id=?",
         )
-        .fetch_all(&self.pool)
+        .bind(release_id)
+        .fetch_one(&self.pool)
         .await?;
-        let mut sources = Vec::with_capacity(mirror_rows.len() + 1);
-        sources.push(DownloadSourceView {
+        let project_source: String = row.get("project_source");
+        let project_source =
+            SourceKind::try_from(project_source.as_str()).map_err(RepositoryError::Source)?;
+        let mut sources = vec![DownloadSourceView {
             id: "original".into(),
             kind: "original".into(),
             name: None,
-        });
-        sources.extend(mirror_rows.into_iter().map(|mirror| DownloadSourceView {
-            id: mirror.get("id"),
-            kind: "mirror".into(),
-            name: Some(mirror.get("name")),
-        }));
+        }];
+        if project_source == SourceKind::Github {
+            let mirror_rows = sqlx::query(
+                "SELECT id,name FROM download_mirrors WHERE enabled=1 ORDER BY sort_order,id",
+            )
+            .fetch_all(&self.pool)
+            .await?;
+            sources.reserve(mirror_rows.len());
+            sources.extend(mirror_rows.into_iter().map(|mirror| DownloadSourceView {
+                id: mirror.get("id"),
+                kind: "mirror".into(),
+                name: Some(mirror.get("name")),
+            }));
+        }
         let assets = sqlx::query("SELECT id,name,content_type,size_bytes,download_count FROM release_assets WHERE release_id=? ORDER BY name").bind(release_id).fetch_all(&self.pool).await?.into_iter().map(|r| ReleaseAssetView { id: r.get("id"), name: r.get("name"), content_type: r.get("content_type"), size_bytes: r.get("size_bytes"), download_count: r.get("download_count"), download_sources: sources.clone() }).collect();
         let tr = sqlx::query("SELECT * FROM translations WHERE release_id=? AND language='zh-CN'")
             .bind(release_id)
@@ -446,17 +457,31 @@ impl Repository {
         &self,
         asset_id: &str,
     ) -> Result<AssetDownloadSnapshot, RepositoryError> {
-        let row = sqlx::query("SELECT a.id AS asset_id,p.display_name AS project_name,r.tag_name AS release_tag,a.name AS file_name,a.download_url AS original_url FROM release_assets a JOIN releases r ON r.id=a.release_id JOIN projects p ON p.id=r.project_id WHERE a.id=?")
-            .bind(asset_id)
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or(RepositoryError::NotFound)?;
+        let row = sqlx::query(
+            "SELECT a.id AS asset_id,
+                    p.display_name AS project_name,
+                    p.source AS project_source,
+                    r.tag_name AS release_tag,
+                    a.name AS file_name,
+                    a.download_url AS original_url
+             FROM release_assets a
+             JOIN releases r ON r.id=a.release_id
+             JOIN projects p ON p.id=r.project_id
+             WHERE a.id=?",
+        )
+        .bind(asset_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(RepositoryError::NotFound)?;
+        let project_source: String = row.get("project_source");
         Ok(AssetDownloadSnapshot {
             asset_id: row.get("asset_id"),
             project_name: row.get("project_name"),
             release_tag: row.get("release_tag"),
             file_name: row.get("file_name"),
             original_url: row.get("original_url"),
+            source: SourceKind::try_from(project_source.as_str())
+                .map_err(RepositoryError::Source)?,
         })
     }
 

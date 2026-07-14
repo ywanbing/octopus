@@ -26,6 +26,7 @@
 
 **Files:**
 - Create: `src-tauri/migrations/0005_github_download_accelerator.sql`
+- Modify: `src-tauri/build.rs:1-4`
 - Modify: `src-tauri/tests/repository_persistence.rs:91-178`
 
 **Interfaces:**
@@ -226,6 +227,14 @@ WHERE NOT EXISTS (
 );
 ```
 
+同时让稳定版 Rust 在新增迁移时重新展开 `sqlx::migrate!`。在 `src-tauri/build.rs` 加入：
+
+```rust
+println!("cargo:rerun-if-changed=migrations");
+```
+
+没有该构建触发器时，仅新增 SQL 文件不会使 Cargo 重新运行 SQLx 过程宏，当前进程会继续使用旧的嵌入式迁移集合。
+
 - [ ] **Step 4: 运行迁移测试并确认通过**
 
 Run:
@@ -247,7 +256,7 @@ Expected: PASS。
 - [ ] **Step 5: 提交迁移与测试**
 
 ```bash
-git add src-tauri/migrations/0005_github_download_accelerator.sql src-tauri/tests/repository_persistence.rs
+git add src-tauri/build.rs src-tauri/migrations/0005_github_download_accelerator.sql src-tauri/tests/repository_persistence.rs
 git commit -m "功能：预置 GitHub 下载加速配置"
 ```
 

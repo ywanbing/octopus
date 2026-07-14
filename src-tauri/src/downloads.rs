@@ -61,6 +61,8 @@ pub enum DownloadError {
     AssetNotFound,
     #[error("download mirror not found")]
     MirrorNotFound,
+    #[error("download source is not valid for this project")]
+    InvalidSource,
     #[error("invalid download URL")]
     InvalidUrl,
     #[error("destination already exists")]
@@ -76,6 +78,7 @@ impl DownloadError {
         match self {
             Self::AssetNotFound => "asset_not_found",
             Self::MirrorNotFound => "mirror_not_found",
+            Self::InvalidSource => "invalid_download_source",
             Self::InvalidUrl => "invalid_download_url",
             Self::DestinationExists => "destination_exists",
             Self::InvalidDownloadDirectory(_) => "invalid_download_directory",
@@ -101,6 +104,9 @@ pub async fn resolve_download(
             DownloadRoute::Canonical,
         )
     } else {
+        if asset.source != crate::providers::SourceKind::Github {
+            return Err(DownloadError::InvalidSource);
+        }
         let mirror = repo
             .load_download_mirror(source_id)
             .await
