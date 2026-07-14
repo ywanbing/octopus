@@ -213,7 +213,7 @@ async fn production_ai_client_does_not_redirect_custom_credentials_to_another_or
         .await
         .unwrap_err();
 
-    assert_eq!(error, TranslationError::Provider);
+    assert_eq!(error, TranslationError::Http { status: 307 });
     redirect.assert_hits_async(1).await;
     redirected.assert_hits_async(0).await;
 }
