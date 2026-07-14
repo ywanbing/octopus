@@ -77,6 +77,8 @@ function validBaseUrl(value: string): boolean {
     return (parsed.protocol === 'http:' || parsed.protocol === 'https:')
       && !parsed.username
       && !parsed.password
+      && !parsed.href.includes('?')
+      && !parsed.href.includes('#')
       && Boolean(parsed.hostname);
   } catch {
     return false;

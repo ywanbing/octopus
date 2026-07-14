@@ -501,6 +501,8 @@ async fn ai_translation_validation_rejects_invalid_profiles_headers_and_active_s
         ("unsupported URL scheme", "ftp://api.example.com/v1"),
         ("URL username", "https://user@api.example.com/v1"),
         ("URL password", "https://user:secret@api.example.com/v1"),
+        ("URL query", "https://example.test/v1?tenant=x"),
+        ("URL fragment", "https://example.test/v1#fragment"),
     ] {
         let mut request = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
         request.ai_profiles[0].base_url = base_url.into();
@@ -542,12 +544,15 @@ async fn ai_translation_validation_rejects_invalid_profiles_headers_and_active_s
         let harness = Harness::new().await;
         let before = harness.repo.get_settings().await.unwrap();
         let before_runtime = harness.runtime_snapshot().await;
+        let before_credentials = harness.store.snapshot();
 
         let error = harness.save_translation(request).await.expect_err(case);
 
         assert_eq!(error.code(), "invalid_settings", "{case}: {error}");
         assert_record_matches(&harness.repo.get_settings().await.unwrap(), &before);
         assert_eq!(harness.runtime_snapshot().await, before_runtime, "{case}");
+        assert_eq!(harness.store.snapshot(), before_credentials, "{case}");
+        assert_eq!(harness.store.operation_count(), 0, "{case}");
     }
 }
 
@@ -1945,6 +1950,53 @@ async fn test_ai_translation_reports_request_latency() {
 
     assert!(result.latency_ms >= 40, "reported {} ms", result.latency_ms);
     assert!(result.latency_ms < 30_000);
+}
+
+#[tokio::test]
+async fn test_ai_translation_rejects_query_and_fragment_before_credentials_or_http() {
+    for (case, suffix) in [
+        ("URL query", "?tenant=x"),
+        ("URL fragment", "#fragment"),
+    ] {
+        let server = MockServer::start_async().await;
+        let response = server
+            .mock_async(|when, then| {
+                when.method(POST).path("/v1/chat/completions");
+                then.status(200).json_body(json!({
+                    "choices": [{ "message": { "content": "unexpected" } }]
+                }));
+            })
+            .await;
+        let harness = Harness::new().await;
+        let mut saved = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
+        saved.ai_profiles[0].base_url = format!("{}/v1", server.base_url());
+        harness.save_translation(saved).await.unwrap();
+        harness.store.reset_operation_count();
+        let before = harness.repo.get_settings().await.unwrap();
+        let before_runtime = harness.runtime_snapshot().await;
+        let before_credentials = harness.store.snapshot();
+        let mut profile = ai_profile_input(&format!("{}/v1{suffix}", server.base_url()));
+        profile.api_key = None;
+        profile.headers[0].name = "X-Workspace".into();
+        profile.headers[0].value = None;
+
+        let error = test_ai_translation(
+            &harness.repo,
+            &harness.runtime,
+            &harness.store,
+            &harness.save_lock,
+            TestAiTranslationRequest { profile },
+        )
+        .await
+        .expect_err(case);
+
+        assert_eq!(error, AiTranslationTestError::InvalidRequest, "{case}");
+        assert_eq!(harness.repo.get_settings().await.unwrap(), before, "{case}");
+        assert_eq!(harness.runtime_snapshot().await, before_runtime, "{case}");
+        assert_eq!(harness.store.snapshot(), before_credentials, "{case}");
+        assert_eq!(harness.store.operation_count(), 0, "{case}");
+        response.assert_hits_async(0).await;
+    }
 }
 
 #[tokio::test]

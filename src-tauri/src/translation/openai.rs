@@ -24,6 +24,9 @@ impl OpenAiTranslationProvider {
         let mut endpoint = reqwest::Url::parse(base_url.trim_end_matches('/'))
             .map_err(|_| TranslationError::InvalidRequest)?;
         if !matches!(endpoint.scheme(), "http" | "https")
+            || !endpoint.has_host()
+            || !endpoint.username().is_empty()
+            || endpoint.password().is_some()
             || endpoint.query().is_some()
             || endpoint.fragment().is_some()
         {

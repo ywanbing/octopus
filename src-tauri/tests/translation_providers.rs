@@ -72,6 +72,8 @@ fn openai_rejects_invalid_base_urls_at_construction() {
     for base_url in [
         "not a URL",
         "ftp://ai.example.test/v1",
+        "https://user@ai.example.test/v1",
+        "https://user:secret@ai.example.test/v1",
         "https://ai.example.test/v1?workspace=octopus",
         "https://ai.example.test/v1#chat",
     ] {

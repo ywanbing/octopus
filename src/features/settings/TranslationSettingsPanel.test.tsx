@@ -576,6 +576,37 @@ describe('translation validation and focus helpers', () => {
       expect.objectContaining({ kind: 'ai', profileId: 'profile-a', headerId: 'header-b', code: 'header_value_required', controlId: aiHeaderFieldId('profile-a', 'header-b', 'value') }),
     ]));
   });
+  it.each([
+    'https://example.test/v1?tenant=x',
+    'https://example.test/v1#fragment',
+    'https://example.test/v1?',
+    'https://example.test/v1#',
+  ])('rejects an AI base URL containing query or fragment data: %s', (baseUrl) => {
+    const issues = validateTranslationDraft(createDraft({
+      aiProfiles: [{ ...profiles[0], baseUrl }, profiles[1]],
+    }));
+
+    expect(issues).toContainEqual({
+      kind: 'ai',
+      profileId: 'profile-a',
+      code: 'profile_base_url_invalid',
+      controlId: aiProfileFieldId('profile-a', 'baseUrl'),
+    });
+  });
+
+  it.each([
+    'https://example.test/v1',
+    'https://example.test/v1/',
+  ])('accepts a path-only AI base URL with an optional trailing slash: %s', (baseUrl) => {
+    const issues = validateTranslationDraft(createDraft({
+      aiProfiles: [{ ...profiles[0], baseUrl }, profiles[1]],
+    }));
+
+    expect(issues.filter((issue) => issue.kind === 'ai'
+      && issue.profileId === 'profile-a'
+      && issue.code === 'profile_base_url_invalid')).toEqual([]);
+  });
+
 
   it('orders validation issues by visible field order', () => {
     const issues = validateTranslationDraft(createDraft({

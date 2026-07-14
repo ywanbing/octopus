@@ -763,6 +763,55 @@ describe('SettingsPage categorized settings', () => {
     expect(screen.getByRole('button', { name: /retry connection test/i })).toBeEnabled();
     expect(test).toHaveFocus();
   });
+  it.each([
+    ['query', 'https://ai.company.test/v1?tenant=x'],
+    ['fragment', 'https://ai.company.test/v1#fragment'],
+  ])('routes a %s base URL error to the owning profile field and blocks persistence', async (_, invalidBaseUrl) => {
+    getSettings.mockResolvedValue({
+      ...loadedSettings,
+      translationMode: 'ai',
+      aiProfiles: loadedSettings.aiProfiles.map((profile) => profile.id === 'profile-2'
+        ? { ...profile, baseUrl: invalidBaseUrl }
+        : profile),
+    });
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    await user.type(screen.getByRole('textbox', { name: /model name/i }), '-edited');
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
+
+    const invalidBaseUrlField = await screen.findByRole('textbox', { name: /base URL/i });
+    expect(screen.getByRole('tab', { name: /Company proxy/ })).toHaveAttribute('aria-selected', 'true');
+    expect(invalidBaseUrlField).toHaveValue(invalidBaseUrl);
+    expect(invalidBaseUrlField).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByText(/complete http or https URL/i)).toHaveAttribute('role', 'alert');
+    await waitFor(() => expect(invalidBaseUrlField).toHaveFocus());
+    expect(saveTranslationSettings).not.toHaveBeenCalled();
+    expect(testAiTranslation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['query', 'https://api.deepseek.com/v1?tenant=x'],
+    ['fragment', 'https://api.deepseek.com/v1#fragment'],
+  ])('focuses the current profile base URL and blocks testing when it contains a %s', async (_, invalidBaseUrl) => {
+    getSettings.mockResolvedValue({ ...loadedSettings, translationMode: 'ai' });
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    const baseUrl = screen.getByRole('textbox', { name: /base URL/i });
+    await user.clear(baseUrl);
+    await user.type(baseUrl, invalidBaseUrl);
+    await user.click(screen.getByRole('button', { name: /test connection/i }));
+
+    expect(baseUrl).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByText(/complete http or https URL/i)).toHaveAttribute('role', 'alert');
+    await waitFor(() => expect(baseUrl).toHaveFocus());
+    expect(testAiTranslation).not.toHaveBeenCalled();
+    expect(saveTranslationSettings).not.toHaveBeenCalled();
+  });
+
 
   it('routes the first invalid AI profile to its model field and focuses it', async () => {
     getSettings.mockResolvedValue({

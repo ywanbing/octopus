@@ -609,6 +609,9 @@ fn validate_translation(
         if !parsed_url.username().is_empty() || parsed_url.password().is_some() {
             return Err(SettingsError::InvalidSettings("AI profile base URL cannot include a username or password".into()));
         }
+        if parsed_url.query().is_some() || parsed_url.fragment().is_some() {
+            return Err(SettingsError::InvalidSettings("AI profile base URL cannot include a query or fragment".into()));
+        }
         let base_url = base_url.trim_end_matches('/').to_owned();
         let model = input.model.trim().to_owned();
         if model.is_empty() {
