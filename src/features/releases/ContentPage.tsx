@@ -3,7 +3,7 @@ import { save } from '@tauri-apps/plugin-dialog';
 import { message } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n/I18nProvider';
-import { downloadAsset, translateRelease } from '../../lib/commands';
+import { downloadAsset, retranslateRelease, translateRelease } from '../../lib/commands';
 import type { ProjectView, ReleaseAssetView, ReleaseView } from '../../models/release';
 import { ReleaseNotes } from './ReleaseNotes';
 
@@ -39,7 +39,8 @@ export function ContentPage({ project, releases, selectedReleaseId, syncing, onS
 
 
   const translationMutation = useMutation({
-    mutationFn: (releaseId: string) => translateRelease(releaseId),
+    mutationFn: ({ releaseId, force }: { releaseId: string; force: boolean }) =>
+      force ? retranslateRelease(releaseId) : translateRelease(releaseId),
     onSuccess: (translated) => {
       if (selectedReleaseIdRef.current === translated.id) {
         const translatedBody = translated.translation.status === 'ready' && translated.translation.translatedBody?.trim();
@@ -59,6 +60,12 @@ export function ContentPage({ project, releases, selectedReleaseId, syncing, onS
         current?.map((release) => release.id === translated.id ? translated : release));
     },
   });
+  const requestTranslation = (releaseId: string, force: boolean) => {
+    setShowTranslation(false);
+    setTranslationResultError(null);
+    translationMutation.reset();
+    translationMutation.mutate({ releaseId, force });
+  };
   useEffect(() => {
     if (mutationResultFingerprintRef.current === selectedReleaseFingerprint) {
       mutationResultFingerprintRef.current = null;
@@ -140,12 +147,8 @@ export function ContentPage({ project, releases, selectedReleaseId, syncing, onS
               translationError={translationMutation.error ?? translationResultError}
               onShowTranslation={() => setShowTranslation(true)}
               onShowOriginal={() => setShowTranslation(false)}
-              onTranslate={() => {
-                setShowTranslation(false);
-                setTranslationResultError(null);
-                translationMutation.reset();
-                translationMutation.mutate(selectedRelease.id);
-              }}
+              onTranslate={() => requestTranslation(selectedRelease.id, false)}
+              onRetranslate={() => requestTranslation(selectedRelease.id, true)}
             />
           : <p className="release-reader__empty">{t.readerAfterSync}</p>}
       </article>
@@ -161,6 +164,7 @@ function ReleaseArticle({
   onShowTranslation,
   onShowOriginal,
   onTranslate,
+  onRetranslate,
 }: {
   release: ReleaseView;
   showTranslation: boolean;
@@ -169,6 +173,7 @@ function ReleaseArticle({
   onShowTranslation(): void;
   onShowOriginal(): void;
   onTranslate(): void;
+  onRetranslate(): void;
 }) {
   const { t, formatDate, formatNumber } = useI18n();
   const translatedBody = release.translation.status === 'ready' ? release.translation.translatedBody?.trim() : null;
@@ -182,14 +187,24 @@ function ReleaseArticle({
       <div className="release-document__eyebrow">
         <span>{t.releaseNotes}</span>
         {translatedBody
-          ? <button
-              className="release-document__translation-control"
-              type="button"
-              disabled={isTranslating}
-              onClick={showTranslation ? onShowOriginal : onShowTranslation}
-            >
-              {showTranslation ? t.viewOriginal : t.viewTranslation}
-            </button>
+          ? <>
+              <button
+                className="release-document__translation-control"
+                type="button"
+                disabled={isTranslating}
+                onClick={showTranslation ? onShowOriginal : onShowTranslation}
+              >
+                {showTranslation ? t.viewOriginal : t.viewTranslation}
+              </button>
+              <button
+                className="release-document__translation-control"
+                type="button"
+                disabled={isTranslating}
+                onClick={onRetranslate}
+              >
+                {t.retranslate}
+              </button>
+            </>
           : <button
               className="release-document__translation-control"
               type="button"

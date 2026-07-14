@@ -74,6 +74,11 @@ async fn translate_release(release_id: String, state: tauri::State<'_, AppState>
     translation::translate_release(&state.repo, &registry, &release_id, state.clock.as_ref()).await.map_err(Into::into)
 }
 #[tauri::command]
+async fn retranslate_release(release_id: String, state: tauri::State<'_, AppState>) -> Result<ReleaseView, CommandError> {
+    let registry = { state.runtime.read().await.translation_registry() };
+    translation::retranslate_release(&state.repo, &registry, &release_id, state.clock.as_ref()).await.map_err(Into::into)
+}
+#[tauri::command]
 async fn download_asset(asset_id: String, source_id: String, destination: String, state: tauri::State<'_, AppState>) -> Result<downloads::DownloadResult, CommandError> {
     let repo = state.repo.clone();
     let clients = { state.runtime.read().await.network().clone() };
@@ -125,7 +130,7 @@ pub fn run() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![list_groups, create_group, add_project, sync_project, list_releases, get_release, move_project, translate_release, download_asset, get_settings, save_network_settings, save_mirror_settings, save_translation_settings, test_ai_translation])
+        .invoke_handler(tauri::generate_handler![list_groups, create_group, add_project, sync_project, list_releases, get_release, move_project, translate_release, retranslate_release, download_asset, get_settings, save_network_settings, save_mirror_settings, save_translation_settings, test_ai_translation])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

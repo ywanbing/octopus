@@ -9,7 +9,7 @@ use octopus_lib::translation::provider::{
     TranslationError, TranslationProvider, TranslationRequest, TranslationResult,
     UnconfiguredTranslationProvider,
 };
-use octopus_lib::translation::{translate_release, TranslationCoordinator, TranslationRegistry};
+use octopus_lib::translation::{retranslate_release, translate_release, TranslationCoordinator, TranslationRegistry};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -368,6 +368,32 @@ async fn ready_translation_cache_is_scoped_to_traditional_provider_identity() {
     assert_eq!(after_switch.translation.provider_id, "microsoft");
     assert_eq!(after_switch.translation.translated_body.as_deref(), Some("replacement translation"));
     assert_eq!(switched_provider.calls(), 1, "a provider change must invalidate cached content");
+}
+
+#[tokio::test]
+async fn forced_retranslation_bypasses_only_the_same_provider_ready_cache() {
+    let (repo, release_id) = release_fixture("original release notes").await;
+    let first_provider = CountingProvider::succeeds("first cached translation");
+    let first_registry = TranslationRegistry::for_tests(
+        TranslationProviderId::Google,
+        Arc::new(first_provider.clone()),
+    );
+
+    let first = translate_release(&repo, &first_registry, &release_id, &FixedClock).await.unwrap();
+
+    let replacement_provider = CountingProvider::succeeds("replacement translation");
+    let replacement_registry = TranslationRegistry::for_tests(
+        TranslationProviderId::Google,
+        Arc::new(replacement_provider.clone()),
+    );
+    let cached = translate_release(&repo, &replacement_registry, &release_id, &FixedClock).await.unwrap();
+    let replaced = retranslate_release(&repo, &replacement_registry, &release_id, &FixedClock).await.unwrap();
+
+    assert_eq!(first.translation.translated_body.as_deref(), Some("first cached translation"));
+    assert_eq!(cached.translation.translated_body.as_deref(), Some("first cached translation"));
+    assert_eq!(replacement_provider.calls(), 1, "only forced retranslation may bypass the ready cache");
+    assert_eq!(replaced.translation.provider_id, "google");
+    assert_eq!(replaced.translation.translated_body.as_deref(), Some("replacement translation"));
 }
 
 

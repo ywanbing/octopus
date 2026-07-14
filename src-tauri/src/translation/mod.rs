@@ -29,18 +29,43 @@ impl TranslationCommandError {
     }
 }
 
+enum ReadyCachePolicy {
+    Use,
+    Bypass,
+}
+
 pub async fn translate_release(
     repo: &Repository,
     registry: &TranslationRegistry,
     release_id: &str,
     clock: &dyn Clock,
 ) -> Result<ReleaseView, TranslationCommandError> {
+    translate_release_with_policy(repo, registry, release_id, clock, ReadyCachePolicy::Use).await
+}
+
+pub async fn retranslate_release(
+    repo: &Repository,
+    registry: &TranslationRegistry,
+    release_id: &str,
+    clock: &dyn Clock,
+) -> Result<ReleaseView, TranslationCommandError> {
+    translate_release_with_policy(repo, registry, release_id, clock, ReadyCachePolicy::Bypass).await
+}
+
+async fn translate_release_with_policy(
+    repo: &Repository,
+    registry: &TranslationRegistry,
+    release_id: &str,
+    clock: &dyn Clock,
+    ready_cache: ReadyCachePolicy,
+) -> Result<ReleaseView, TranslationCommandError> {
     let _started_at = clock.now();
     let language = "zh-CN";
     let _release_lease = registry.acquire_release(release_id).await;
     let job = repo.load_translation_job(release_id, language).await.map_err(TranslationCommandError::repository)?;
     let provider_id = registry.active_provider_id();
-    if job.status == "ready"
+    if matches!(ready_cache, ReadyCachePolicy::Use)
+        && job.status == "ready"
         && job.translation_source_hash == job.source_hash
         && job.provider_id == provider_id
         && job.translated_body.is_some()

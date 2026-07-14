@@ -111,6 +111,7 @@ describe('localization messages', () => {
       addProject: '添加项目',
       createGroup: '新建分组',
       emptyReleaseNotes: '该版本没有发布说明',
+      retranslate: '重新翻译',
     });
     expect(messages.en).toMatchObject({
       settings: 'Settings',
@@ -120,6 +121,7 @@ describe('localization messages', () => {
       addProject: 'Add project',
       createGroup: 'New group',
       emptyReleaseNotes: 'This release has no notes.',
+      retranslate: 'Retranslate',
     });
     expect(messages['zh-CN'].versionCount('1,234')).toBe('1,234 个版本');
     expect(messages.en.versionCount('1,234')).toBe('1,234 versions');

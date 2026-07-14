@@ -149,6 +149,7 @@ export type MessageDictionary = {
   translatingToChinese: string;
   viewTranslation: string;
   viewOriginal: string;
+  retranslate: string;
   translatedContent: string;
   translationSourceChanged: string;
   translationFailedRecovery: string;
@@ -332,6 +333,7 @@ export const messages: Record<Locale, MessageDictionary> = {
     translatingToChinese: '正在翻译为中文',
     viewTranslation: '查看译文',
     viewOriginal: '查看原文',
+    retranslate: '重新翻译',
     translatedContent: '中文译文',
     translationSourceChanged: 'Release 已更改，请重新翻译。',
     translationFailedRecovery: '翻译失败，请重试。',
@@ -518,6 +520,7 @@ export const messages: Record<Locale, MessageDictionary> = {
     translatingToChinese: 'Translating to Chinese',
     viewTranslation: 'View translation',
     viewOriginal: 'View original',
+    retranslate: 'Retranslate',
     translatedContent: 'Chinese translation',
     translationSourceChanged: 'The release changed. Translate again.',
     translationFailedRecovery: 'Translation failed. Please try again.',

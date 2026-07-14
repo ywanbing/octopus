@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildAiTestRequest,
+  retranslateRelease,
   saveMirrorSettings,
   saveNetworkSettings,
   saveTranslationSettings,
@@ -55,6 +56,15 @@ const savedSettings: Settings = {
 beforeEach(() => {
   invokeMock.mockReset();
   invokeMock.mockResolvedValue(savedSettings);
+});
+
+describe('release translation commands', () => {
+  it('invokes the dedicated force retranslation command', async () => {
+    await retranslateRelease('release-250');
+
+    expect(invokeMock).toHaveBeenCalledOnce();
+    expect(invokeMock).toHaveBeenCalledWith('retranslate_release', { releaseId: 'release-250' });
+  });
 });
 
 describe('settings category commands', () => {
