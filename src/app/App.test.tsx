@@ -68,6 +68,9 @@ beforeEach(() => {
     downloadDirectory: 'D:\\Release Downloads',
     proxyUrl: null,
     mirrors: [],
+    translationMode: 'provider',
+    activeAiProfileId: null,
+    aiProfiles: [],
     activeTranslationProvider: 'google',
     translationProviders: [],
   });
@@ -303,6 +306,9 @@ it('refetches the current release after saving mirrors so its new source appears
     downloadDirectory: 'D:\\Release Downloads',
     proxyUrl: null,
     mirrors: [{ id: 'mirror-live', name: 'Live mirror', urlTemplate: 'https://mirror.example/{url}', enabled: true, sortOrder: 0 }],
+    translationMode: 'provider',
+    activeAiProfileId: null,
+    aiProfiles: [],
     activeTranslationProvider: 'google',
     translationProviders: [],
   });
@@ -344,6 +350,9 @@ it('reports a mirror refresh failure and does not present stale release buttons 
     downloadDirectory: 'D:\\Release Downloads',
     proxyUrl: null,
     mirrors: [{ id: 'mirror-live', name: 'Live mirror', urlTemplate: 'https://mirror.example/{url}', enabled: true, sortOrder: 0 }],
+    translationMode: 'provider',
+    activeAiProfileId: null,
+    aiProfiles: [],
     activeTranslationProvider: 'google',
     translationProviders: [],
   });

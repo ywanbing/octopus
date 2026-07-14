@@ -2,6 +2,7 @@ pub mod baidu;
 pub mod google;
 pub mod libretranslate;
 pub mod microsoft;
+pub mod openai;
 pub mod provider;
 pub mod registry;
 
@@ -28,21 +29,50 @@ impl TranslationCommandError {
     }
 }
 
+enum ReadyCachePolicy {
+    Use,
+    Bypass,
+}
+
 pub async fn translate_release(
     repo: &Repository,
     registry: &TranslationRegistry,
     release_id: &str,
     clock: &dyn Clock,
 ) -> Result<ReleaseView, TranslationCommandError> {
+    translate_release_with_policy(repo, registry, release_id, clock, ReadyCachePolicy::Use).await
+}
+
+pub async fn retranslate_release(
+    repo: &Repository,
+    registry: &TranslationRegistry,
+    release_id: &str,
+    clock: &dyn Clock,
+) -> Result<ReleaseView, TranslationCommandError> {
+    translate_release_with_policy(repo, registry, release_id, clock, ReadyCachePolicy::Bypass).await
+}
+
+async fn translate_release_with_policy(
+    repo: &Repository,
+    registry: &TranslationRegistry,
+    release_id: &str,
+    clock: &dyn Clock,
+    ready_cache: ReadyCachePolicy,
+) -> Result<ReleaseView, TranslationCommandError> {
     let _started_at = clock.now();
     let language = "zh-CN";
     let _release_lease = registry.acquire_release(release_id).await;
     let job = repo.load_translation_job(release_id, language).await.map_err(TranslationCommandError::repository)?;
-    if job.status == "ready" && job.translation_source_hash == job.source_hash && job.translated_body.is_some() {
+    let provider_id = registry.active_provider_id();
+    if matches!(ready_cache, ReadyCachePolicy::Use)
+        && job.status == "ready"
+        && job.translation_source_hash == job.source_hash
+        && job.provider_id == provider_id
+        && job.translated_body.is_some()
+    {
         return repo.get_release(release_id).await.map_err(TranslationCommandError::repository);
     }
 
-    let provider_id = registry.active_provider_id().as_str();
     if !repo.prepare_translation_job(release_id, language, &job.source_hash, provider_id).await.map_err(TranslationCommandError::repository)? {
         return Err(TranslationCommandError::source_changed());
     }
@@ -60,7 +90,14 @@ pub async fn translate_release(
                 TranslationError::Authentication => ("blocked", "provider_authentication"),
                 TranslationError::RateLimited { .. } => ("retrying", "provider_rate_limited"),
                 TranslationError::Transient => ("retrying", "provider_transient"),
+                TranslationError::Timeout => ("retrying", "provider_transient"),
+                TranslationError::Network => ("retrying", "provider_transient"),
+                TranslationError::Http { status: 500..=599 } => ("retrying", "provider_transient"),
+                TranslationError::Http { status: 400..=499 } => ("failed", "provider_invalid_request"),
+                TranslationError::Http { .. } => ("failed", "provider_error"),
+
                 TranslationError::InvalidRequest => ("failed", "provider_invalid_request"),
+                TranslationError::NotFound => ("failed", "provider_invalid_request"),
                 TranslationError::Provider => ("failed", "provider_error"),
             };
             if !repo.compare_and_mark_translation_error(release_id, language, &job.source_hash, provider_id, status, reason).await.map_err(TranslationCommandError::repository)? {

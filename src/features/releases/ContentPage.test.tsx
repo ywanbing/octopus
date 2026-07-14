@@ -13,10 +13,12 @@ import { ContentPage } from './ContentPage';
 vi.mock('../../lib/commands', () => ({
   startDownload: vi.fn(),
   translateRelease: vi.fn(),
+  retranslateRelease: vi.fn(),
 }));
 
 const startDownload = vi.mocked(commands.startDownload);
 const translateRelease = vi.mocked(commands.translateRelease);
+const retranslateRelease = vi.mocked(commands.retranslateRelease);
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -179,6 +181,7 @@ beforeEach(() => {
   Object.defineProperty(navigator, 'language', { configurable: true, value: 'zh-CN' });
   translateRelease.mockReset();
   startDownload.mockReset();
+  retranslateRelease.mockReset();
 });
 
 afterEach(() => {
@@ -473,6 +476,63 @@ describe('ContentPage release workspace', () => {
     expect(screen.getByRole('heading', { name: 'Original preview', level: 3 })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /view translation/i }));
     expect(screen.getByRole('heading', { name: '已翻译预览', level: 3 })).toBeInTheDocument();
+    expect(translateRelease).not.toHaveBeenCalled();
+  });
+
+  it('shows ready controls, forces retranslation, and replaces the displayed translation', async () => {
+    useEnglishLocale();
+    const replacement: ReleaseView = {
+      ...releases[1],
+      translation: {
+        ...releases[1].translation,
+        translatedBody: '### Replacement translation\n- Updated by the current profile',
+      },
+    };
+    const pending = deferred<ReleaseView>();
+    retranslateRelease.mockReturnValue(pending.promise);
+    renderContentPage({ selectedReleaseId: releases[1].id });
+    const user = userEvent.setup();
+
+    const toggle = screen.getByRole('button', { name: /view translation/i });
+    const retranslate = screen.getByRole('button', { name: /retranslate/i });
+    await user.click(retranslate);
+
+    expect(toggle).toBeDisabled();
+    expect(retranslate).toBeDisabled();
+    expect(screen.getByRole('heading', { name: 'Original preview', level: 3 })).toBeInTheDocument();
+    pending.resolve(replacement);
+
+    expect(await screen.findByRole('heading', { name: 'Replacement translation', level: 3 })).toBeInTheDocument();
+    expect(screen.getByText('Updated by the current profile')).toBeInTheDocument();
+    expect(retranslateRelease).toHaveBeenCalledOnce();
+    expect(retranslateRelease).toHaveBeenCalledWith(releases[1].id);
+    expect(translateRelease).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(toggle).toBeEnabled();
+      expect(retranslate).toBeEnabled();
+    });
+  });
+
+  it('does not show a forced retranslation that resolves after selection changes', async () => {
+    useEnglishLocale();
+    const pending = deferred<ReleaseView>();
+    retranslateRelease.mockReturnValue(pending.promise);
+    const { rerenderContentPage } = renderContentPage({ selectedReleaseId: releases[1].id });
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole('button', { name: /retranslate/i }));
+    rerenderContentPage({ selectedReleaseId: releases[0].id });
+    pending.resolve({
+      ...releases[1],
+      translation: {
+        ...releases[1].translation,
+        translatedBody: '### Late forced translation\n- Must stay hidden',
+      },
+    });
+
+    await waitFor(() => expect(retranslateRelease).toHaveBeenCalledOnce());
+    expect(screen.getByRole('heading', { name: '修正原文', level: 3 })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Late forced translation' })).not.toBeInTheDocument();
     expect(translateRelease).not.toHaveBeenCalled();
   });
 

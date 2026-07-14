@@ -15,8 +15,7 @@ use network::NetworkClients;
 use providers::SourceKind;
 use runtime::RuntimeServices;
 use serde::Serialize;
-use settings::credentials::{CredentialStore, KeyringCredentialStore};
-use std::collections::HashMap;
+use settings::credentials::{CredentialStore, KeyringCredentialStore, RuntimeCredentials};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,6 +29,7 @@ pub struct CommandError { code: String, message: String }
 impl CommandError { fn new(code: &str, message: impl Into<String>) -> Self { Self { code: code.into(), message: message.into() } } }
 impl From<db::repository::RepositoryError> for CommandError { fn from(value: db::repository::RepositoryError) -> Self { Self::new("database_error", value.to_string()) } }
 impl From<settings::SettingsError> for CommandError { fn from(value: settings::SettingsError) -> Self { Self::new(value.code(), value.to_string()) } }
+impl From<settings::AiTranslationTestError> for CommandError { fn from(value: settings::AiTranslationTestError) -> Self { Self::new(value.code(), value.to_string()) } }
 impl From<downloads::DownloadError> for CommandError { fn from(value: downloads::DownloadError) -> Self { Self::new(value.code(), value.to_string()) } }
 impl From<DownloadManagerError> for CommandError { fn from(value: DownloadManagerError) -> Self { Self::new(value.code(), value.to_string()) } }
 impl From<translation::TranslationCommandError> for CommandError {
@@ -200,8 +200,14 @@ async fn require_effective_download_directory(state: &AppState) -> Result<(), Co
 }
 
 #[tauri::command]
+async fn retranslate_release(release_id: String, state: tauri::State<'_, AppState>) -> Result<ReleaseView, CommandError> {
+    let registry = { state.runtime.read().await.translation_registry() };
+    translation::retranslate_release(&state.repo, &registry, &release_id, state.clock.as_ref()).await.map_err(Into::into)
+}
+
+#[tauri::command]
 async fn get_settings(state: tauri::State<'_, AppState>) -> Result<settings::SettingsView, CommandError> {
-    let view = settings::get_settings(&state.repo, &state.credential_store).await?;
+    let view = settings::get_settings(&state.repo, &state.credential_store, &state.settings_save_lock).await?;
     resolved_settings(&state, view)
 }
 
@@ -240,6 +246,12 @@ async fn save_download_settings(request: settings::SaveDownloadSettingsRequest, 
     resolved_settings(&state, view)
 }
 
+
+#[tauri::command]
+async fn test_ai_translation(request: settings::TestAiTranslationRequest, state: tauri::State<'_, AppState>) -> Result<settings::AiTranslationTestResult, CommandError> {
+    settings::test_ai_translation(&state.repo, &state.runtime, &state.credential_store, &state.settings_save_lock, request).await.map_err(Into::into)
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -249,17 +261,11 @@ pub fn run() {
             tauri::async_runtime::block_on(async move {
                 let repo = db::init(&handle).await.expect("failed to initialize database");
                 let credential_store: Arc<dyn CredentialStore> = Arc::new(KeyringCredentialStore::new());
-                let persisted_settings = repo.get_settings().await.expect("failed to load settings");
+                let settings = repo.get_settings().await.expect("failed to load settings");
                 let system_directory = handle.path().download_dir().ok();
-
-                let mut credentials = HashMap::new();
-                for provider in settings::TranslationProviderId::ALL {
-                    if let Ok(Some(value)) = credential_store.get(provider).await {
-                        credentials.insert(provider, value);
-                    }
-                }
+                let credentials = RuntimeCredentials::load(&settings, credential_store.as_ref()).await;
                 let runtime = Arc::new(RwLock::new(
-                    RuntimeServices::build(&persisted_settings, credentials)
+                    RuntimeServices::build_from_startup(&settings, credentials)
                         .expect("failed to build runtime services"),
                 ));
                 let download_network = Arc::new(RwLock::new(
@@ -302,10 +308,12 @@ pub fn run() {
             get_release,
             move_project,
             translate_release,
+            retranslate_release,
             get_settings,
             save_network_settings,
             save_mirror_settings,
             save_translation_settings,
+            test_ai_translation,
             start_download,
             list_downloads,
             pause_download,
@@ -317,4 +325,229 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use httpmock::prelude::*;
+    use settings::credentials::{credential_keys, CredentialError, CredentialKey, RuntimeCredentials};
+    use settings::{AiHeaderRecord, AiProfileRecord, TranslationMode};
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    enum StartupCredentialRead {
+        Present(String),
+        Unavailable,
+    }
+
+    #[derive(Default)]
+    struct StartupCredentialStore {
+        reads: AtomicUsize,
+        outcomes: HashMap<CredentialKey, StartupCredentialRead>,
+    }
+
+    impl StartupCredentialStore {
+        fn with_outcome(key: CredentialKey, outcome: StartupCredentialRead) -> Self {
+            Self {
+                reads: AtomicUsize::new(0),
+                outcomes: HashMap::from([(key, outcome)]),
+            }
+        }
+
+        fn with_outcomes(outcomes: HashMap<CredentialKey, StartupCredentialRead>) -> Self {
+            Self {
+                reads: AtomicUsize::new(0),
+                outcomes,
+            }
+        }
+
+        fn read_count(&self) -> usize {
+            self.reads.load(Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl CredentialStore for StartupCredentialStore {
+        async fn get(&self, key: &CredentialKey) -> Result<Option<String>, CredentialError> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            match self.outcomes.get(key) {
+                Some(StartupCredentialRead::Present(value)) => Ok(Some(value.clone())),
+                Some(StartupCredentialRead::Unavailable) => Err(CredentialError::Unavailable),
+                None => Ok(None),
+            }
+        }
+
+        async fn set(&self, _key: &CredentialKey, _value: &str) -> Result<(), CredentialError> {
+            unreachable!("startup credential loading never writes")
+        }
+
+        async fn delete(&self, _key: &CredentialKey) -> Result<(), CredentialError> {
+            unreachable!("startup credential loading never deletes")
+        }
+    }
+
+    fn startup_ai_settings(base_url: String, profile_id: &str) -> settings::SettingsRecord {
+        let mut settings = settings::SettingsRecord::default();
+        settings.translation_mode = TranslationMode::Ai;
+        settings.active_ai_profile_id = Some(profile_id.into());
+        settings.ai_profiles = vec![AiProfileRecord {
+            id: profile_id.into(),
+            name: "Startup AI".into(),
+            base_url,
+            model: "gpt-4.1-mini".into(),
+            headers: vec![],
+        }];
+        settings
+    }
+
+    fn startup_translation_request() -> translation::provider::TranslationRequest<'static> {
+        translation::provider::TranslationRequest {
+            target_language: "zh-CN",
+            title: None,
+            body: "body",
+        }
+    }
+
+    #[tokio::test]
+    async fn startup_ai_api_key_read_error_is_unconfigured_without_http() {
+        let server = MockServer::start_async().await;
+        let request = server
+            .mock_async(|when, then| {
+                when.method(POST).path("/v1/chat/completions");
+                then.status(200).json_body(serde_json::json!({
+                    "choices": [{ "message": { "content": "must not be returned" } }]
+                }));
+            })
+            .await;
+        let profile_id = "startup-unavailable-key";
+        let mut settings = startup_ai_settings(format!("{}/v1", server.base_url()), profile_id);
+        settings.ai_profiles[0].headers = vec![AiHeaderRecord {
+            id: "workspace".into(),
+            name: "X-Workspace".into(),
+        }];
+        let store = StartupCredentialStore::with_outcomes(HashMap::from([
+            (
+                CredentialKey::Provider(settings::TranslationProviderId::Google),
+                StartupCredentialRead::Unavailable,
+            ),
+            (
+                CredentialKey::AiApiKey(profile_id.into()),
+                StartupCredentialRead::Unavailable,
+            ),
+            (
+                CredentialKey::AiHeaderValue {
+                    profile_id: profile_id.into(),
+                    header_id: "workspace".into(),
+                },
+                StartupCredentialRead::Present("octopus".into()),
+            ),
+        ]));
+
+        let credentials = RuntimeCredentials::load(&settings, &store).await;
+        let runtime = RuntimeServices::build_from_startup(&settings, credentials).unwrap();
+        let error = runtime
+            .translations()
+            .active_provider()
+            .translate(startup_translation_request())
+            .await
+            .unwrap_err();
+
+        assert_eq!(error, translation::provider::TranslationError::Unconfigured);
+        assert_eq!(store.read_count(), credential_keys(&settings).len());
+        request.assert_hits_async(0).await;
+    }
+
+    #[tokio::test]
+    async fn startup_ai_api_key_observed_missing_sends_keyless_request() {
+        let server = MockServer::start_async().await;
+        let request = server
+            .mock_async(|when, then| {
+                when.method(POST).path("/v1/chat/completions");
+                then.status(200).json_body(serde_json::json!({
+                    "choices": [{ "message": { "content": "keyless response" } }]
+                }));
+            })
+            .await;
+        let authorization = server
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/v1/chat/completions")
+                    .header_exists("authorization");
+                then.status(500);
+            })
+            .await;
+        let profile_id = "startup-keyless";
+        let settings = startup_ai_settings(format!("{}/v1", server.base_url()), profile_id);
+        let store = StartupCredentialStore::default();
+
+        let credentials = RuntimeCredentials::load(&settings, &store).await;
+        let runtime = RuntimeServices::build_from_startup(&settings, credentials).unwrap();
+        let result = runtime
+            .translations()
+            .active_provider()
+            .translate(startup_translation_request())
+            .await
+            .unwrap();
+
+        assert_eq!(result.translated_body, "keyless response");
+        request.assert_hits_async(1).await;
+        authorization.assert_hits_async(0).await;
+    }
+
+    #[tokio::test]
+    async fn startup_ai_api_key_observed_present_sends_authorization() {
+        let server = MockServer::start_async().await;
+        let request = server
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/v1/chat/completions")
+                    .header("authorization", "Bearer startup-secret");
+                then.status(200).json_body(serde_json::json!({
+                    "choices": [{ "message": { "content": "authorized response" } }]
+                }));
+            })
+            .await;
+        let profile_id = "startup-present-key";
+        let settings = startup_ai_settings(format!("{}/v1", server.base_url()), profile_id);
+        let store = StartupCredentialStore::with_outcome(
+            CredentialKey::AiApiKey(profile_id.into()),
+            StartupCredentialRead::Present("startup-secret".into()),
+        );
+
+        let credentials = RuntimeCredentials::load(&settings, &store).await;
+        let runtime = RuntimeServices::build_from_startup(&settings, credentials).unwrap();
+        let result = runtime
+            .translations()
+            .active_provider()
+            .translate(startup_translation_request())
+            .await
+            .unwrap();
+
+        assert_eq!(result.translated_body, "authorized response");
+        request.assert_hits_async(1).await;
+    }
+
+    #[test]
+    fn test_ai_translation_command_maps_stable_error_codes() {
+        for (error, expected) in [
+            (settings::AiTranslationTestError::Authentication, "authentication"),
+            (settings::AiTranslationTestError::NotFound, "not_found"),
+            (settings::AiTranslationTestError::RateLimited, "rate_limited"),
+            (settings::AiTranslationTestError::Timeout, "timeout"),
+            (settings::AiTranslationTestError::Network, "network"),
+            (settings::AiTranslationTestError::Http, "http"),
+
+            (settings::AiTranslationTestError::Provider, "provider"),
+            (settings::AiTranslationTestError::InvalidRequest, "invalid_request"),
+        ] {
+            let command_error: CommandError = error.into();
+            assert_eq!(command_error.code, expected);
+        }
+    }
+
+    #[test]
+    fn test_ai_translation_is_a_tauri_command() {
+        let _command_name = __tauri_command_name_test_ai_translation!();
+    }
 }

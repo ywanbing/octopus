@@ -55,6 +55,9 @@ const settings = {
   downloadDirectory: 'D:\\Release Downloads',
   proxyUrl: null,
   mirrors: [],
+  translationMode: 'provider' as const,
+  activeAiProfileId: null,
+  aiProfiles: [],
   activeTranslationProvider: 'google' as const,
   translationProviders: [],
 };

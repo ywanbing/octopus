@@ -1,7 +1,8 @@
 use super::models::*;
 use crate::providers::{CanonicalRelease, SourceKind};
 use crate::settings::{
-    MirrorSetting, SettingsRecord, TranslationProviderId, TranslationProviderRecord,
+    AiHeaderRecord, AiProfileRecord, MirrorSetting, SettingsRecord, TranslationMode,
+    TranslationProviderId, TranslationProviderRecord,
 };
 use chrono::{SecondsFormat, Utc};
 use sha2::{Digest, Sha256, Sha384};
@@ -773,12 +774,15 @@ impl Repository {
     }
 
     pub async fn get_settings(&self) -> Result<SettingsRecord, RepositoryError> {
-        let row = sqlx::query(
-            "SELECT proxy_url, download_directory, active_translation_provider FROM app_settings WHERE id=1",
+        let app_settings = sqlx::query(
+            "SELECT proxy_url,download_directory,translation_mode,active_ai_profile_id,active_translation_provider FROM app_settings WHERE id=1",
         )
         .fetch_one(&self.pool)
         .await?;
-        let active_value: String = row.get("active_translation_provider");
+        let translation_mode_value: String = app_settings.get("translation_mode");
+        let translation_mode = TranslationMode::try_from(translation_mode_value.as_str())
+            .map_err(RepositoryError::Source)?;
+        let active_value: String = app_settings.get("active_translation_provider");
         let active_translation_provider = TranslationProviderId::try_from(active_value.as_str())
             .map_err(RepositoryError::Source)?;
         let mirrors = sqlx::query("SELECT id,name,url_template,enabled,sort_order FROM download_mirrors ORDER BY sort_order,id")
@@ -786,6 +790,39 @@ impl Repository {
                 id: row.get("id"), name: row.get("name"), url_template: row.get("url_template"),
                 enabled: row.get::<i64,_>("enabled") != 0, sort_order: row.get("sort_order"),
             }).collect();
+        let header_rows = sqlx::query(
+            "SELECT id,profile_id,name FROM ai_translation_headers ORDER BY sort_order,id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut headers_by_profile: std::collections::HashMap<String, Vec<AiHeaderRecord>> =
+            std::collections::HashMap::new();
+        for row in header_rows {
+            headers_by_profile
+                .entry(row.get("profile_id"))
+                .or_default()
+                .push(AiHeaderRecord {
+                    id: row.get("id"),
+                    name: row.get("name"),
+                });
+        }
+        let ai_profiles = sqlx::query(
+            "SELECT id,name,base_url,model FROM ai_translation_profiles ORDER BY sort_order,id",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|row| {
+            let id: String = row.get("id");
+            AiProfileRecord {
+                headers: headers_by_profile.remove(&id).unwrap_or_default(),
+                id,
+                name: row.get("name"),
+                base_url: row.get("base_url"),
+                model: row.get("model"),
+            }
+        })
+        .collect();
         let rows = sqlx::query("SELECT provider_id,endpoint,app_id,project_id,region FROM translation_provider_settings").fetch_all(&self.pool).await?;
         let mut by_id = std::collections::HashMap::new();
         for row in rows {
@@ -812,19 +849,55 @@ impl Repository {
             })
             .collect();
         Ok(SettingsRecord {
-            proxy_url: row.get("proxy_url"),
-            download_directory: row.get("download_directory"),
+            proxy_url: app_settings.get("proxy_url"),
+            download_directory: app_settings.get("download_directory"),
             mirrors,
+            translation_mode,
+            active_ai_profile_id: app_settings.get("active_ai_profile_id"),
+            ai_profiles,
             active_translation_provider,
             translation_providers,
         })
     }
 
     pub async fn persist_settings(&self, settings: &SettingsRecord) -> Result<(), RepositoryError> {
+        if let Some(active_profile_id) = settings.active_ai_profile_id.as_deref() {
+            let matching_profiles = settings
+                .ai_profiles
+                .iter()
+                .filter(|profile| profile.id == active_profile_id)
+                .take(2)
+                .count();
+            if matching_profiles != 1 {
+                return Err(RepositoryError::Source(format!(
+                    "active AI profile must reference exactly one configured profile: {active_profile_id}"
+                )));
+            }
+        }
+
         let mut transaction = self.pool.begin().await?;
         let timestamp = now();
-        sqlx::query("UPDATE app_settings SET proxy_url=?,download_directory=?,active_translation_provider=?,updated_at=? WHERE id=1")
-            .bind(&settings.proxy_url).bind(&settings.download_directory).bind(settings.active_translation_provider.as_str()).bind(&timestamp).execute(&mut *transaction).await?;
+        sqlx::query("UPDATE app_settings SET active_ai_profile_id=NULL WHERE id=1")
+            .execute(&mut *transaction)
+            .await?;
+        sqlx::query("DELETE FROM ai_translation_profiles")
+            .execute(&mut *transaction)
+            .await?;
+        for (profile_order, profile) in settings.ai_profiles.iter().enumerate() {
+            sqlx::query("INSERT INTO ai_translation_profiles(id,name,base_url,model,sort_order,updated_at) VALUES(?,?,?,?,?,?)")
+                .bind(&profile.id).bind(&profile.name).bind(&profile.base_url).bind(&profile.model)
+                .bind(profile_order as i64).bind(&timestamp).execute(&mut *transaction).await?;
+            for (header_order, header) in profile.headers.iter().enumerate() {
+                sqlx::query("INSERT INTO ai_translation_headers(id,profile_id,name,sort_order,updated_at) VALUES(?,?,?,?,?)")
+                    .bind(&header.id).bind(&profile.id).bind(&header.name)
+                    .bind(header_order as i64).bind(&timestamp).execute(&mut *transaction).await?;
+            }
+        }
+        sqlx::query("UPDATE app_settings SET proxy_url=?,download_directory=?,translation_mode=?,active_ai_profile_id=?,active_translation_provider=?,updated_at=? WHERE id=1")
+            .bind(&settings.proxy_url).bind(&settings.download_directory)
+            .bind(settings.translation_mode.as_str()).bind(&settings.active_ai_profile_id)
+            .bind(settings.active_translation_provider.as_str()).bind(&timestamp)
+            .execute(&mut *transaction).await?;
         sqlx::query("DELETE FROM download_mirrors")
             .execute(&mut *transaction)
             .await?;

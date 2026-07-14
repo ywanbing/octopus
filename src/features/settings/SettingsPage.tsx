@@ -3,12 +3,14 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n/I18nProvider';
 import {
+  buildAiTestRequest,
   getSettings,
   openDownloadFolder,
   saveDownloadSettings,
   saveMirrorSettings,
   saveNetworkSettings,
   saveTranslationSettings,
+  testAiTranslation,
 } from '../../lib/commands';
 import type { Settings, TranslationProviderId } from '../../models/settings';
 import { DownloadSettingsPanel } from './DownloadSettingsPanel';
@@ -29,12 +31,11 @@ import {
   type SettingsCategory,
   type SettingsDraft,
 } from './settingsDraft';
+import { TranslationSettingsPanel } from './TranslationSettingsPanel';
 import {
-  missingTranslationFields,
-  TranslationSettingsPanel,
-  type ProviderField,
-  translationProviderFieldId,
-} from './TranslationSettingsPanel';
+  validateTranslationDraft,
+  type TranslationValidationIssue,
+} from './translationValidation';
 import { UnsavedSettingsDialog } from './UnsavedSettingsDialog';
 
 export type CategorySaveState = {
@@ -78,8 +79,9 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
   const editRevisions = useRef<Record<PersistedSettingsCategory, number>>({ network: 0, downloads: 0, mirrors: 0, translation: 0 });
   const [proxyError, setProxyError] = useState(false);
   const [downloadFolderError, setDownloadFolderError] = useState<string | null>(null);
-  const [providerErrors, setProviderErrors] = useState<Partial<Record<ProviderField, boolean>>>({});
-  const [viewedProvider, setViewedProvider] = useState<TranslationProviderId | null>(null);
+  const [translationErrors, setTranslationErrors] = useState<TranslationValidationIssue[]>([]);
+  const [viewedAiProfileId, setViewedAiProfileId] = useState<string | null>(null);
+  const [viewedProviderId, setViewedProviderId] = useState<TranslationProviderId | null>(null);
   const proxyInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -89,7 +91,8 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
     baselineRef.current = loaded;
     setDraft(loaded);
     setBaseline(loaded);
-    setViewedProvider(loaded.activeTranslationProvider);
+    setViewedAiProfileId(loaded.translation.activeAiProfileId);
+    setViewedProviderId(loaded.translation.activeProviderId);
   }, [settingsQuery.data]);
 
 
@@ -178,20 +181,22 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
       setProxyError(false);
     }
     if (category === 'translation') {
-      const missing = missingTranslationFields(submitted.activeTranslationProvider, submitted.translationProviders);
-      if (missing.length) {
-        setViewedProvider(submitted.activeTranslationProvider);
-        setProviderErrors(Object.fromEntries(missing.map((field) => [field, true])));
+      const issues = validateTranslationDraft(submitted.translation);
+      setTranslationErrors(issues);
+      if (issues.length) {
+        const first = issues[0];
+        if (first.kind === 'ai') {
+          setViewedAiProfileId(first.profileId);
+        } else {
+          setViewedProviderId(first.providerId);
+        }
         if (target) {
           setPendingCategory(null);
           pendingTrigger.current = null;
         }
-        window.setTimeout(() => {
-          document.getElementById(translationProviderFieldId(submitted.activeTranslationProvider, missing[0]))?.focus();
-        }, 0);
+        window.setTimeout(() => document.getElementById(first.controlId)?.focus(), 0);
         return;
       }
-      setProviderErrors({});
     }
 
     const submittedRevision = editRevisions.current[category];
@@ -244,8 +249,20 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
     const target = pendingCategory;
     const trigger = pendingTrigger.current;
     if (activeCategory === 'network') setProxyError(false);
-    if (activeCategory === 'translation') setProviderErrors({});
     const next = resetCategoryDraft(activeCategory, draftRef.current, baselineRef.current);
+    if (activeCategory === 'translation') {
+      setTranslationErrors([]);
+      const restored = next.translation;
+      const restoredAiProfileId = restored.activeAiProfileId
+        && restored.aiProfiles.some((profile) => profile.id === restored.activeAiProfileId)
+        ? restored.activeAiProfileId
+        : restored.aiProfiles[0]?.id ?? null;
+      const restoredProviderId = restored.providers.some((provider) => provider.providerId === restored.activeProviderId)
+        ? restored.activeProviderId
+        : restored.providers[0]?.providerId ?? 'libretranslate';
+      setViewedAiProfileId(restoredAiProfileId);
+      setViewedProviderId(restoredProviderId);
+    }
     draftRef.current = next;
     setDraft(next);
     if (activeCategory !== 'general') {
@@ -307,14 +324,15 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
         errorMessage={saveStates.mirrors.errorMessage}
       />}
       {draft && baseline && activeCategory === 'translation' && <TranslationSettingsPanel
-        activeProvider={draft.activeTranslationProvider}
-        viewedProvider={viewedProvider ?? draft.activeTranslationProvider}
-        providers={draft.translationProviders}
-        onActiveProviderChange={(activeTranslationProvider) => editCategory('translation', (current) => ({ ...current, activeTranslationProvider }))}
-        onViewedProviderChange={setViewedProvider}
-        onProvidersChange={(translationProviders) => editCategory('translation', (current) => ({ ...current, translationProviders }))}
-        errors={providerErrors}
-        onErrorsChange={setProviderErrors}
+        value={draft.translation}
+        viewedAiProfileId={viewedAiProfileId}
+        viewedProviderId={viewedProviderId ?? draft.translation.activeProviderId}
+        onChange={(translation) => editCategory('translation', (current) => ({ ...current, translation }))}
+        onViewedAiProfileChange={setViewedAiProfileId}
+        onViewedProviderChange={setViewedProviderId}
+        onTestAiProfile={(profileId) => testAiTranslation(buildAiTestRequest(draftRef.current ?? draft, profileId))}
+        errors={translationErrors}
+        onErrorsChange={setTranslationErrors}
         onSave={() => void saveCategory('translation')}
         dirty={isCategoryDirty('translation', draft, baseline)}
         saving={saveStates.translation.status === 'saving'}

@@ -33,7 +33,7 @@ describe('localization messages', () => {
       downloadDirectoryRestartNotice: '修改仅影响新的下载任务。重启后，未完成的下载任务仍从原保存位置继续。',
       downloadSources: '下载源',
       downloadSourcesDescription: '按顺序管理下载镜像',
-      translationSettingsDescription: '选择默认服务，并分别维护各服务凭据',
+      translationSettingsDescription: '在 AI 大模型和翻译接口之间选择，并管理当前配置',
       translationProviders: '翻译服务商',
       defaultTranslationProvider: '默认翻译服务',
       saveNetworkSettings: '保存网络设置',
@@ -58,7 +58,7 @@ describe('localization messages', () => {
       downloadDirectoryRestartNotice: 'Changes apply to new downloads only. After restart, incomplete downloads continue from their original save location.',
       downloadSources: 'Download sources',
       downloadSourcesDescription: 'Manage download mirrors in order',
-      translationSettingsDescription: 'Choose a default service and manage each provider',
+      translationSettingsDescription: 'Choose between AI models and translation APIs, then manage the current configuration',
       translationProviders: 'Translation providers',
       defaultTranslationProvider: 'Default translation provider',
       saveNetworkSettings: 'Save network settings',
@@ -67,6 +67,56 @@ describe('localization messages', () => {
       saveTranslationSettings: 'Save translation settings',
       saveAndSwitch: 'Save and switch',
       discardChanges: 'Discard changes',
+    });
+  });
+
+  it('provides the approved bilingual AI translation workbench copy', () => {
+    expect(messages['zh-CN']).toMatchObject({
+      translationMode: '翻译方式',
+      aiTranslationMode: 'AI 大模型',
+      providerTranslationMode: '翻译接口',
+      addAiProfile: '添加配置',
+      addFirstAiProfile: '添加第一个配置',
+      testConnection: '测试连接',
+      useThisConfiguration: '设为当前使用',
+      deleteConfiguration: '删除配置',
+      backToConfigurations: '返回配置列表',
+      manageAiConfigurations: '管理 AI 配置',
+      backToProviderConfigurations: '返回翻译接口配置',
+      activeAiProfileRequired: '请添加一个 AI 配置，或将现有配置设为当前使用。',
+    });
+    expect(messages.en).toMatchObject({
+      translationMode: 'Translation method',
+      aiTranslationMode: 'AI models',
+      providerTranslationMode: 'Translation API',
+      addAiProfile: 'Add configuration',
+      addFirstAiProfile: 'Add first configuration',
+      testConnection: 'Test connection',
+      useThisConfiguration: 'Use this configuration',
+      deleteConfiguration: 'Delete configuration',
+      backToConfigurations: 'Back to configurations',
+      manageAiConfigurations: 'Manage AI configurations',
+      backToProviderConfigurations: 'Back to Translation API configurations',
+      activeAiProfileRequired: 'Add an AI configuration or choose one as the current configuration.',
+    });
+    expect(messages.en.removeAiHeader('X-Workspace')).toBe('Remove header X-Workspace');
+    expect(messages['zh-CN'].removeAiHeader('X-Workspace')).toBe('删除 Header X-Workspace');
+    expect(messages.en.deleteAiProfileTitle('Company proxy')).toBe('Delete Company proxy?');
+    expect(messages['zh-CN'].deleteAiProfileTitle('公司代理')).toBe('删除公司代理？');
+  });
+
+  it('provides distinct actionable bilingual network, HTTP, timeout, and invalid-response messages', () => {
+    expect(messages['zh-CN']).toMatchObject({
+      testNetwork: '无法连接到服务。请检查网络和 Base URL，然后重试。',
+      testHttp: '服务返回了意外的 HTTP 状态。请检查 Base URL 和模型，然后重试。',
+      testTimeout: '连接超时，请检查网络或服务地址。',
+      testProviderFailed: '服务返回了无效响应，请重试。',
+    });
+    expect(messages.en).toMatchObject({
+      testNetwork: 'Could not reach the service. Check the network and Base URL, then try again.',
+      testHttp: 'The service returned an unexpected HTTP status. Check the Base URL and model, then try again.',
+      testTimeout: 'The connection timed out. Check the network and Base URL.',
+      testProviderFailed: 'The service returned an invalid response. Try again.',
     });
   });
 
@@ -96,6 +146,7 @@ describe('localization messages', () => {
       addProject: '添加项目',
       createGroup: '新建分组',
       emptyReleaseNotes: '该版本没有发布说明',
+      retranslate: '重新翻译',
     });
     expect(messages.en).toMatchObject({
       settings: 'Settings',
@@ -105,6 +156,7 @@ describe('localization messages', () => {
       addProject: 'Add project',
       createGroup: 'New group',
       emptyReleaseNotes: 'This release has no notes.',
+      retranslate: 'Retranslate',
     });
     expect(messages['zh-CN'].versionCount('1,234')).toBe('1,234 个版本');
     expect(messages.en.versionCount('1,234')).toBe('1,234 versions');

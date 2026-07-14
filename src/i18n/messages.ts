@@ -106,6 +106,60 @@ export type MessageDictionary = {
   clearSavedCredential(provider: string): string;
   savingSettings: string;
   settingsSaved: string;
+  translationMode: string;
+  aiTranslationMode: string;
+  providerTranslationMode: string;
+  aiConfigurations: string;
+  translationApis: string;
+  addAiProfile: string;
+  addFirstAiProfile: string;
+  aiEmptyTitle: string;
+  aiEmptyDescription: string;
+  unnamedAiProfile: string;
+  currentConfiguration: string;
+  manageAiConfigurations: string;
+  backToProviderConfigurations: string;
+  backToConfigurations: string;
+  useThisConfiguration: string;
+  aiProfileName: string;
+  aiModelName: string;
+  aiBaseUrl: string;
+  aiApiKey: string;
+  clearSavedAiApiKey: string;
+  customHeaders: string;
+  addAiHeader: string;
+  aiHeaderName(index: number): string;
+  aiHeaderValue(index: number): string;
+  removeAiHeader(name: string): string;
+  clearSavedAiHeader(index: number): string;
+  deleteConfiguration: string;
+  activeProfileDeleteHelp: string;
+  deleteAiProfileTitle(name: string): string;
+  deleteAiProfileDescription(name: string): string;
+  delete: string;
+  testConnection: string;
+  testingConnection: string;
+  retryConnectionTest: string;
+  connectionSucceeded(latencyMs: number): string;
+  testAuthenticationFailed: string;
+  testNotFound: string;
+  testRateLimited: string;
+  testTimeout: string;
+  testNetwork: string;
+  testHttp: string;
+  testProviderFailed: string;
+  testInvalidRequest: string;
+  activeAiProfileRequired: string;
+  aiProfileNameRequired: string;
+  aiProfileNameDuplicate: string;
+  aiBaseUrlRequired: string;
+  aiBaseUrlInvalid: string;
+  aiModelRequired: string;
+  aiHeaderNameRequired: string;
+  aiHeaderValueRequired: string;
+  aiHeaderNameInvalid: string;
+  aiHeaderNameDuplicate: string;
+  aiHeaderNameReserved: string;
   projectNavigation: string;
   projectOwnerAvatar(owner: string): string;
   emptyGroup: string;
@@ -136,6 +190,7 @@ export type MessageDictionary = {
   translatingToChinese: string;
   viewTranslation: string;
   viewOriginal: string;
+  retranslate: string;
   translatedContent: string;
   translationSourceChanged: string;
   translationFailedRecovery: string;
@@ -229,7 +284,7 @@ export const messages: Record<Locale, MessageDictionary> = {
     downloadDirectoryRestartNotice: '修改仅影响新的下载任务。重启后，未完成的下载任务仍从原保存位置继续。',
     downloadSources: '下载源',
     downloadSourcesDescription: '按顺序管理下载镜像',
-    translationSettingsDescription: '选择默认服务，并分别维护各服务凭据',
+    translationSettingsDescription: '在 AI 大模型和翻译接口之间选择，并管理当前配置',
     translationProviders: '翻译服务商',
     defaultTranslationProvider: '默认翻译服务',
     saveNetworkSettings: '保存网络设置',
@@ -284,6 +339,60 @@ export const messages: Record<Locale, MessageDictionary> = {
     clearSavedCredential: (provider) => `清除已保存的 ${provider} 凭据`,
     savingSettings: '正在保存设置',
     settingsSaved: '设置已保存',
+    translationMode: '翻译方式',
+    aiTranslationMode: 'AI 大模型',
+    providerTranslationMode: '翻译接口',
+    aiConfigurations: 'AI 配置',
+    translationApis: '翻译接口',
+    addAiProfile: '添加配置',
+    addFirstAiProfile: '添加第一个配置',
+    aiEmptyTitle: '尚未配置 AI 模型',
+    aiEmptyDescription: '连接一个 OpenAI 兼容模型，以使用 AI 翻译。',
+    unnamedAiProfile: '未命名模型',
+    currentConfiguration: '当前使用',
+    manageAiConfigurations: '管理 AI 配置',
+    backToProviderConfigurations: '返回翻译接口配置',
+    backToConfigurations: '返回配置列表',
+    useThisConfiguration: '设为当前使用',
+    aiProfileName: '配置名称',
+    aiModelName: '模型名称',
+    aiBaseUrl: 'Base URL',
+    aiApiKey: 'API Key',
+    clearSavedAiApiKey: '清除已保存的 API Key',
+    customHeaders: '自定义 HTTP Header',
+    addAiHeader: '添加 Header',
+    aiHeaderName: (index) => `Header 名称 ${index}`,
+    aiHeaderValue: (index) => `Header 值 ${index}`,
+    removeAiHeader: (name) => `删除 Header ${name}`,
+    clearSavedAiHeader: (index) => `清除 Header ${index} 已保存的值`,
+    deleteConfiguration: '删除配置',
+    activeProfileDeleteHelp: '请先选择其他配置或翻译接口，再删除当前使用的配置。',
+    deleteAiProfileTitle: (name) => `删除${name}？`,
+    deleteAiProfileDescription: (name) => `将删除 ${name} 及其自定义 Header。保存更改前可放弃此操作。`,
+    delete: '删除',
+    testConnection: '测试连接',
+    testingConnection: '正在测试连接',
+    retryConnectionTest: '重试连接测试',
+    connectionSucceeded: (latencyMs) => `连接成功，模型响应正常（${latencyMs} ms）。`,
+    testAuthenticationFailed: '认证失败。请检查 API Key 或 Authorization Header。',
+    testNotFound: '未找到接口路径或模型。',
+    testRateLimited: '请求受限，请稍后重试。',
+    testTimeout: '连接超时，请检查网络或服务地址。',
+    testNetwork: '无法连接到服务。请检查网络和 Base URL，然后重试。',
+    testHttp: '服务返回了意外的 HTTP 状态。请检查 Base URL 和模型，然后重试。',
+    testProviderFailed: '服务返回了无效响应，请重试。',
+    testInvalidRequest: '当前配置无效，请修正标记的字段。',
+    activeAiProfileRequired: '请添加一个 AI 配置，或将现有配置设为当前使用。',
+    aiProfileNameRequired: '配置名称不能为空。',
+    aiProfileNameDuplicate: '配置名称必须唯一。',
+    aiBaseUrlRequired: 'Base URL 不能为空。',
+    aiBaseUrlInvalid: 'Base URL 必须是完整的 http 或 https 地址，且不能包含用户名或密码。',
+    aiModelRequired: '模型名称不能为空。',
+    aiHeaderNameRequired: 'Header 名称不能为空。',
+    aiHeaderValueRequired: 'Header 值不能为空。',
+    aiHeaderNameInvalid: 'Header 名称必须符合 HTTP token 格式。',
+    aiHeaderNameDuplicate: 'Header 名称不能重复。',
+    aiHeaderNameReserved: 'Host、Content-Length 和 Content-Type 由客户端管理。',
     projectNavigation: '项目导航',
     projectOwnerAvatar: (owner) => `${owner} 的账号头像`,
     emptyGroup: '该分组暂无项目',
@@ -315,6 +424,7 @@ export const messages: Record<Locale, MessageDictionary> = {
     translatingToChinese: '正在翻译为中文',
     viewTranslation: '查看译文',
     viewOriginal: '查看原文',
+    retranslate: '重新翻译',
     translatedContent: '中文译文',
     translationSourceChanged: 'Release 已更改，请重新翻译。',
     translationFailedRecovery: '翻译失败，请重试。',
@@ -412,7 +522,7 @@ export const messages: Record<Locale, MessageDictionary> = {
     downloadDirectoryRestartNotice: 'Changes apply to new downloads only. After restart, incomplete downloads continue from their original save location.',
     downloadSources: 'Download sources',
     downloadSourcesDescription: 'Manage download mirrors in order',
-    translationSettingsDescription: 'Choose a default service and manage each provider',
+    translationSettingsDescription: 'Choose between AI models and translation APIs, then manage the current configuration',
     translationProviders: 'Translation providers',
     defaultTranslationProvider: 'Default translation provider',
     saveNetworkSettings: 'Save network settings',
@@ -467,6 +577,60 @@ export const messages: Record<Locale, MessageDictionary> = {
     clearSavedCredential: (provider) => `Clear saved ${provider} credential`,
     savingSettings: 'Saving settings',
     settingsSaved: 'Settings saved',
+    translationMode: 'Translation method',
+    aiTranslationMode: 'AI models',
+    providerTranslationMode: 'Translation API',
+    aiConfigurations: 'AI configurations',
+    translationApis: 'Translation APIs',
+    addAiProfile: 'Add configuration',
+    addFirstAiProfile: 'Add first configuration',
+    aiEmptyTitle: 'No AI configurations yet',
+    aiEmptyDescription: 'Connect an OpenAI-compatible model to use AI translation.',
+    unnamedAiProfile: 'Unnamed model',
+    currentConfiguration: 'Current configuration',
+    manageAiConfigurations: 'Manage AI configurations',
+    backToProviderConfigurations: 'Back to Translation API configurations',
+    backToConfigurations: 'Back to configurations',
+    useThisConfiguration: 'Use this configuration',
+    aiProfileName: 'Configuration name',
+    aiModelName: 'Model name',
+    aiBaseUrl: 'Base URL',
+    aiApiKey: 'API key',
+    clearSavedAiApiKey: 'Clear saved API key',
+    customHeaders: 'Custom HTTP headers',
+    addAiHeader: 'Add header',
+    aiHeaderName: (index) => `Header name ${index}`,
+    aiHeaderValue: (index) => `Header value ${index}`,
+    removeAiHeader: (name) => `Remove header ${name}`,
+    clearSavedAiHeader: (index) => `Clear saved value for header ${index}`,
+    deleteConfiguration: 'Delete configuration',
+    activeProfileDeleteHelp: 'Choose another configuration or Translation API before deleting this active configuration.',
+    deleteAiProfileTitle: (name) => `Delete ${name}?`,
+    deleteAiProfileDescription: (name) => `${name} and its custom headers will be deleted. You can discard this change before saving.`,
+    delete: 'Delete',
+    testConnection: 'Test connection',
+    testingConnection: 'Testing connection',
+    retryConnectionTest: 'Retry connection test',
+    connectionSucceeded: (latencyMs) => `Connection successful. The model responded normally in ${latencyMs} ms.`,
+    testAuthenticationFailed: 'Authentication failed. Check the API key or Authorization header.',
+    testNotFound: 'The API path or model was not found.',
+    testRateLimited: 'The request was rate limited. Try again later.',
+    testTimeout: 'The connection timed out. Check the network and Base URL.',
+    testNetwork: 'Could not reach the service. Check the network and Base URL, then try again.',
+    testHttp: 'The service returned an unexpected HTTP status. Check the Base URL and model, then try again.',
+    testProviderFailed: 'The service returned an invalid response. Try again.',
+    testInvalidRequest: 'The current configuration is invalid. Correct the marked fields.',
+    activeAiProfileRequired: 'Add an AI configuration or choose one as the current configuration.',
+    aiProfileNameRequired: 'Configuration name is required.',
+    aiProfileNameDuplicate: 'Configuration names must be unique.',
+    aiBaseUrlRequired: 'Base URL is required.',
+    aiBaseUrlInvalid: 'Base URL must be a complete http or https URL without a username or password.',
+    aiModelRequired: 'Model name is required.',
+    aiHeaderNameRequired: 'Header name is required.',
+    aiHeaderValueRequired: 'Header value is required.',
+    aiHeaderNameInvalid: 'Header name must use valid HTTP token characters.',
+    aiHeaderNameDuplicate: 'Header names must be unique.',
+    aiHeaderNameReserved: 'Host, Content-Length, and Content-Type are managed by the client.',
     projectNavigation: 'Project navigation',
     projectOwnerAvatar: (owner) => `${owner} account avatar`,
     emptyGroup: 'No projects in this group',
@@ -497,6 +661,7 @@ export const messages: Record<Locale, MessageDictionary> = {
     translatingToChinese: 'Translating to Chinese',
     viewTranslation: 'View translation',
     viewOriginal: 'View original',
+    retranslate: 'Retranslate',
     translatedContent: 'Chinese translation',
     translationSourceChanged: 'The release changed. Translate again.',
     translationFailedRecovery: 'Translation failed. Please try again.',

@@ -1,15 +1,19 @@
 use async_trait::async_trait;
 use octopus_lib::db::repository::Repository;
 use octopus_lib::providers::{CanonicalRelease, SourceKind};
-use octopus_lib::settings::TranslationProviderId;
+use octopus_lib::settings::{
+    AiHeaderRecord, AiProfileRecord, TranslationMode, TranslationProviderId,
+};
 use octopus_lib::sync::Clock;
 use octopus_lib::translation::provider::{
     TranslationError, TranslationProvider, TranslationRequest, TranslationResult,
     UnconfiguredTranslationProvider,
 };
-use octopus_lib::translation::{translate_release, TranslationCoordinator, TranslationRegistry};
+use octopus_lib::translation::{retranslate_release, translate_release, TranslationCoordinator, TranslationRegistry};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use httpmock::prelude::*;
 use tokio::sync::{Mutex, Notify};
 
 #[tokio::test]
@@ -21,6 +25,266 @@ async fn unconfigured_translation_provider_reports_a_stable_classification() {
         body: "body",
     }).await.unwrap_err();
     assert!(matches!(error, TranslationError::Unconfigured));
+}
+
+#[tokio::test]
+async fn ai_mode_persists_the_active_profile_uuid_as_translation_provider_id() {
+    let server = MockServer::start_async().await;
+    let request = server.mock_async(|when, then| {
+        when.method(POST)
+            .path("/v1/chat/completions")
+            .header("authorization", "Bearer ai-secret")
+            .header("x-workspace", "octopus");
+        then.status(200).json_body(serde_json::json!({
+            "choices": [{ "message": { "content": "AI translated release notes" } }]
+        }));
+    }).await;
+    let profile_id = "018f4a86-7d2b-7a0f-9c93-5d1cf7bda001";
+    let mut settings = octopus_lib::settings::SettingsRecord::default();
+    settings.translation_mode = TranslationMode::Ai;
+    settings.active_ai_profile_id = Some(profile_id.into());
+    settings.ai_profiles = vec![AiProfileRecord {
+        id: profile_id.into(),
+        name: "Workspace AI".into(),
+        base_url: format!("{}/v1", server.base_url()),
+        model: "gpt-4.1-mini".into(),
+        headers: vec![AiHeaderRecord { id: "workspace".into(), name: "X-Workspace".into() }],
+    }];
+    let credentials = HashMap::from([
+        (octopus_lib::settings::credentials::CredentialKey::AiApiKey(profile_id.into()), "ai-secret".into()),
+        (
+            octopus_lib::settings::credentials::CredentialKey::AiHeaderValue {
+                profile_id: profile_id.into(),
+                header_id: "workspace".into(),
+            },
+            "octopus".into(),
+        ),
+    ]);
+    let registry = TranslationRegistry::production(
+        &settings,
+        &credentials,
+        reqwest::Client::new(),
+        reqwest::Client::new(),
+    );
+    let (repo, release_id) = release_fixture("original release notes").await;
+
+    let release = translate_release(&repo, &registry, &release_id, &FixedClock).await.unwrap();
+
+    assert_eq!(registry.active_provider_id(), profile_id);
+    assert_eq!(release.translation.status, "ready");
+    assert_eq!(release.translation.provider_id, profile_id);
+    assert_eq!(release.translation.translated_body.as_deref(), Some("AI translated release notes"));
+    request.assert_hits_async(1).await;
+}
+
+#[tokio::test]
+async fn ai_mode_with_a_persisted_header_missing_its_credential_is_unconfigured() {
+    let server = MockServer::start_async().await;
+    let request = server.mock_async(|when, then| {
+        when.method(POST).path("/v1/chat/completions");
+        then.status(200).json_body(serde_json::json!({
+            "choices": [{ "message": { "content": "must not be returned" } }]
+        }));
+    }).await;
+    let profile_id = "ai-profile-with-missing-header-credential";
+    let mut settings = octopus_lib::settings::SettingsRecord::default();
+    settings.translation_mode = TranslationMode::Ai;
+    settings.active_ai_profile_id = Some(profile_id.into());
+    settings.ai_profiles = vec![AiProfileRecord {
+        id: profile_id.into(),
+        name: "Missing Header Credential".into(),
+        base_url: format!("{}/v1", server.base_url()),
+        model: "gpt-4.1-mini".into(),
+        headers: vec![AiHeaderRecord { id: "workspace".into(), name: "X-Workspace".into() }],
+    }];
+    let registry = TranslationRegistry::production(
+        &settings,
+        &HashMap::new(),
+        reqwest::Client::new(),
+        reqwest::Client::new(),
+    );
+
+    let error = registry.active_provider().translate(TranslationRequest {
+        target_language: "zh-CN",
+        title: None,
+        body: "body",
+    }).await.unwrap_err();
+
+    assert_eq!(error, TranslationError::Unconfigured);
+    request.assert_hits_async(0).await;
+}
+#[tokio::test]
+async fn ready_translation_cache_is_scoped_to_dynamic_ai_profile_uuid() {
+    let first_server = MockServer::start_async().await;
+    let first_request = first_server.mock_async(|when, then| {
+        when.method(POST).path("/v1/chat/completions");
+        then.status(200).json_body(serde_json::json!({
+            "choices": [{ "message": { "content": "first profile translation" } }]
+        }));
+    }).await;
+    let second_server = MockServer::start_async().await;
+    let second_request = second_server.mock_async(|when, then| {
+        when.method(POST).path("/v1/chat/completions");
+        then.status(200).json_body(serde_json::json!({
+            "choices": [{ "message": { "content": "second profile translation" } }]
+        }));
+    }).await;
+    let first_profile_id = "018f4a86-7d2b-7a0f-9c93-5d1cf7bda001";
+    let second_profile_id = "018f4a86-7d2b-7a0f-9c93-5d1cf7bda002";
+    let mut settings = octopus_lib::settings::SettingsRecord::default();
+    settings.translation_mode = TranslationMode::Ai;
+    settings.active_ai_profile_id = Some(first_profile_id.into());
+    settings.ai_profiles = vec![
+        AiProfileRecord {
+            id: first_profile_id.into(),
+            name: "First AI".into(),
+            base_url: format!("{}/v1", first_server.base_url()),
+            model: "gpt-4.1-mini".into(),
+            headers: vec![],
+        },
+        AiProfileRecord {
+            id: second_profile_id.into(),
+            name: "Second AI".into(),
+            base_url: format!("{}/v1", second_server.base_url()),
+            model: "gpt-4.1-mini".into(),
+            headers: vec![],
+        },
+    ];
+    let first_registry = TranslationRegistry::production(
+        &settings,
+        &HashMap::new(),
+        reqwest::Client::new(),
+        reqwest::Client::new(),
+    );
+    let (repo, release_id) = release_fixture("original release notes").await;
+
+    let first = translate_release(&repo, &first_registry, &release_id, &FixedClock).await.unwrap();
+    let cached = translate_release(&repo, &first_registry, &release_id, &FixedClock).await.unwrap();
+
+    assert_eq!(first.translation.provider_id, first_profile_id);
+    assert_eq!(first.translation.translated_body.as_deref(), Some("first profile translation"));
+    assert_eq!(cached.translation.translated_body.as_deref(), Some("first profile translation"));
+    first_request.assert_hits_async(1).await;
+
+    settings.active_ai_profile_id = Some(second_profile_id.into());
+    let second_registry = TranslationRegistry::production(
+        &settings,
+        &HashMap::new(),
+        reqwest::Client::new(),
+        reqwest::Client::new(),
+    );
+    let after_switch = translate_release(&repo, &second_registry, &release_id, &FixedClock).await.unwrap();
+
+    assert_eq!(after_switch.translation.provider_id, second_profile_id);
+    assert_eq!(after_switch.translation.translated_body.as_deref(), Some("second profile translation"));
+    first_request.assert_hits_async(1).await;
+    second_request.assert_hits_async(1).await;
+}
+
+
+#[tokio::test]
+async fn ai_mode_preserves_invalid_profile_configuration_and_persists_the_failure() {
+    let server = MockServer::start_async().await;
+    let request = server.mock_async(|when, then| {
+        when.method(POST).path("/v1/chat/completions");
+        then.status(200).json_body(serde_json::json!({
+            "choices": [{ "message": { "content": "must not be returned" } }]
+        }));
+    }).await;
+    let profile_id = "invalid-ai-profile";
+    let mut settings = octopus_lib::settings::SettingsRecord::default();
+    settings.translation_mode = TranslationMode::Ai;
+    settings.active_ai_profile_id = Some(profile_id.into());
+    settings.ai_profiles = vec![AiProfileRecord {
+        id: profile_id.into(),
+        name: "Invalid AI".into(),
+        base_url: format!("{}/v1?workspace=octopus", server.base_url()),
+        model: "gpt-4.1-mini".into(),
+        headers: vec![],
+    }];
+    let registry = TranslationRegistry::production(
+        &settings,
+        &HashMap::new(),
+        reqwest::Client::new(),
+        reqwest::Client::new(),
+    );
+
+    let error = registry.active_provider().translate(TranslationRequest {
+        target_language: "zh-CN",
+        title: None,
+        body: "body",
+    }).await.unwrap_err();
+    assert_eq!(error, TranslationError::InvalidRequest);
+
+    let (repo, release_id) = release_fixture("original release notes").await;
+    let release = translate_release(&repo, &registry, &release_id, &FixedClock).await.unwrap();
+
+    assert_eq!(registry.active_provider_id(), profile_id);
+    assert_eq!(release.translation.status, "failed");
+    assert_eq!(release.translation.blocked_reason.as_deref(), Some("provider_invalid_request"));
+    assert_eq!(release.translation.provider_id, profile_id);
+    request.assert_hits_async(0).await;
+}
+
+#[tokio::test]
+async fn ai_mode_with_a_missing_profile_is_unconfigured_but_keeps_the_requested_id() {
+    let mut settings = octopus_lib::settings::SettingsRecord::default();
+    settings.translation_mode = TranslationMode::Ai;
+    settings.active_ai_profile_id = Some("missing-profile".into());
+    let registry = TranslationRegistry::production(
+        &settings,
+        &HashMap::new(),
+        reqwest::Client::new(),
+        reqwest::Client::new(),
+    );
+
+    let error = registry.active_provider().translate(TranslationRequest {
+        target_language: "zh-CN",
+        title: None,
+        body: "body",
+    }).await.unwrap_err();
+
+    assert_eq!(registry.active_provider_id(), "missing-profile");
+    assert!(matches!(error, TranslationError::Unconfigured));
+}
+
+#[tokio::test]
+async fn ai_mode_without_an_active_profile_uses_the_unconfigured_id() {
+    let mut settings = octopus_lib::settings::SettingsRecord::default();
+    settings.translation_mode = TranslationMode::Ai;
+    settings.active_ai_profile_id = None;
+    let registry = TranslationRegistry::production(
+        &settings,
+        &HashMap::new(),
+        reqwest::Client::new(),
+        reqwest::Client::new(),
+    );
+
+    assert_eq!(registry.active_provider_id(), "unconfigured");
+    assert!(matches!(
+        registry.active_provider().translate(TranslationRequest {
+            target_language: "zh-CN",
+            title: None,
+            body: "body",
+        }).await.unwrap_err(),
+        TranslationError::Unconfigured,
+    ));
+}
+
+#[test]
+fn provider_mode_keeps_the_traditional_provider_id() {
+    let mut settings = octopus_lib::settings::SettingsRecord::default();
+    settings.translation_mode = TranslationMode::Provider;
+    settings.active_translation_provider = TranslationProviderId::Microsoft;
+
+    let registry = TranslationRegistry::production(
+        &settings,
+        &HashMap::new(),
+        reqwest::Client::new(),
+        reqwest::Client::new(),
+    );
+
+    assert_eq!(registry.active_provider_id(), "microsoft");
 }
 
 #[tokio::test]
@@ -78,7 +342,7 @@ impl TranslationProvider for CountingProvider {
 }
 
 #[tokio::test]
-async fn initial_translation_is_persisted_and_same_source_hash_is_a_provider_independent_cache_hit() {
+async fn ready_translation_cache_is_scoped_to_traditional_provider_identity() {
     let (repo, release_id) = release_fixture("original release notes").await;
     let first_provider = CountingProvider::succeeds("first cached translation");
     let first_registry = TranslationRegistry::for_tests(
@@ -92,18 +356,44 @@ async fn initial_translation_is_persisted_and_same_source_hash_is_a_provider_ind
     assert_eq!(first.translation.status, "ready");
     assert_eq!(first.translation.translated_body.as_deref(), Some("first cached translation"));
     assert_eq!(second.translation.translated_body.as_deref(), Some("first cached translation"));
-    assert_eq!(first_provider.calls(), 1, "a matching source hash must not be translated twice");
+    assert_eq!(first_provider.calls(), 1, "the same provider and source hash must use the cache");
 
-    let switched_provider = CountingProvider::succeeds("must not replace cache");
+    let switched_provider = CountingProvider::succeeds("replacement translation");
     let switched_registry = TranslationRegistry::for_tests(
         TranslationProviderId::Microsoft,
         Arc::new(switched_provider.clone()),
     );
     let after_switch = translate_release(&repo, &switched_registry, &release_id, &FixedClock).await.unwrap();
 
-    assert_eq!(after_switch.translation.provider_id, "google");
-    assert_eq!(after_switch.translation.translated_body.as_deref(), Some("first cached translation"));
-    assert_eq!(switched_provider.calls(), 0, "active-provider changes do not invalidate matching cached content");
+    assert_eq!(after_switch.translation.provider_id, "microsoft");
+    assert_eq!(after_switch.translation.translated_body.as_deref(), Some("replacement translation"));
+    assert_eq!(switched_provider.calls(), 1, "a provider change must invalidate cached content");
+}
+
+#[tokio::test]
+async fn forced_retranslation_bypasses_only_the_same_provider_ready_cache() {
+    let (repo, release_id) = release_fixture("original release notes").await;
+    let first_provider = CountingProvider::succeeds("first cached translation");
+    let first_registry = TranslationRegistry::for_tests(
+        TranslationProviderId::Google,
+        Arc::new(first_provider.clone()),
+    );
+
+    let first = translate_release(&repo, &first_registry, &release_id, &FixedClock).await.unwrap();
+
+    let replacement_provider = CountingProvider::succeeds("replacement translation");
+    let replacement_registry = TranslationRegistry::for_tests(
+        TranslationProviderId::Google,
+        Arc::new(replacement_provider.clone()),
+    );
+    let cached = translate_release(&repo, &replacement_registry, &release_id, &FixedClock).await.unwrap();
+    let replaced = retranslate_release(&repo, &replacement_registry, &release_id, &FixedClock).await.unwrap();
+
+    assert_eq!(first.translation.translated_body.as_deref(), Some("first cached translation"));
+    assert_eq!(cached.translation.translated_body.as_deref(), Some("first cached translation"));
+    assert_eq!(replacement_provider.calls(), 1, "only forced retranslation may bypass the ready cache");
+    assert_eq!(replaced.translation.provider_id, "google");
+    assert_eq!(replaced.translation.translated_body.as_deref(), Some("replacement translation"));
 }
 
 
@@ -344,7 +634,14 @@ async fn command_maps_provider_failures_to_stable_statuses_and_codes_without_aut
         ("authentication", TranslationError::Authentication, "blocked", "provider_authentication"),
         ("rate limited", TranslationError::RateLimited { retry_after_seconds: Some(29) }, "retrying", "provider_rate_limited"),
         ("transient", TranslationError::Transient, "retrying", "provider_transient"),
+        ("timeout", TranslationError::Timeout, "retrying", "provider_transient"),
+        ("network", TranslationError::Network, "retrying", "provider_transient"),
+        ("HTTP 500", TranslationError::Http { status: 500 }, "retrying", "provider_transient"),
+        ("HTTP 418", TranslationError::Http { status: 418 }, "failed", "provider_invalid_request"),
+        ("HTTP redirect", TranslationError::Http { status: 302 }, "failed", "provider_error"),
+
         ("permanent 4xx", TranslationError::InvalidRequest, "failed", "provider_invalid_request"),
+        ("not found", TranslationError::NotFound, "failed", "provider_invalid_request"),
         ("malformed provider response", TranslationError::Provider, "failed", "provider_error"),
     ];
 

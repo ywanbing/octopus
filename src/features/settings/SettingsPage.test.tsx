@@ -13,14 +13,19 @@ import { SettingsPage } from './SettingsPage';
 
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
 
-vi.mock('../../lib/commands', () => ({
-  getSettings: vi.fn(),
-  openDownloadFolder: vi.fn(),
-  saveDownloadSettings: vi.fn(),
-  saveNetworkSettings: vi.fn(),
-  saveMirrorSettings: vi.fn(),
-  saveTranslationSettings: vi.fn(),
-}));
+vi.mock('../../lib/commands', async () => {
+  const actual = await vi.importActual<typeof commands>('../../lib/commands');
+  return {
+    ...actual,
+    getSettings: vi.fn(),
+    openDownloadFolder: vi.fn(),
+    saveDownloadSettings: vi.fn(),
+    saveNetworkSettings: vi.fn(),
+    saveMirrorSettings: vi.fn(),
+    saveTranslationSettings: vi.fn(),
+    testAiTranslation: vi.fn(),
+  };
+});
 
 const loadedSettings = {
   downloadDirectory: 'C:\\Downloads',
@@ -28,6 +33,26 @@ const loadedSettings = {
   mirrors: [
     { id: 'mirror-1', name: 'Primary', urlTemplate: 'https://mirror.example/{url}', enabled: true, sortOrder: 0 },
     { id: 'mirror-2', name: 'Backup', urlTemplate: 'https://backup.example/{url}', enabled: false, sortOrder: 1 },
+  ],
+  translationMode: 'provider',
+  activeAiProfileId: 'profile-1',
+  aiProfiles: [
+    {
+      id: 'profile-1',
+      name: 'DeepSeek',
+      baseUrl: 'https://api.deepseek.com/v1',
+      model: 'deepseek-v3',
+      apiKeyStatus: 'configured',
+      headers: [{ id: 'header-1', name: 'X-Workspace', valueStatus: 'configured' }],
+    },
+    {
+      id: 'profile-2',
+      name: 'Company proxy',
+      baseUrl: 'https://ai.company.test/v1',
+      model: 'gpt-4o-mini',
+      apiKeyStatus: 'missing',
+      headers: [],
+    },
   ],
   activeTranslationProvider: 'baidu',
   translationProviders: [
@@ -37,6 +62,18 @@ const loadedSettings = {
     { providerId: 'microsoft', endpoint: null, appId: null, projectId: null, region: 'eastasia', credentialStatus: 'missing' },
   ],
 } satisfies Settings;
+
+function withUnavailableHeader(settings: Settings = loadedSettings): Settings {
+  return {
+    ...settings,
+    aiProfiles: settings.aiProfiles.map((profile) => profile.id === 'profile-1'
+      ? {
+        ...profile,
+        headers: profile.headers.map((header) => ({ ...header, valueStatus: 'unavailable' as const })),
+      }
+      : profile),
+  };
+}
 
 const stylesCss = readFileSync('src/styles.css', 'utf8') as string;
 
@@ -60,6 +97,7 @@ const saveDownloadSettings = vi.mocked(commands.saveDownloadSettings);
 const saveNetworkSettings = vi.mocked(commands.saveNetworkSettings);
 const saveMirrorSettings = vi.mocked(commands.saveMirrorSettings);
 const saveTranslationSettings = vi.mocked(commands.saveTranslationSettings);
+const testAiTranslation = vi.mocked(commands.testAiTranslation);
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -102,9 +140,9 @@ async function viewTranslationProvider(
   name: 'LibreTranslate' | 'Baidu' | 'Google' | 'Microsoft',
   credentialStatus: 'configured' | 'missing',
 ) {
-  const tabs = screen.queryByRole('tablist', { name: /translation providers/i });
+  const tabs = screen.queryByRole('tablist', { name: /translation APIs/i });
   if (tabs) {
-    await user.click(within(tabs).getByRole('tab', { name: `${name}, credential ${credentialStatus}` }));
+    await user.click(within(tabs).getByRole('tab', { name: new RegExp(`^${name}, credential ${credentialStatus}`, 'i') }));
   }
 }
 
@@ -118,6 +156,7 @@ beforeEach(() => {
   saveNetworkSettings.mockReset();
   saveMirrorSettings.mockReset();
   saveTranslationSettings.mockReset();
+  testAiTranslation.mockReset();
 });
 
 describe('SettingsPage categorized settings', () => {
@@ -129,6 +168,7 @@ describe('SettingsPage categorized settings', () => {
     expect(await screen.findByRole('radio', { name: 'System default' })).toBeInTheDocument();
     expect(declarationFor('.settings-detail', 'justify-items')).toBe('center');
     expect(declarationFor('.settings-panel,\n.settings-feedback', 'width')).toBe('min(760px, 100%)');
+    expect(declarationFor('.settings-panel--translation', 'width')).toBe('min(920px, 100%)');
     expect(declarationFor('.settings-section--language .ant-radio-wrapper', 'flex')).toBe('1');
     expect(declarationFor('.settings-section--language .ant-radio-wrapper:first-child', 'flex-grow')).toBe('1.5');
   });
@@ -303,6 +343,7 @@ describe('SettingsPage categorized settings', () => {
     expect(saveNetworkSettings).not.toHaveBeenCalled();
     expect(saveMirrorSettings).not.toHaveBeenCalled();
     expect(saveTranslationSettings).not.toHaveBeenCalled();
+    expect(testAiTranslation).not.toHaveBeenCalled();
   });
 
   it('switches immediately when the active category is clean', async () => {
@@ -857,22 +898,512 @@ describe('SettingsPage categorized settings', () => {
     expect(screen.getByText(/mirrors? always (?:connect|download) directly/i)).toBeInTheDocument();
   });
 
+  it('saves AI mode, active profile, profiles, headers, and existing providers together', async () => {
+    const canonical = {
+      ...loadedSettings,
+      translationMode: 'ai' as const,
+      aiProfiles: loadedSettings.aiProfiles.map((profile) => profile.id === 'profile-1'
+        ? { ...profile, model: 'deepseek-chat' }
+        : profile),
+    };
+    getSettings.mockResolvedValue(loadedSettings);
+    saveTranslationSettings.mockResolvedValue(canonical);
+    const { client } = renderSettings();
+    client.setQueryData(['releases', 'project-a'], ['stale']);
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    await user.click(screen.getByRole('radio', { name: /AI models/i }));
+    await user.click(screen.getByRole('tab', { name: /DeepSeek/ }));
+    const model = screen.getByRole('textbox', { name: /model name/i });
+    await user.clear(model);
+    await user.type(model, 'deepseek-chat');
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
+
+    await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
+    expect(saveTranslationSettings.mock.calls[0][0]).toEqual({
+      translationMode: 'ai',
+      activeAiProfileId: 'profile-1',
+      aiProfiles: [
+        {
+          id: 'profile-1',
+          name: 'DeepSeek',
+          baseUrl: 'https://api.deepseek.com/v1',
+          model: 'deepseek-chat',
+          apiKey: null,
+          clearApiKey: false,
+          headers: [{ id: 'header-1', name: 'X-Workspace', value: null, clearValue: false }],
+        },
+        {
+          id: 'profile-2',
+          name: 'Company proxy',
+          baseUrl: 'https://ai.company.test/v1',
+          model: 'gpt-4o-mini',
+          apiKey: null,
+          clearApiKey: false,
+          headers: [],
+        },
+      ],
+      activeTranslationProvider: 'baidu',
+      translationProviders: [
+        { providerId: 'libretranslate', endpoint: 'https://libretranslate.com', appId: null, projectId: null, region: null, credential: null, clearCredential: false },
+        { providerId: 'baidu', endpoint: null, appId: 'baidu-app', projectId: null, region: null, credential: null, clearCredential: false },
+        { providerId: 'google', endpoint: null, appId: null, projectId: 'google-project', region: null, credential: null, clearCredential: false },
+        { providerId: 'microsoft', endpoint: null, appId: null, projectId: null, region: 'eastasia', credential: null, clearCredential: false },
+      ],
+    });
+    expect(client.getQueryData(['settings'])).toEqual(canonical);
+    expect(client.getQueryState(['releases', 'project-a'])?.isInvalidated).toBe(false);
+  });
+
+  it('saves provider mode while preserving an unavailable Header on an inactive AI profile', async () => {
+    const initial = withUnavailableHeader();
+    getSettings.mockResolvedValue(initial);
+    saveTranslationSettings.mockResolvedValue(initial);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    await user.type(screen.getByRole('textbox', { name: /Baidu app ID/i }), '-updated');
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
+
+    await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
+    expect(saveTranslationSettings.mock.calls[0][0].aiProfiles[0].headers).toEqual([{
+      id: 'header-1',
+      name: 'X-Workspace',
+      value: null,
+      clearValue: false,
+    }]);
+  });
+
+  it('saves AI mode when only an inactive profile has an unavailable Header', async () => {
+    const initial = {
+      ...withUnavailableHeader(),
+      translationMode: 'ai' as const,
+      activeAiProfileId: 'profile-2',
+    };
+    getSettings.mockResolvedValue(initial);
+    saveTranslationSettings.mockResolvedValue(initial);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    await user.type(screen.getByRole('textbox', { name: /model name/i }), '-updated');
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
+
+    await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
+    const request = saveTranslationSettings.mock.calls[0][0];
+    expect(request).toMatchObject({ translationMode: 'ai', activeAiProfileId: 'profile-2' });
+    expect(request.aiProfiles.find((profile) => profile.id === 'profile-1')?.headers).toEqual([{
+      id: 'header-1',
+      name: 'X-Workspace',
+      value: null,
+      clearValue: false,
+    }]);
+  });
+
+  it('labels an unavailable Header distinctly and saves its plaintext replacement', async () => {
+    const initial = withUnavailableHeader();
+    getSettings.mockResolvedValue(initial);
+    saveTranslationSettings.mockResolvedValue(initial);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    await user.click(screen.getByRole('button', { name: /manage AI configurations/i }));
+    const value = screen.getByLabelText(/Header value 1/i);
+    const valueField = value.closest('label');
+    expect(valueField).not.toBeNull();
+    expect(within(valueField!).getByText(/credential status unavailable/i)).toBeInTheDocument();
+    expect(within(valueField!).queryByText(/credential configured/i)).not.toBeInTheDocument();
+    await user.type(value, 'replacement-header');
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
+
+    await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
+    expect(saveTranslationSettings.mock.calls[0][0].aiProfiles[0].headers).toEqual([{
+      id: 'header-1',
+      name: 'X-Workspace',
+      value: 'replacement-header',
+      clearValue: false,
+    }]);
+  });
+
+  it('allows explicitly clearing an unavailable Header and sends clearValue', async () => {
+    const initial = withUnavailableHeader();
+    getSettings.mockResolvedValue(initial);
+    saveTranslationSettings.mockResolvedValue(initial);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    await user.click(screen.getByRole('button', { name: /manage AI configurations/i }));
+    await user.click(screen.getByRole('checkbox', { name: /clear saved value for Header 1/i }));
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
+
+    await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
+    expect(saveTranslationSettings.mock.calls[0][0].aiProfiles[0].headers).toEqual([{
+      id: 'header-1',
+      name: 'X-Workspace',
+      value: null,
+      clearValue: true,
+    }]);
+  });
+
+  it('tests the current unsaved AI profile without saving the category and preserves success focus', async () => {
+    getSettings.mockResolvedValue({ ...loadedSettings, translationMode: 'ai' });
+    testAiTranslation.mockResolvedValue({ latencyMs: 120 });
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    const baseUrl = screen.getByRole('textbox', { name: /base URL/i });
+    await user.type(baseUrl, '/draft');
+    const test = screen.getByRole('button', { name: /test connection/i });
+    await user.click(test);
+
+    await waitFor(() => expect(testAiTranslation).toHaveBeenCalledOnce());
+    expect(testAiTranslation).toHaveBeenCalledWith({
+      profile: expect.objectContaining({
+        id: 'profile-1',
+        baseUrl: 'https://api.deepseek.com/v1/draft',
+        model: 'deepseek-v3',
+        headers: [{ id: 'header-1', name: 'X-Workspace', value: null, clearValue: false }],
+      }),
+    });
+    expect(saveTranslationSettings).not.toHaveBeenCalled();
+    expect(await screen.findByText(/120 ms/)).toBeInTheDocument();
+    expect(test).toHaveFocus();
+  });
+
+  it.each([
+    ['network', /could not reach the service.*try again/i],
+    ['http', /unexpected HTTP status.*try again/i],
+  ])('surfaces the %s AI test error without moving focus away from the connection action', async (code, message) => {
+    getSettings.mockResolvedValue({ ...loadedSettings, translationMode: 'ai' });
+    testAiTranslation.mockRejectedValue({ code, message: 'backend detail' });
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    const test = screen.getByRole('button', { name: /test connection/i });
+    await user.click(test);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(message);
+    expect(screen.getByRole('button', { name: /retry connection test/i })).toBeEnabled();
+    expect(test).toHaveFocus();
+  });
+
+  it('clears a stale AI connection-test result after editing the profile', async () => {
+    getSettings.mockResolvedValue({ ...loadedSettings, translationMode: 'ai' });
+    testAiTranslation.mockRejectedValue({ code: 'http', message: 'backend detail' });
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    await user.click(screen.getByRole('button', { name: /test connection/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/unexpected HTTP status/i);
+
+    await user.type(screen.getByRole('textbox', { name: /model name/i }), '-edited');
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /retry connection test/i })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['query', 'https://ai.company.test/v1?tenant=x'],
+    ['fragment', 'https://ai.company.test/v1#fragment'],
+  ])('routes a %s base URL error to the owning profile field and blocks persistence', async (_, invalidBaseUrl) => {
+    getSettings.mockResolvedValue({
+      ...loadedSettings,
+      translationMode: 'ai',
+      aiProfiles: loadedSettings.aiProfiles.map((profile) => profile.id === 'profile-2'
+        ? { ...profile, baseUrl: invalidBaseUrl }
+        : profile),
+    });
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    await user.type(screen.getByRole('textbox', { name: /model name/i }), '-edited');
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
+
+    const invalidBaseUrlField = await screen.findByRole('textbox', { name: /base URL/i });
+    expect(screen.getByRole('tab', { name: /Company proxy/ })).toHaveAttribute('aria-selected', 'true');
+    expect(invalidBaseUrlField).toHaveValue(invalidBaseUrl);
+    expect(invalidBaseUrlField).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByText(/complete http or https URL/i)).toHaveAttribute('role', 'alert');
+    await waitFor(() => expect(invalidBaseUrlField).toHaveFocus());
+    expect(saveTranslationSettings).not.toHaveBeenCalled();
+    expect(testAiTranslation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['query', 'https://api.deepseek.com/v1?tenant=x'],
+    ['fragment', 'https://api.deepseek.com/v1#fragment'],
+  ])('focuses the current profile base URL and blocks testing when it contains a %s', async (_, invalidBaseUrl) => {
+    getSettings.mockResolvedValue({ ...loadedSettings, translationMode: 'ai' });
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    const baseUrl = screen.getByRole('textbox', { name: /base URL/i });
+    await user.clear(baseUrl);
+    await user.type(baseUrl, invalidBaseUrl);
+    await user.click(screen.getByRole('button', { name: /test connection/i }));
+
+    expect(baseUrl).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByText(/complete http or https URL/i)).toHaveAttribute('role', 'alert');
+    await waitFor(() => expect(baseUrl).toHaveFocus());
+    expect(testAiTranslation).not.toHaveBeenCalled();
+    expect(saveTranslationSettings).not.toHaveBeenCalled();
+  });
+
+
+  it('routes the first invalid AI profile to its model field and focuses it', async () => {
+    getSettings.mockResolvedValue({
+      ...loadedSettings,
+      translationMode: 'ai',
+      aiProfiles: loadedSettings.aiProfiles.map((profile) => profile.id === 'profile-2'
+        ? { ...profile, model: '' }
+        : profile),
+    });
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    await user.type(screen.getByRole('textbox', { name: /model name/i }), '-edited');
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
+
+    const invalidModel = await screen.findByRole('textbox', { name: /model name/i });
+    expect(screen.getByRole('tab', { name: /Company proxy/ })).toHaveAttribute('aria-selected', 'true');
+    expect(invalidModel).toHaveAttribute('aria-invalid', 'true');
+    await waitFor(() => expect(invalidModel).toHaveFocus());
+    expect(saveTranslationSettings).not.toHaveBeenCalled();
+  });
+
+  it('routes the first invalid Header to its owning profile and focuses the Header name', async () => {
+    getSettings.mockResolvedValue({
+      ...loadedSettings,
+      translationMode: 'ai',
+      aiProfiles: loadedSettings.aiProfiles.map((profile) => profile.id === 'profile-2'
+        ? { ...profile, headers: [{ id: 'header-2', name: '', valueStatus: 'configured' as const }] }
+        : profile),
+    });
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    await user.type(screen.getByRole('textbox', { name: /model name/i }), '-edited');
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
+
+    const headerName = await screen.findByRole('textbox', { name: /header name 1/i });
+    expect(screen.getByRole('tab', { name: /Company proxy/ })).toHaveAttribute('aria-selected', 'true');
+    expect(headerName).toHaveAttribute('aria-invalid', 'true');
+    await waitFor(() => expect(headerName).toHaveFocus());
+    expect(saveTranslationSettings).not.toHaveBeenCalled();
+  });
+
+  it('keeps newer AI edits dirty when a successful save returns canonical settings', async () => {
+    const initial = { ...loadedSettings, translationMode: 'ai' as const };
+    const pending = deferred<Settings>();
+    getSettings.mockResolvedValue(initial);
+    saveTranslationSettings.mockReturnValue(pending.promise);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    const model = screen.getByRole('textbox', { name: /model name/i });
+    await user.clear(model);
+    await user.type(model, 'submitted-model');
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
+    await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
+
+    await user.clear(model);
+    await user.type(model, 'newer-model');
+    pending.resolve({
+      ...initial,
+      aiProfiles: initial.aiProfiles.map((profile) => profile.id === 'profile-1'
+        ? { ...profile, model: 'canonical-model' }
+        : profile),
+    });
+    await waitFor(() => expect(screen.queryByText('Saving settings')).not.toBeInTheDocument());
+
+    expect(model).toHaveValue('newer-model');
+    expect(screen.queryByText('Settings saved')).not.toBeInTheDocument();
+    await user.click(await categoryButton('Network'));
+    expect(screen.getByRole('dialog', { name: /save translation settings/i })).toBeInTheDocument();
+  });
+
+  it('drops an applied cleared Header after another field changes while the save is pending', async () => {
+    const initial = { ...loadedSettings, translationMode: 'ai' as const };
+    const canonicalWithoutHeader: Settings = {
+      ...initial,
+      aiProfiles: initial.aiProfiles.map((profile) => profile.id === 'profile-1'
+        ? { ...profile, headers: [] }
+        : profile),
+    };
+    const pending = deferred<Settings>();
+    getSettings.mockResolvedValue(initial);
+    saveTranslationSettings.mockReturnValue(pending.promise);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    await user.click(screen.getByRole('checkbox', { name: /clear saved value for header 1/i }));
+    const save = screen.getByRole('button', { name: /save translation settings/i });
+    await user.click(save);
+    await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
+
+    const model = screen.getByRole('textbox', { name: /model name/i });
+    await user.type(model, '-newer');
+    pending.resolve(canonicalWithoutHeader);
+    await waitFor(() => expect(screen.queryByText('Saving settings')).not.toBeInTheDocument());
+
+    expect(screen.queryByLabelText(/header name 1/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/header value 1/i)).not.toBeInTheDocument();
+    await user.clear(model);
+    await user.type(model, 'deepseek-v3');
+    await waitFor(() => expect(save).toBeDisabled());
+  });
+
+  it('keeps a newer Header replacement value dirty and missing after its pending clear is applied', async () => {
+    const initial = { ...loadedSettings, translationMode: 'ai' as const };
+    const canonicalWithoutHeader: Settings = {
+      ...initial,
+      aiProfiles: initial.aiProfiles.map((profile) => profile.id === 'profile-1'
+        ? { ...profile, headers: [] }
+        : profile),
+    };
+    const pending = deferred<Settings>();
+    getSettings.mockResolvedValue(initial);
+    saveTranslationSettings
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(initial);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    await user.click(screen.getByRole('checkbox', { name: /clear saved value for header 1/i }));
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
+    await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
+
+    const headerValue = screen.getByLabelText(/header value 1/i);
+    await user.type(headerValue, 'newer-header-secret');
+    pending.resolve(canonicalWithoutHeader);
+    await waitFor(() => expect(screen.queryByText('Saving settings')).not.toBeInTheDocument());
+
+    expect(headerValue).toHaveValue('newer-header-secret');
+    expect(screen.queryByRole('checkbox', { name: /clear saved value for header 1/i })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
+    await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledTimes(2));
+    expect(saveTranslationSettings.mock.calls[1][0].aiProfiles[0].headers).toEqual([{
+      id: 'header-1',
+      name: 'X-Workspace',
+      value: 'newer-header-secret',
+      clearValue: false,
+    }]);
+  });
+
+  it('routes a concurrently unchecked applied Header clear to its now-missing value field', async () => {
+    const initial = { ...loadedSettings, translationMode: 'ai' as const };
+    const canonicalWithoutHeader: Settings = {
+      ...initial,
+      aiProfiles: initial.aiProfiles.map((profile) => profile.id === 'profile-1'
+        ? { ...profile, headers: [] }
+        : profile),
+    };
+    const pending = deferred<Settings>();
+    getSettings.mockResolvedValue(initial);
+    saveTranslationSettings.mockReturnValue(pending.promise);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    const clear = screen.getByRole('checkbox', { name: /clear saved value for header 1/i });
+    await user.click(clear);
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
+    await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
+
+    await user.click(clear);
+    pending.resolve(canonicalWithoutHeader);
+    await waitFor(() => expect(screen.queryByText('Saving settings')).not.toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
+
+    const headerValue = await screen.findByLabelText(/header value 1/i);
+    expect(headerValue).toHaveValue('');
+    expect(headerValue).toHaveAttribute('aria-invalid', 'true');
+    await waitFor(() => expect(headerValue).toHaveFocus());
+    expect(screen.getByRole('alert')).toHaveTextContent('Header value is required.');
+    expect(saveTranslationSettings).toHaveBeenCalledOnce();
+  });
+
+  it('protects the active AI profile until provider mode and clears it when that profile is deleted', async () => {
+    const initial = { ...loadedSettings, translationMode: 'ai' as const };
+    const canonical = {
+      ...initial,
+      translationMode: 'provider' as const,
+      activeAiProfileId: null,
+      aiProfiles: initial.aiProfiles.filter((profile) => profile.id !== 'profile-1'),
+    };
+    getSettings.mockResolvedValue(initial);
+    saveTranslationSettings.mockResolvedValue(canonical);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    expect(screen.getByRole('button', { name: /delete configuration/i })).toBeDisabled();
+    await user.click(screen.getByRole('radio', { name: /translation API/i }));
+    await user.click(screen.getByRole('button', { name: /manage AI configurations/i }));
+    await user.click(screen.getByRole('button', { name: /delete configuration/i }));
+    await user.click(within(screen.getByRole('dialog', { name: /delete DeepSeek/i })).getByRole('button', { name: /^delete$/i }));
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
+
+    await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
+    expect(saveTranslationSettings.mock.calls[0][0]).toMatchObject({
+      translationMode: 'provider',
+      activeAiProfileId: null,
+      aiProfiles: [expect.objectContaining({ id: 'profile-2' })],
+    });
+  });
+
+  it('discards an unsaved tested profile, clears its result, and restores the active viewed profile', async () => {
+    getSettings.mockResolvedValue({ ...loadedSettings, translationMode: 'ai' });
+    testAiTranslation.mockResolvedValue({ latencyMs: 120 });
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    await user.click(screen.getByRole('tab', { name: /Company proxy/ }));
+    await user.type(screen.getByRole('textbox', { name: /base URL/i }), '/draft');
+    await user.click(screen.getByRole('button', { name: /test connection/i }));
+    expect(await screen.findByText(/120 ms/)).toBeInTheDocument();
+
+    await user.click(await categoryButton('Network'));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /discard changes/i }));
+    await openCategory(user, 'Translation');
+
+    expect(screen.getByRole('tab', { name: /DeepSeek/ })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByText(/120 ms/)).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: /base URL/i })).toHaveValue('https://api.deepseek.com/v1');
+    expect(saveTranslationSettings).not.toHaveBeenCalled();
+  });
+
   it('links credential-labelled provider tabs to the only visible provider editor', async () => {
     getSettings.mockResolvedValue(loadedSettings);
     renderSettings();
     const user = userEvent.setup();
 
     await openCategory(user, 'Translation');
-    const tabs = screen.getByRole('tablist', { name: 'Translation providers' });
+    const tabs = screen.getByRole('tablist', { name: 'Translation APIs' });
     expect(within(tabs).getAllByRole('tab').map((tab) => tab.getAttribute('aria-label'))).toEqual([
-      'LibreTranslate, credential missing',
-      'Baidu, credential configured',
-      'Google, credential missing',
-      'Microsoft, credential missing',
+      'LibreTranslate, Credential missing',
+      'Baidu, Credential configured, Current configuration',
+      'Google, Credential missing',
+      'Microsoft, Credential missing',
     ]);
 
-    const baiduTab = within(tabs).getByRole('tab', { name: 'Baidu, credential configured' });
-    const baiduPanel = screen.getByRole('tabpanel', { name: 'Baidu, credential configured' });
+    const baiduTab = within(tabs).getByRole('tab', { name: /^Baidu, Credential configured/ });
+    const baiduPanel = screen.getByRole('tabpanel', { name: /^Baidu, Credential configured/ });
     expect(baiduTab).toHaveAttribute('aria-selected', 'true');
     expect(baiduTab).toHaveAttribute('aria-controls', baiduPanel.id);
     expect(baiduPanel).toHaveAttribute('aria-labelledby', baiduTab.id);
@@ -881,37 +1412,47 @@ describe('SettingsPage categorized settings', () => {
     expect(screen.queryByRole('textbox', { name: /LibreTranslate endpoint|Google project ID|Microsoft region/i })).not.toBeInTheDocument();
   });
 
-  it('keeps each provider tab linked to its provider-specific panel across tab changes', async () => {
+  it('links only the selected provider tab to the mounted panel and moves the relationship on click', async () => {
     getSettings.mockResolvedValue(loadedSettings);
     renderSettings();
     const user = userEvent.setup();
 
     await openCategory(user, 'Translation');
-    const tabs = screen.getByRole('tablist', { name: 'Translation providers' });
+    const tabs = screen.getByRole('tablist', { name: 'Translation APIs' });
     const expectedTabs = [
-      { name: 'LibreTranslate, credential missing', providerId: 'libretranslate' },
-      { name: 'Baidu, credential configured', providerId: 'baidu' },
-      { name: 'Google, credential missing', providerId: 'google' },
-      { name: 'Microsoft, credential missing', providerId: 'microsoft' },
+      { name: 'LibreTranslate, Credential missing', providerId: 'libretranslate' },
+      { name: 'Baidu, Credential configured, Current configuration', providerId: 'baidu' },
+      { name: 'Google, Credential missing', providerId: 'google' },
+      { name: 'Microsoft, Credential missing', providerId: 'microsoft' },
     ] as const;
-    const assertProviderLinkage = (selectedProviderId: 'baidu' | 'google') => {
+    const assertProviderLinkage = (selectedProviderId: 'baidu' | 'google', expectsFocus: boolean) => {
+      const selectedTab = expectedTabs.find(({ providerId }) => providerId === selectedProviderId)!;
+      const panel = screen.getByRole('tabpanel', { name: selectedTab.name });
+
       for (const { name, providerId } of expectedTabs) {
-        expect.soft(within(tabs).getByRole('tab', { name })).toHaveAttribute(
-          'aria-controls',
-          `translation-provider-panel-${providerId}`,
-        );
+        const tab = within(tabs).getByRole('tab', { name });
+        const selected = providerId === selectedProviderId;
+        expect(tab).toHaveAttribute('aria-selected', String(selected));
+        if (selected) expect(tab).toHaveAttribute('aria-controls', panel.id);
+        else expect(tab).not.toHaveAttribute('aria-controls');
       }
 
-      const selectedTab = expectedTabs.find(({ providerId }) => providerId === selectedProviderId)!;
       const tab = within(tabs).getByRole('tab', { name: selectedTab.name });
-      const panel = screen.getByRole('tabpanel', { name: selectedTab.name });
       expect(panel).toHaveAttribute('id', `translation-provider-panel-${selectedProviderId}`);
       expect(panel).toHaveAttribute('aria-labelledby', tab.id);
+      if (expectsFocus) expect(tab).toHaveFocus();
+      for (const controller of document.querySelectorAll<HTMLElement>('[aria-controls]')) {
+        for (const controlledId of controller.getAttribute('aria-controls')!.split(/\s+/)) {
+          expect(document.getElementById(controlledId), `${controller.id || controller.tagName} controls ${controlledId}`).not.toBeNull();
+        }
+      }
     };
 
-    assertProviderLinkage('baidu');
-    await user.click(within(tabs).getByRole('tab', { name: 'Google, credential missing' }));
-    assertProviderLinkage('google');
+    assertProviderLinkage('baidu', false);
+    const initialPanelId = screen.getByRole('tabpanel', { name: /^Baidu, Credential configured/ }).id;
+    await user.click(within(tabs).getByRole('tab', { name: 'Google, Credential missing' }));
+    assertProviderLinkage('google', true);
+    expect(document.getElementById(initialPanelId)).not.toBeInTheDocument();
   });
 
   it('focuses the first missing active-provider field after translation save-and-switch validation fails', async () => {
@@ -929,7 +1470,7 @@ describe('SettingsPage categorized settings', () => {
 
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Translation' })).toBeInTheDocument();
-    expect(screen.getByRole('tabpanel', { name: 'Baidu, credential configured' })).toBeInTheDocument();
+    expect(screen.getByRole('tabpanel', { name: /^Baidu, Credential configured/ })).toBeInTheDocument();
     const invalidAppId = screen.getByRole('textbox', { name: /Baidu app ID/i });
     expect(invalidAppId).toHaveAttribute('aria-invalid', 'true');
     await waitFor(() => expect(invalidAppId).toHaveFocus());
@@ -937,36 +1478,42 @@ describe('SettingsPage categorized settings', () => {
     expect(saveTranslationSettings).not.toHaveBeenCalled();
   });
 
-  it('views provider details without changing the default translation provider', async () => {
+  it('views provider details without changing the active translation provider', async () => {
     getSettings.mockResolvedValue(loadedSettings);
     renderSettings();
     const user = userEvent.setup();
 
     await openCategory(user, 'Translation');
-    const tabs = screen.getByRole('tablist', { name: 'Translation providers' });
-    await user.click(within(tabs).getByRole('tab', { name: 'Google, credential missing' }));
+    const tabs = screen.getByRole('tablist', { name: 'Translation APIs' });
+    const baiduTab = within(tabs).getByRole('tab', { name: /^Baidu, Credential configured/ });
+    const googleTab = within(tabs).getByRole('tab', { name: 'Google, Credential missing' });
+    await user.click(googleTab);
 
-    expect(screen.getByRole('tabpanel', { name: 'Google, credential missing' })).toBeInTheDocument();
-    const defaults = screen.getByRole('group', { name: 'Default translation provider' });
-    expect(within(defaults).getByRole('radio', { name: 'Baidu' })).toBeChecked();
-    expect(within(defaults).getByRole('radio', { name: 'Google' })).not.toBeChecked();
+    expect(screen.getByRole('tabpanel', { name: 'Google, Credential missing' })).toBeInTheDocument();
+    expect(googleTab).toHaveAttribute('aria-selected', 'true');
+    expect(baiduTab).toHaveAttribute('aria-selected', 'false');
+    expect(baiduTab).toHaveAccessibleName(/Current configuration/i);
+    expect(screen.getByRole('button', { name: /use this configuration/i })).toBeEnabled();
   });
 
-  it('changes the default provider without changing the viewed provider', async () => {
+  it('keeps the active provider independent after another provider is viewed', async () => {
     getSettings.mockResolvedValue(loadedSettings);
     renderSettings();
     const user = userEvent.setup();
 
     await openCategory(user, 'Translation');
-    const tabs = screen.getByRole('tablist', { name: 'Translation providers' });
-    const googleTab = within(tabs).getByRole('tab', { name: 'Google, credential missing' });
+    const tabs = screen.getByRole('tablist', { name: 'Translation APIs' });
+    const googleTab = within(tabs).getByRole('tab', { name: 'Google, Credential missing' });
     await user.click(googleTab);
-    await user.click(screen.getByRole('radio', { name: 'Microsoft' }));
+    await user.click(screen.getByRole('button', { name: /use this configuration/i }));
+    const microsoftTab = within(tabs).getByRole('tab', { name: 'Microsoft, Credential missing' });
+    await user.click(microsoftTab);
 
-    expect(screen.getByRole('radio', { name: 'Microsoft' })).toBeChecked();
-    expect(googleTab).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByRole('tabpanel', { name: 'Google, credential missing' })).toBeInTheDocument();
-    expect(screen.queryByRole('textbox', { name: /Microsoft region/i })).not.toBeInTheDocument();
+    expect(googleTab).toHaveAccessibleName(/Current configuration/i);
+    expect(googleTab).toHaveAttribute('aria-selected', 'false');
+    expect(microsoftTab).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tabpanel', { name: 'Microsoft, Credential missing' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /use this configuration/i })).toBeEnabled();
   });
 
   it('preserves a configured credential when its replacement field stays blank', async () => {
@@ -977,6 +1524,8 @@ describe('SettingsPage categorized settings', () => {
 
     await openCategory(user, 'Translation');
     await viewTranslationProvider(user, 'Baidu', 'configured');
+    const appId = screen.getByRole('textbox', { name: /Baidu app ID/i });
+    await user.type(appId, '-updated');
     await user.click(screen.getByRole('button', { name: /save translation settings/i }));
 
     await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
@@ -1008,7 +1557,7 @@ describe('SettingsPage categorized settings', () => {
     expect(baidu).toMatchObject({ credential: null, clearCredential: true });
   });
 
-  it('keeps a newer credential-clear cancellation dirty after the pending save returns canonical missing', async () => {
+  it('keeps a newer credential replacement dirty after the pending clear save returns canonical missing', async () => {
     const initial = { ...loadedSettings, activeTranslationProvider: 'libretranslate' as const };
     const pending = deferred<Settings>();
     getSettings.mockResolvedValue(initial);
@@ -1023,7 +1572,8 @@ describe('SettingsPage categorized settings', () => {
     await user.click(screen.getByRole('button', { name: /save translation settings/i }));
     await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
 
-    await user.click(clear);
+    const credential = screen.getByLabelText(/^Baidu secret$/i);
+    await user.type(credential, 'newer-secret');
     expect(clear).not.toBeChecked();
     pending.resolve({
       ...initial,
@@ -1076,13 +1626,35 @@ describe('SettingsPage categorized settings', () => {
 
     await openCategory(user, 'Translation');
     await viewTranslationProvider(user, 'Microsoft', 'missing');
-    await user.click(screen.getByRole('radio', { name: 'Microsoft' }));
     await user.type(screen.getByLabelText(/Microsoft subscription key/i), ' new-ms-key ');
+    await user.click(screen.getByRole('button', { name: /use this configuration/i }));
     await user.click(screen.getByRole('button', { name: /save translation settings/i }));
 
     await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
     const request = saveTranslationSettings.mock.calls[0][0];
     expect(request).toEqual({
+      translationMode: 'provider',
+      activeAiProfileId: 'profile-1',
+      aiProfiles: [
+        {
+          id: 'profile-1',
+          name: 'DeepSeek',
+          baseUrl: 'https://api.deepseek.com/v1',
+          model: 'deepseek-v3',
+          apiKey: null,
+          clearApiKey: false,
+          headers: [{ id: 'header-1', name: 'X-Workspace', value: null, clearValue: false }],
+        },
+        {
+          id: 'profile-2',
+          name: 'Company proxy',
+          baseUrl: 'https://ai.company.test/v1',
+          model: 'gpt-4o-mini',
+          apiKey: null,
+          clearApiKey: false,
+          headers: [],
+        },
+      ],
       activeTranslationProvider: 'microsoft',
       translationProviders: [
         { providerId: 'libretranslate', endpoint: 'https://libretranslate.com', appId: null, projectId: null, region: null, credential: null, clearCredential: false },
@@ -1128,7 +1700,7 @@ describe('SettingsPage categorized settings', () => {
       providerId: 'baidu' as const,
       providerName: 'Baidu' as const,
       credentialStatus: 'missing' as const,
-      fieldName: /^Baidu secret$/i,
+      fieldName: /Baidu secret/i,
       prepare: (settings: Settings) => ({
         ...settings,
         translationProviders: settings.translationProviders.map((provider) =>
@@ -1172,6 +1744,7 @@ describe('SettingsPage categorized settings', () => {
       }),
     },
   ])('associates missing provider $name configuration with the exact field, focuses it, and blocks saving', async ({
+    name,
     providerId,
     providerName,
     credentialStatus,
@@ -1183,14 +1756,22 @@ describe('SettingsPage categorized settings', () => {
     const user = userEvent.setup();
 
     await openCategory(user, 'Translation');
-    const usesProviderTabs = Boolean(screen.queryByRole('tablist', { name: /translation providers/i }));
-    await user.click(screen.getByRole('radio', { name: providerName }));
     await viewTranslationProvider(user, providerName, credentialStatus);
+    if (providerId !== loadedSettings.activeTranslationProvider) {
+      await user.click(screen.getByRole('button', { name: /use this configuration/i }));
+    }
+    if (providerId === 'baidu') {
+      if (name === 'Baidu app ID') {
+        await user.type(screen.getByLabelText(/^Baidu secret$/i), 'draft-secret');
+      } else {
+        await user.type(screen.getByRole('textbox', { name: /Baidu app ID/i }), '-edited');
+      }
+    }
     await user.click(screen.getByRole('button', { name: /save translation settings/i }));
 
     const field = screen.getByLabelText(fieldName);
     expect(field).toHaveAttribute('aria-invalid', 'true');
-    if (usesProviderTabs) await waitFor(() => expect(field).toHaveFocus());
+    await waitFor(() => expect(field).toHaveFocus());
     expect(document.getElementById(field.getAttribute('aria-describedby')!)).toHaveTextContent(/required/i);
     expect(saveTranslationSettings).not.toHaveBeenCalled();
   });

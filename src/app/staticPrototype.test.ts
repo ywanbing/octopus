@@ -59,6 +59,9 @@ describe('stable desktop structure', () => {
       downloadDirectory: 'C:\\octopus-ui-fixture',
       proxyUrl: null,
       mirrors: [],
+      translationMode: 'provider',
+      activeAiProfileId: null,
+      aiProfiles: [],
       activeTranslationProvider: 'google',
       translationProviders: [],
     });
