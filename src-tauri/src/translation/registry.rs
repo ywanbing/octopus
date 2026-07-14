@@ -6,7 +6,7 @@ use super::provider::{
 use crate::settings::{
     credentials::CredentialKey, SettingsRecord, TranslationMode, TranslationProviderId,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use uuid::Uuid;
@@ -66,6 +66,7 @@ impl TranslationRegistry {
         Self::production_with_coordinator(
             settings,
             credentials,
+            &HashSet::new(),
             provider_client,
             ai_client,
             TranslationCoordinator::default(),
@@ -75,6 +76,7 @@ impl TranslationRegistry {
     pub(crate) fn production_with_coordinator(
         settings: &SettingsRecord,
         credentials: &HashMap<CredentialKey, String>,
+        unavailable_credentials: &HashSet<CredentialKey>,
         provider_client: reqwest::Client,
         ai_client: reqwest::Client,
         coordinator: TranslationCoordinator,
@@ -150,8 +152,14 @@ impl TranslationRegistry {
                             !profile.base_url.trim().is_empty() && !profile.model.trim().is_empty()
                         })
                         .map(|profile| {
+                            let api_key_key = CredentialKey::AiApiKey(profile.id.clone());
+                            if unavailable_credentials.contains(&api_key_key) {
+                                return Arc::new(InvalidConfigurationTranslationProvider::new(
+                                    TranslationError::Unconfigured,
+                                )) as Arc<dyn TranslationProvider>;
+                            }
                             let api_key = credentials
-                                .get(&CredentialKey::AiApiKey(profile.id.clone()))
+                                .get(&api_key_key)
                                 .cloned();
                             let headers = profile
                                 .headers

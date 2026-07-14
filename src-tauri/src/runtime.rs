@@ -1,6 +1,6 @@
 use crate::network::{NetworkClients, NetworkError};
 use crate::providers::ProviderRegistry;
-use crate::settings::{credentials::CredentialKey, MirrorSetting, SettingsRecord};
+use crate::settings::{credentials::{CredentialKey, RuntimeCredentials}, MirrorSetting, SettingsRecord};
 use crate::translation::{TranslationCoordinator, TranslationRegistry};
 use std::collections::HashMap;
 
@@ -15,12 +15,22 @@ pub struct RuntimeServices {
 
 impl RuntimeServices {
     pub fn build(settings: &SettingsRecord, credentials: HashMap<CredentialKey, String>) -> Result<Self, NetworkError> {
-        Self::build_with_coordinator(settings, credentials, TranslationCoordinator::default())
+        Self::build_with_runtime_credentials(
+            settings,
+            RuntimeCredentials::observed(credentials),
+            TranslationCoordinator::default(),
+        )
     }
     pub(crate) fn build_with_coordinator(settings: &SettingsRecord, credentials: HashMap<CredentialKey, String>, coordinator: TranslationCoordinator) -> Result<Self, NetworkError> {
+        Self::build_with_runtime_credentials(settings, RuntimeCredentials::observed(credentials), coordinator)
+    }
+    pub(crate) fn build_from_startup(settings: &SettingsRecord, credentials: RuntimeCredentials) -> Result<Self, NetworkError> {
+        Self::build_with_runtime_credentials(settings, credentials, TranslationCoordinator::default())
+    }
+    fn build_with_runtime_credentials(settings: &SettingsRecord, credentials: RuntimeCredentials, coordinator: TranslationCoordinator) -> Result<Self, NetworkError> {
         let network = NetworkClients::build(settings)?;
         let providers = ProviderRegistry::with_client(network.canonical.clone());
-        let translations = TranslationRegistry::production_with_coordinator(settings, &credentials, network.canonical.clone(), network.ai.clone(), coordinator);
+        let translations = TranslationRegistry::production_with_coordinator(settings, credentials.values(), credentials.unavailable(), network.canonical.clone(), network.ai.clone(), coordinator);
         Ok(Self { network, providers, translations, proxy_url: settings.proxy_url.clone(), mirrors: settings.mirrors.clone() })
     }
 

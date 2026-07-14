@@ -1,5 +1,6 @@
 use super::{SettingsRecord, TranslationProviderId};
 use async_trait::async_trait;
+use std::collections::{HashMap, HashSet};
 
 const SERVICE: &str = "com.ywanbing.octopus.translation";
 #[cfg(debug_assertions)]
@@ -78,6 +79,48 @@ pub trait CredentialStore: Send + Sync {
     async fn get(&self, key: &CredentialKey) -> Result<Option<String>, CredentialError>;
     async fn set(&self, key: &CredentialKey, value: &str) -> Result<(), CredentialError>;
     async fn delete(&self, key: &CredentialKey) -> Result<(), CredentialError>;
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct RuntimeCredentials {
+    values: HashMap<CredentialKey, String>,
+    unavailable: HashSet<CredentialKey>,
+}
+
+impl RuntimeCredentials {
+    pub(crate) async fn load<S: CredentialStore + ?Sized>(
+        settings: &SettingsRecord,
+        store: &S,
+    ) -> Self {
+        let mut credentials = Self::default();
+        for key in credential_keys(settings) {
+            match store.get(&key).await {
+                Ok(Some(value)) => {
+                    credentials.values.insert(key, value);
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    credentials.unavailable.insert(key);
+                }
+            }
+        }
+        credentials
+    }
+
+    pub(crate) fn observed(values: HashMap<CredentialKey, String>) -> Self {
+        Self {
+            values,
+            unavailable: HashSet::new(),
+        }
+    }
+
+    pub(crate) fn values(&self) -> &HashMap<CredentialKey, String> {
+        &self.values
+    }
+
+    pub(crate) fn unavailable(&self) -> &HashSet<CredentialKey> {
+        &self.unavailable
+    }
 }
 
 #[derive(Debug, Clone, Default)]
