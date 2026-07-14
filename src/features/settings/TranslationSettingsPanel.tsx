@@ -220,7 +220,7 @@ export function TranslationSettingsPanel(props: Props) {
               role="tab"
               aria-label={accessibleName}
               aria-selected={selected}
-              aria-controls={aiPanelId(profile.id)}
+              aria-controls={selected ? aiPanelId(profile.id) : undefined}
               tabIndex={selected ? 0 : -1}
               onClick={() => selectAiProfile(profile.id, false)}
               onKeyDown={(event) => {
@@ -281,7 +281,7 @@ export function TranslationSettingsPanel(props: Props) {
               role="tab"
               aria-label={[TRANSLATION_PROVIDER_NAMES[provider.providerId], status, current ? t.currentConfiguration : ''].filter(Boolean).join(', ')}
               aria-selected={selected}
-              aria-controls={providerPanelId(provider.providerId)}
+              aria-controls={selected ? providerPanelId(provider.providerId) : undefined}
               tabIndex={selected ? 0 : -1}
               onClick={() => selectProvider(provider.providerId, false)}
               onKeyDown={(event) => {

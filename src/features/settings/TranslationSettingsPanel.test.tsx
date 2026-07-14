@@ -297,6 +297,44 @@ describe('TranslationSettingsPanel', () => {
     expect(screen.getByRole('tab', { name: /Company proxy/ })).toHaveFocus();
   });
 
+  it('links only the selected AI tab to the mounted panel and moves the relationship with keyboard focus', async () => {
+    const user = userEvent.setup();
+    renderPanel({ viewedAiProfileId: 'profile-a' });
+    const tabs = screen.getByRole('tablist', { name: /AI configurations/i });
+    const deepSeek = within(tabs).getByRole('tab', { name: /DeepSeek/ });
+    const companyProxy = within(tabs).getByRole('tab', { name: /Company proxy/ });
+    const initialPanel = screen.getByRole('tabpanel', { name: /DeepSeek/ });
+    const initialPanelId = initialPanel.id;
+
+    expect(deepSeek).toHaveAttribute('aria-selected', 'true');
+    expect(deepSeek).toHaveAttribute('aria-controls', initialPanel.id);
+    expect(companyProxy).toHaveAttribute('aria-selected', 'false');
+    expect(companyProxy).not.toHaveAttribute('aria-controls');
+    expect(initialPanel).toHaveAttribute('aria-labelledby', deepSeek.id);
+    for (const controller of document.querySelectorAll<HTMLElement>('[aria-controls]')) {
+      for (const controlledId of controller.getAttribute('aria-controls')!.split(/\s+/)) {
+        expect(document.getElementById(controlledId), `${controller.id || controller.tagName} controls ${controlledId}`).not.toBeNull();
+      }
+    }
+
+    deepSeek.focus();
+    await user.keyboard('{ArrowRight}');
+
+    const nextPanel = screen.getByRole('tabpanel', { name: /Company proxy/ });
+    expect(companyProxy).toHaveFocus();
+    expect(companyProxy).toHaveAttribute('aria-selected', 'true');
+    expect(companyProxy).toHaveAttribute('aria-controls', nextPanel.id);
+    expect(deepSeek).toHaveAttribute('aria-selected', 'false');
+    expect(deepSeek).not.toHaveAttribute('aria-controls');
+    expect(nextPanel).toHaveAttribute('aria-labelledby', companyProxy.id);
+    expect(document.getElementById(initialPanelId)).not.toBeInTheDocument();
+    for (const controller of document.querySelectorAll<HTMLElement>('[aria-controls]')) {
+      for (const controlledId of controller.getAttribute('aria-controls')!.split(/\s+/)) {
+        expect(document.getElementById(controlledId), `${controller.id || controller.tagName} controls ${controlledId}`).not.toBeNull();
+      }
+    }
+  });
+
   it('announces test connection loading and success without moving focus', async () => {
     const user = userEvent.setup();
     const request = deferred<AiTranslationTestResult>();

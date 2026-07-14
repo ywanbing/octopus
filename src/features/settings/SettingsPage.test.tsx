@@ -1191,7 +1191,7 @@ describe('SettingsPage categorized settings', () => {
     expect(screen.queryByRole('textbox', { name: /LibreTranslate endpoint|Google project ID|Microsoft region/i })).not.toBeInTheDocument();
   });
 
-  it('keeps each provider tab linked to its provider-specific panel across tab changes', async () => {
+  it('links only the selected provider tab to the mounted panel and moves the relationship on click', async () => {
     getSettings.mockResolvedValue(loadedSettings);
     renderSettings();
     const user = userEvent.setup();
@@ -1204,24 +1204,34 @@ describe('SettingsPage categorized settings', () => {
       { name: 'Google, Credential missing', providerId: 'google' },
       { name: 'Microsoft, Credential missing', providerId: 'microsoft' },
     ] as const;
-    const assertProviderLinkage = (selectedProviderId: 'baidu' | 'google') => {
+    const assertProviderLinkage = (selectedProviderId: 'baidu' | 'google', expectsFocus: boolean) => {
+      const selectedTab = expectedTabs.find(({ providerId }) => providerId === selectedProviderId)!;
+      const panel = screen.getByRole('tabpanel', { name: selectedTab.name });
+
       for (const { name, providerId } of expectedTabs) {
-        expect.soft(within(tabs).getByRole('tab', { name })).toHaveAttribute(
-          'aria-controls',
-          `translation-provider-panel-${providerId}`,
-        );
+        const tab = within(tabs).getByRole('tab', { name });
+        const selected = providerId === selectedProviderId;
+        expect(tab).toHaveAttribute('aria-selected', String(selected));
+        if (selected) expect(tab).toHaveAttribute('aria-controls', panel.id);
+        else expect(tab).not.toHaveAttribute('aria-controls');
       }
 
-      const selectedTab = expectedTabs.find(({ providerId }) => providerId === selectedProviderId)!;
       const tab = within(tabs).getByRole('tab', { name: selectedTab.name });
-      const panel = screen.getByRole('tabpanel', { name: selectedTab.name });
       expect(panel).toHaveAttribute('id', `translation-provider-panel-${selectedProviderId}`);
       expect(panel).toHaveAttribute('aria-labelledby', tab.id);
+      if (expectsFocus) expect(tab).toHaveFocus();
+      for (const controller of document.querySelectorAll<HTMLElement>('[aria-controls]')) {
+        for (const controlledId of controller.getAttribute('aria-controls')!.split(/\s+/)) {
+          expect(document.getElementById(controlledId), `${controller.id || controller.tagName} controls ${controlledId}`).not.toBeNull();
+        }
+      }
     };
 
-    assertProviderLinkage('baidu');
+    assertProviderLinkage('baidu', false);
+    const initialPanelId = screen.getByRole('tabpanel', { name: /^Baidu, Credential configured/ }).id;
     await user.click(within(tabs).getByRole('tab', { name: 'Google, Credential missing' }));
-    assertProviderLinkage('google');
+    assertProviderLinkage('google', true);
+    expect(document.getElementById(initialPanelId)).not.toBeInTheDocument();
   });
 
   it('focuses the first missing active-provider field after translation save-and-switch validation fails', async () => {
