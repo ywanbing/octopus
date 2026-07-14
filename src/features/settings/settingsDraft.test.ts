@@ -707,6 +707,104 @@ describe('settings category drafts', () => {
     expect(mergedProvider).toMatchObject({ credential: '', clearCredential: false });
   });
 
+  it('drops an unchanged submitted clear when the canonical profile removes the Header during another edit', () => {
+    const submitted = createSettingsDraft(settingsWithAiProfile);
+    submitted.translation.aiProfiles[0].headers[0].clearValue = true;
+    const current = structuredClone(submitted);
+    current.translation.aiProfiles[0].model = 'newer-model';
+    const canonicalWithoutHeader = {
+      ...settingsWithAiProfile,
+      aiProfiles: settingsWithAiProfile.aiProfiles.map((profile) => ({
+        ...profile,
+        model: 'canonical-model',
+        headers: [],
+      })),
+    } satisfies Settings;
+
+    const result = reconcileCategorySaveSuccess('translation', current, submitted, canonicalWithoutHeader);
+
+    expect(result.draft.translation.aiProfiles[0].headers).toEqual([]);
+    expect(result.baseline.translation.aiProfiles[0].headers).toEqual([]);
+    const reverted = structuredClone(result.draft);
+    reverted.translation.aiProfiles[0].model = 'canonical-model';
+    expect(isCategoryDirty('translation', reverted, result.baseline)).toBe(false);
+  });
+
+  it.each([
+    {
+      name: 'replacement value',
+      patch: { value: 'newer-header-secret', clearValue: false },
+      expected: { name: 'X-Workspace', value: 'newer-header-secret' },
+    },
+    {
+      name: 'edited name',
+      patch: { name: 'X-Newer-Workspace' },
+      expected: { name: 'X-Newer-Workspace', value: '' },
+    },
+  ])('preserves a newer Header $name after the submitted clear removes it canonically', ({ patch, expected }) => {
+    const submitted = createSettingsDraft(settingsWithAiProfile);
+    submitted.translation.aiProfiles[0].headers[0].clearValue = true;
+    const current = structuredClone(submitted);
+    Object.assign(current.translation.aiProfiles[0].headers[0], patch);
+    const canonicalWithoutHeader = {
+      ...settingsWithAiProfile,
+      aiProfiles: settingsWithAiProfile.aiProfiles.map((profile) => ({ ...profile, headers: [] })),
+    } satisfies Settings;
+
+    const result = reconcileCategorySaveSuccess('translation', current, submitted, canonicalWithoutHeader);
+
+    expect(result.draft.translation.aiProfiles[0].headers).toEqual([{
+      id: AI_HEADER_ID,
+      name: expected.name,
+      valueStatus: 'missing',
+      value: expected.value,
+      clearValue: false,
+    }]);
+    expect(result.baseline.translation.aiProfiles[0].headers).toEqual([]);
+  });
+
+  it('keeps a concurrently unchecked cleared Header missing so its blank value remains invalid', () => {
+    const submitted = createSettingsDraft(settingsWithAiProfile);
+    submitted.translation.aiProfiles[0].headers[0].clearValue = true;
+    const current = structuredClone(submitted);
+    current.translation.aiProfiles[0].headers[0].clearValue = false;
+    const canonicalWithoutHeader = {
+      ...settingsWithAiProfile,
+      aiProfiles: settingsWithAiProfile.aiProfiles.map((profile) => ({ ...profile, headers: [] })),
+    } satisfies Settings;
+
+    const result = reconcileCategorySaveSuccess('translation', current, submitted, canonicalWithoutHeader);
+
+    expect(result.draft.translation.aiProfiles[0].headers[0]).toMatchObject({
+      name: 'X-Workspace',
+      valueStatus: 'missing',
+      value: '',
+      clearValue: false,
+    });
+  });
+
+  it('leaves a concurrently added Header untouched when it was absent from the submission and canonical response', () => {
+    const submitted = createSettingsDraft(settingsWithAiProfile);
+    submitted.translation.aiProfiles[0].headers[0].clearValue = true;
+    const current = structuredClone(submitted);
+    const addedHeader = {
+      id: '00000000-0000-4000-8000-000000000202',
+      name: 'X-Concurrent',
+      valueStatus: 'missing' as const,
+      value: 'concurrent-secret',
+      clearValue: false,
+    };
+    current.translation.aiProfiles[0].headers.push(addedHeader);
+    const canonicalWithoutHeader = {
+      ...settingsWithAiProfile,
+      aiProfiles: settingsWithAiProfile.aiProfiles.map((profile) => ({ ...profile, headers: [] })),
+    } satisfies Settings;
+
+    const result = reconcileCategorySaveSuccess('translation', current, submitted, canonicalWithoutHeader);
+
+    expect(result.draft.translation.aiProfiles[0].headers).toEqual([addedHeader]);
+  });
+
   it('does not leave status-only dirtiness after a concurrent editable change is reverted', () => {
     const submitted = createSettingsDraft(settingsWithCredentialStatus('unavailable'));
     const current = structuredClone(submitted);

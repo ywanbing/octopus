@@ -908,6 +908,109 @@ describe('SettingsPage categorized settings', () => {
     expect(screen.getByRole('dialog', { name: /save translation settings/i })).toBeInTheDocument();
   });
 
+  it('drops an applied cleared Header after another field changes while the save is pending', async () => {
+    const initial = { ...loadedSettings, translationMode: 'ai' as const };
+    const canonicalWithoutHeader: Settings = {
+      ...initial,
+      aiProfiles: initial.aiProfiles.map((profile) => profile.id === 'profile-1'
+        ? { ...profile, headers: [] }
+        : profile),
+    };
+    const pending = deferred<Settings>();
+    getSettings.mockResolvedValue(initial);
+    saveTranslationSettings.mockReturnValue(pending.promise);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    await user.click(screen.getByRole('checkbox', { name: /clear saved value for header 1/i }));
+    const save = screen.getByRole('button', { name: /save translation settings/i });
+    await user.click(save);
+    await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
+
+    const model = screen.getByRole('textbox', { name: /model name/i });
+    await user.type(model, '-newer');
+    pending.resolve(canonicalWithoutHeader);
+    await waitFor(() => expect(screen.queryByText('Saving settings')).not.toBeInTheDocument());
+
+    expect(screen.queryByLabelText(/header name 1/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/header value 1/i)).not.toBeInTheDocument();
+    await user.clear(model);
+    await user.type(model, 'deepseek-v3');
+    await waitFor(() => expect(save).toBeDisabled());
+  });
+
+  it('keeps a newer Header replacement value dirty and missing after its pending clear is applied', async () => {
+    const initial = { ...loadedSettings, translationMode: 'ai' as const };
+    const canonicalWithoutHeader: Settings = {
+      ...initial,
+      aiProfiles: initial.aiProfiles.map((profile) => profile.id === 'profile-1'
+        ? { ...profile, headers: [] }
+        : profile),
+    };
+    const pending = deferred<Settings>();
+    getSettings.mockResolvedValue(initial);
+    saveTranslationSettings
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(initial);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    await user.click(screen.getByRole('checkbox', { name: /clear saved value for header 1/i }));
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
+    await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
+
+    const headerValue = screen.getByLabelText(/header value 1/i);
+    await user.type(headerValue, 'newer-header-secret');
+    pending.resolve(canonicalWithoutHeader);
+    await waitFor(() => expect(screen.queryByText('Saving settings')).not.toBeInTheDocument());
+
+    expect(headerValue).toHaveValue('newer-header-secret');
+    expect(screen.queryByRole('checkbox', { name: /clear saved value for header 1/i })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
+    await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledTimes(2));
+    expect(saveTranslationSettings.mock.calls[1][0].aiProfiles[0].headers).toEqual([{
+      id: 'header-1',
+      name: 'X-Workspace',
+      value: 'newer-header-secret',
+      clearValue: false,
+    }]);
+  });
+
+  it('routes a concurrently unchecked applied Header clear to its now-missing value field', async () => {
+    const initial = { ...loadedSettings, translationMode: 'ai' as const };
+    const canonicalWithoutHeader: Settings = {
+      ...initial,
+      aiProfiles: initial.aiProfiles.map((profile) => profile.id === 'profile-1'
+        ? { ...profile, headers: [] }
+        : profile),
+    };
+    const pending = deferred<Settings>();
+    getSettings.mockResolvedValue(initial);
+    saveTranslationSettings.mockReturnValue(pending.promise);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    const clear = screen.getByRole('checkbox', { name: /clear saved value for header 1/i });
+    await user.click(clear);
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
+    await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
+
+    await user.click(clear);
+    pending.resolve(canonicalWithoutHeader);
+    await waitFor(() => expect(screen.queryByText('Saving settings')).not.toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
+
+    const headerValue = await screen.findByLabelText(/header value 1/i);
+    expect(headerValue).toHaveValue('');
+    expect(headerValue).toHaveAttribute('aria-invalid', 'true');
+    await waitFor(() => expect(headerValue).toHaveFocus());
+    expect(screen.getByRole('alert')).toHaveTextContent('Header value is required.');
+    expect(saveTranslationSettings).toHaveBeenCalledOnce();
+  });
+
   it('protects the active AI profile until provider mode and clears it when that profile is deleted', async () => {
     const initial = { ...loadedSettings, translationMode: 'ai' as const };
     const canonical = {

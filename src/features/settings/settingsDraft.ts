@@ -300,13 +300,23 @@ function mergeAiProfileDraft(
   submitted: AiProfileDraft,
   canonical: AiProfileDraft,
 ): AiProfileDraft {
-  const headers = current.headers.map((currentHeader) => {
+  const headers = current.headers.reduce<AiHeaderDraft[]>((merged, currentHeader) => {
     const submittedHeader = submitted.headers.find((header) => header.id === currentHeader.id);
     const canonicalHeader = canonical.headers.find((header) => header.id === currentHeader.id);
-    return submittedHeader && canonicalHeader
-      ? mergeAiHeaderDraft(currentHeader, submittedHeader, canonicalHeader)
-      : currentHeader;
-  });
+    if (submittedHeader?.clearValue && !canonicalHeader) {
+      const changedWhileSaving = currentHeader.name !== submittedHeader.name
+        || currentHeader.value !== submittedHeader.value
+        || currentHeader.clearValue !== submittedHeader.clearValue;
+      if (changedWhileSaving) {
+        merged.push({ ...currentHeader, valueStatus: 'missing', clearValue: false });
+      }
+    } else {
+      merged.push(submittedHeader && canonicalHeader
+        ? mergeAiHeaderDraft(currentHeader, submittedHeader, canonicalHeader)
+        : currentHeader);
+    }
+    return merged;
+  }, []);
   return {
     ...canonical,
     name: current.name === submitted.name ? canonical.name : current.name,
