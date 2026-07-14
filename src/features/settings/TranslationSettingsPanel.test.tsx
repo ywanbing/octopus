@@ -689,6 +689,51 @@ describe('translation validation and focus helpers', () => {
     ]));
   });
 
+  it.each([
+    { mode: 'provider' as const, activeAiProfileId: 'profile-a' },
+    { mode: 'ai' as const, activeAiProfileId: 'profile-a' },
+  ])('accepts an unavailable stored Header on an inactive AI profile in $mode mode', ({ mode, activeAiProfileId }) => {
+    const issues = validateTranslationDraft(createDraft({
+      mode,
+      activeAiProfileId,
+      aiProfiles: [profiles[0], {
+        ...profiles[1],
+        headers: [{
+          id: 'header-unavailable',
+          name: 'X-Workspace',
+          valueStatus: 'unavailable',
+          value: '',
+          clearValue: false,
+        }],
+      }],
+    }));
+
+    expect(issues.filter((issue) => issue.kind === 'ai' && issue.headerId === 'header-unavailable')).toEqual([]);
+  });
+
+  it('requires plaintext for a Header whose stored value is actually missing', () => {
+    const issues = validateTranslationDraft(createDraft({
+      aiProfiles: [{
+        ...profiles[0],
+        headers: [{
+          id: 'header-missing',
+          name: 'X-Workspace',
+          valueStatus: 'missing',
+          value: '',
+          clearValue: false,
+        }],
+      }, profiles[1]],
+    }));
+
+    expect(issues).toContainEqual({
+      kind: 'ai',
+      profileId: 'profile-a',
+      headerId: 'header-missing',
+      code: 'header_value_required',
+      controlId: aiHeaderFieldId('profile-a', 'header-missing', 'value'),
+    });
+  });
+
   it('requires only the Header name when a configured value has an explicit clear intent', () => {
     const issues = validateTranslationDraft(createDraft({
       aiProfiles: [{

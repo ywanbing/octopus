@@ -57,6 +57,18 @@ const loadedSettings = {
   ],
 } satisfies Settings;
 
+function withUnavailableHeader(settings: Settings = loadedSettings): Settings {
+  return {
+    ...settings,
+    aiProfiles: settings.aiProfiles.map((profile) => profile.id === 'profile-1'
+      ? {
+        ...profile,
+        headers: profile.headers.map((header) => ({ ...header, valueStatus: 'unavailable' as const })),
+      }
+      : profile),
+  };
+}
+
 const stylesCss = readFileSync('src/styles.css', 'utf8') as string;
 
 function declarationFor(selector: string, property: string) {
@@ -721,6 +733,99 @@ describe('SettingsPage categorized settings', () => {
     });
     expect(client.getQueryData(['settings'])).toEqual(canonical);
     expect(client.getQueryState(['releases', 'project-a'])?.isInvalidated).toBe(true);
+  });
+
+  it('saves provider mode while preserving an unavailable Header on an inactive AI profile', async () => {
+    const initial = withUnavailableHeader();
+    getSettings.mockResolvedValue(initial);
+    saveTranslationSettings.mockResolvedValue(initial);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    await user.type(screen.getByRole('textbox', { name: /Baidu app ID/i }), '-updated');
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
+
+    await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
+    expect(saveTranslationSettings.mock.calls[0][0].aiProfiles[0].headers).toEqual([{
+      id: 'header-1',
+      name: 'X-Workspace',
+      value: null,
+      clearValue: false,
+    }]);
+  });
+
+  it('saves AI mode when only an inactive profile has an unavailable Header', async () => {
+    const initial = {
+      ...withUnavailableHeader(),
+      translationMode: 'ai' as const,
+      activeAiProfileId: 'profile-2',
+    };
+    getSettings.mockResolvedValue(initial);
+    saveTranslationSettings.mockResolvedValue(initial);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    await user.type(screen.getByRole('textbox', { name: /model name/i }), '-updated');
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
+
+    await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
+    const request = saveTranslationSettings.mock.calls[0][0];
+    expect(request).toMatchObject({ translationMode: 'ai', activeAiProfileId: 'profile-2' });
+    expect(request.aiProfiles.find((profile) => profile.id === 'profile-1')?.headers).toEqual([{
+      id: 'header-1',
+      name: 'X-Workspace',
+      value: null,
+      clearValue: false,
+    }]);
+  });
+
+  it('labels an unavailable Header distinctly and saves its plaintext replacement', async () => {
+    const initial = withUnavailableHeader();
+    getSettings.mockResolvedValue(initial);
+    saveTranslationSettings.mockResolvedValue(initial);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    await user.click(screen.getByRole('button', { name: /manage AI configurations/i }));
+    const value = screen.getByLabelText(/Header value 1/i);
+    const valueField = value.closest('label');
+    expect(valueField).not.toBeNull();
+    expect(within(valueField!).getByText(/credential status unavailable/i)).toBeInTheDocument();
+    expect(within(valueField!).queryByText(/credential configured/i)).not.toBeInTheDocument();
+    await user.type(value, 'replacement-header');
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
+
+    await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
+    expect(saveTranslationSettings.mock.calls[0][0].aiProfiles[0].headers).toEqual([{
+      id: 'header-1',
+      name: 'X-Workspace',
+      value: 'replacement-header',
+      clearValue: false,
+    }]);
+  });
+
+  it('allows explicitly clearing an unavailable Header and sends clearValue', async () => {
+    const initial = withUnavailableHeader();
+    getSettings.mockResolvedValue(initial);
+    saveTranslationSettings.mockResolvedValue(initial);
+    renderSettings();
+    const user = userEvent.setup();
+
+    await openCategory(user, 'Translation');
+    await user.click(screen.getByRole('button', { name: /manage AI configurations/i }));
+    await user.click(screen.getByRole('checkbox', { name: /clear saved value for Header 1/i }));
+    await user.click(screen.getByRole('button', { name: /save translation settings/i }));
+
+    await waitFor(() => expect(saveTranslationSettings).toHaveBeenCalledOnce());
+    expect(saveTranslationSettings.mock.calls[0][0].aiProfiles[0].headers).toEqual([{
+      id: 'header-1',
+      name: 'X-Workspace',
+      value: null,
+      clearValue: true,
+    }]);
   });
 
   it('tests the current unsaved AI profile without saving the category and preserves success focus', async () => {

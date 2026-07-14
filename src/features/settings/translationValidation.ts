@@ -128,7 +128,7 @@ export function validateTranslationDraft(value: TranslationSettingsDraft): Trans
     const duplicateHeaders = duplicateIndexes(normalizedHeaderNames);
     profile.headers.forEach((header, headerIndex) => {
       const headerName = header.name.trim();
-      const hasStoredValue = header.valueStatus === 'configured' && !header.clearValue;
+      const hasStoredValue = header.valueStatus !== 'missing' && !header.clearValue;
       const hasValueIntent = Boolean(header.value.trim()) || hasStoredValue || header.clearValue;
       if (!headerName && !hasValueIntent) return;
       if (!headerName) {

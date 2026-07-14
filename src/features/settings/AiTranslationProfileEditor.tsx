@@ -297,10 +297,12 @@ export function AiTranslationProfileEditor({
                 onChange={(event) => updateHeader(index, { value: event.target.value, clearValue: false }, valueId)}
               />
               {valueError && <span role="alert" id={`${valueId}-error`} className="settings-field__error">{validationMessage(t, valueError.code)}</span>}
-              {header.valueStatus === 'configured' && <span className="credential-status credential-status--configured">{t.credentialConfigured}</span>}
+              {header.valueStatus !== 'missing' && <span className={`credential-status credential-status--${header.valueStatus}`}>
+                {header.valueStatus === 'configured' ? t.credentialConfigured : t.credentialUnavailable}
+              </span>}
             </label>
             <button className="ai-header-row__remove" type="button" aria-label={t.removeAiHeader(headerLabel)} onClick={() => removeHeader(index)}>×</button>
-            {header.valueStatus === 'configured' && <label className="settings-check settings-check--danger ai-header-row__clear">
+            {header.valueStatus !== 'missing' && <label className="settings-check settings-check--danger ai-header-row__clear">
               <input type="checkbox" checked={header.clearValue} onChange={(event) => updateHeader(index, {
                 clearValue: event.target.checked,
                 value: event.target.checked ? '' : header.value,
