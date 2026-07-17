@@ -47,7 +47,7 @@
 - Consumes: `ProjectRecord`, `FetchResult`, `CanonicalRelease`, existing SQLite schema.
 - Produces: `Repository::apply_sync_result(&ProjectRecord, &FetchResult, &str)`, `Repository::restore_sync_state(&str, &str, Option<&SyncStateRecord>)`, and a complete `SyncStateRecord` snapshot used by Task 2.
 
-- [ ] **Step 1: Write failing state-restoration and transaction tests**
+- [x] **Step 1: Write failing state-restoration and transaction tests**
 
 Create `src-tauri/tests/sync_cancellation.rs` with these fixtures and first two tests:
 
@@ -139,7 +139,7 @@ async fn apply_sync_result_rolls_back_the_whole_batch_when_a_later_release_fails
 }
 ```
 
-- [ ] **Step 2: Run the new tests and verify RED**
+- [x] **Step 2: Run the new tests and verify RED**
 
 Run:
 
@@ -149,7 +149,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --test sync_cancellation
 
 Expected: compilation fails because `SyncStateRecord` is not `PartialEq`, lacks the full snapshot fields, and `restore_sync_state` / `apply_sync_result` do not exist.
 
-- [ ] **Step 3: Expand `SyncStateRecord` to a full, comparable snapshot**
+- [x] **Step 3: Expand `SyncStateRecord` to a full, comparable snapshot**
 
 Replace the current four-field record in `src-tauri/src/db/models.rs` with:
 
@@ -198,7 +198,7 @@ Update `Repository::get_sync_state` so its mapper fills every field with the exa
 })
 ```
 
-- [ ] **Step 4: Add exact restore semantics**
+- [x] **Step 4: Add exact restore semantics**
 
 Add this method to `impl Repository`:
 
@@ -256,7 +256,7 @@ pub async fn restore_sync_state(
 }
 ```
 
-- [ ] **Step 5: Extract connection-scoped write helpers**
+- [x] **Step 5: Extract connection-scoped write helpers**
 
 In `src-tauri/src/db/repository.rs`, import `SqliteConnection` and add three private functions outside `impl Repository`. Move the current SQL bodies into them so both existing public methods and batch sync use one implementation:
 
@@ -337,7 +337,7 @@ async fn upsert_sync_state_on(
 
 Change the existing public `upsert_release_with_assets`, `prune_releases_for_project`, and `upsert_sync_state` methods to start a transaction, call the corresponding helper, and commit. Preserve their current signatures so unrelated callers do not change.
 
-- [ ] **Step 6: Add transactional `apply_sync_result`**
+- [x] **Step 6: Add transactional `apply_sync_result`**
 
 Import `FetchResult` in `repository.rs`, then add:
 
@@ -367,7 +367,7 @@ pub async fn apply_sync_result(
 }
 ```
 
-- [ ] **Step 7: Run focused repository tests and verify GREEN**
+- [x] **Step 7: Run focused repository tests and verify GREEN**
 
 Run:
 
@@ -378,7 +378,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --test repository_persistence
 
 Expected: both test binaries pass; the forced second-release failure leaves zero committed releases.
 
-- [ ] **Step 8: Commit the repository boundary**
+- [x] **Step 8: Commit the repository boundary**
 
 ```bash
 git add src-tauri/src/db/models.rs src-tauri/src/db/repository.rs src-tauri/tests/sync_cancellation.rs
@@ -401,7 +401,7 @@ git commit -m "功能：为仓库同步增加原子写入与状态恢复"
 - Consumes: Task 1 `Repository::prepare_sync_result` / `PendingSyncResult::commit` and `Repository::restore_sync_state`.
 - Produces: `SyncManager::new()`, `SyncManager::cancel(&str)`, updated `sync_project(Uuid, &Repository, &ProviderRegistry, &dyn Clock, &SyncManager)`, Tauri `cancel_sync_project`.
 
-- [ ] **Step 1: Add failing cancellation, mutual-exclusion, and idempotency tests**
+- [x] **Step 1: Add failing cancellation, mutual-exclusion, and idempotency tests**
 
 Append to `src-tauri/tests/sync_cancellation.rs`. Use a Provider whose Future exposes entry and records Drop:
 
@@ -500,7 +500,7 @@ async fn a_second_sync_for_the_same_project_reuses_the_active_job() {
 
 Add a third test that pre-populates every sync-state field and one Release, cancels a blocking sync, then asserts the post-cancel `SyncStateRecord`, Release count, asset count, and `latest_release_id` equal the pre-sync values. This test must use the exact `release()` fixture and full-record equality established in Task 1.
 
-- [ ] **Step 2: Run cancellation tests and verify RED**
+- [x] **Step 2: Run cancellation tests and verify RED**
 
 Run:
 
@@ -510,7 +510,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --test sync_cancellation
 
 Expected: compilation fails because `SyncManager`, `SyncProjectOutcome::{Cancelled,AlreadyRunning}` and the manager parameter do not exist.
 
-- [ ] **Step 3: Add `tokio-util` and implement `SyncManager`**
+- [x] **Step 3: Add `tokio-util` and implement `SyncManager`**
 
 Add to `[dependencies]` in `src-tauri/Cargo.toml`:
 
@@ -615,7 +615,7 @@ impl SyncRegistration {
 }
 ```
 
-- [ ] **Step 4: Make `sync_project` cancellation-safe**
+- [x] **Step 4: Make `sync_project` cancellation-safe**
 
 Extend `SyncError` with an explicit restore variant:
 
@@ -711,7 +711,7 @@ async fn run_registered_sync(
 }
 ```
 
-- [ ] **Step 5: Wire the Tauri command**
+- [x] **Step 5: Wire the Tauri command**
 
 Add `sync_manager: SyncManager` to `AppState`, initialize it with `SyncManager::new()` in `run()`, and pass it to the updated `sync::sync_project` call.
 
@@ -733,11 +733,11 @@ async fn cancel_sync_project(
 
 Register `cancel_sync_project` immediately after `sync_project` in `tauri::generate_handler!`.
 
-- [ ] **Step 6: Migrate existing sync tests**
+- [x] **Step 6: Migrate existing sync tests**
 
 In `src-tauri/tests/sync_retry_state.rs`, create `let manager = SyncManager::new();` per test and pass `&manager` as the final argument to every `sync_project` call. Do not alter existing assertions for success, retries, failure, or retained last-success time.
 
-- [ ] **Step 7: Run focused Rust tests and verify GREEN**
+- [x] **Step 7: Run focused Rust tests and verify GREEN**
 
 Run:
 
@@ -749,7 +749,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --test repository_persistence
 
 Expected: all pass. The blocking Provider’s Drop flag is true after cancellation, same-project call count remains one, and the existing retry tests retain their prior values.
 
-- [ ] **Step 8: Commit backend cancellation**
+- [x] **Step 8: Commit backend cancellation**
 
 ```bash
 git add src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/src/sync/mod.rs src-tauri/src/lib.rs src-tauri/tests/sync_cancellation.rs src-tauri/tests/sync_retry_state.rs
@@ -770,7 +770,7 @@ git commit -m "功能：支持取消仓库同步任务"
 - Consumes: Task 2 Tauri command `cancel_sync_project(project_id) -> ProjectView`.
 - Produces: `cancelSyncProject(projectId): Promise<ProjectView>` and typed `MessageDictionary` cancellation strings for Task 4.
 
-- [ ] **Step 1: Write failing command and copy tests**
+- [x] **Step 1: Write failing command and copy tests**
 
 Add `cancelSyncProject` to the import list in `src/lib/commands.test.ts`, then add:
 
@@ -808,7 +808,7 @@ it('provides approved bilingual repository sync cancellation copy', () => {
 });
 ```
 
-- [ ] **Step 2: Run focused frontend tests and verify RED**
+- [x] **Step 2: Run focused frontend tests and verify RED**
 
 Run:
 
@@ -818,7 +818,7 @@ npm test -- src/lib/commands.test.ts src/i18n/messages.test.ts
 
 Expected: compilation fails because the command function and six typed messages do not exist.
 
-- [ ] **Step 3: Implement the command wrapper and messages**
+- [x] **Step 3: Implement the command wrapper and messages**
 
 Add to `src/lib/commands.ts` beside `syncProject`:
 
@@ -841,7 +841,7 @@ continueSync: string;
 
 Add the exact Chinese and English values asserted in Step 1 to the corresponding dictionaries beside `syncNow`.
 
-- [ ] **Step 4: Run focused frontend tests and verify GREEN**
+- [x] **Step 4: Run focused frontend tests and verify GREEN**
 
 Run:
 
@@ -851,7 +851,7 @@ npm test -- src/lib/commands.test.ts src/i18n/messages.test.ts
 
 Expected: both test files pass and the existing dictionary-key parity assertion remains green.
 
-- [ ] **Step 5: Commit the command boundary and copy**
+- [x] **Step 5: Commit the command boundary and copy**
 
 ```bash
 git add src/lib/commands.ts src/lib/commands.test.ts src/i18n/messages.ts src/i18n/messages.test.ts
@@ -871,7 +871,7 @@ git commit -m "功能：增加同步取消命令与双语文案"
 - Consumes: Task 3 `cancelSyncProject`, `cancelSync*` messages; existing React Query project sync mutation.
 - Produces: `ContentPage` props `canceling: boolean` and `onCancel(): Promise<void>`; one shared synchronization path for manual and post-add sync.
 
-- [ ] **Step 1: Replace the old disabled-sync test with failing confirmation behavior tests**
+- [x] **Step 1: Replace the old disabled-sync test with failing confirmation behavior tests**
 
 In `src/app/App.test.tsx`, replace `disables and relabels manual sync until the request settles` with tests that prove no command runs before confirmation and that the selected project ID is used:
 
@@ -911,7 +911,7 @@ Add a second test with `cancelSyncProject` returning a deferred Promise. Assert 
 
 Update the existing per-project pending test: replace each `同步中` disabled-button assertion with an enabled `取消同步` assertion, switch projects exactly as before, and keep the assertion that two different project IDs may have independent pending sync requests.
 
-- [ ] **Step 2: Add a failing first-auto-sync integration test**
+- [x] **Step 2: Add a failing first-auto-sync integration test**
 
 Add an App test that opens the sidebar’s add-project action, submits owner/repo, and proves the modal closes before the sync Promise settles:
 
@@ -944,7 +944,7 @@ it('closes a successful add dialog and starts its first sync through the shared 
 
 The implementation must seed the `groups` cache synchronously on add success so this test does not depend on a refetch racing the first-sync mutation.
 
-- [ ] **Step 3: Run App tests and verify RED**
+- [x] **Step 3: Run App tests and verify RED**
 
 Run:
 
@@ -954,7 +954,7 @@ npm test -- src/app/App.test.tsx
 
 Expected: old UI still shows disabled `同步中`, no confirmation dialog is rendered, and adding waits for the combined add-and-sync mutation.
 
-- [ ] **Step 4: Implement the confirmation UI in `ContentPage`**
+- [x] **Step 4: Implement the confirmation UI in `ContentPage`**
 
 Change the Ant Design import to include `Modal`, extend props, and render both context holders:
 
@@ -1006,7 +1006,7 @@ Render `{modalContextHolder}` beside `{messageContextHolder}`. Replace the toolb
 </button>
 ```
 
-- [ ] **Step 5: Wire exact-project mutations and shared first sync in `App.tsx`**
+- [x] **Step 5: Wire exact-project mutations and shared first sync in `App.tsx`**
 
 Declare `syncMutation` before `addMutation`. Its completion must invalidate by mutation variable rather than `selectedProject` captured in a closure:
 
@@ -1070,7 +1070,7 @@ onCancel={() => selectedProject
 
 Keep `onRetry` calling `syncMutation.mutate(selectedProject.id)`.
 
-- [ ] **Step 6: Run App tests and verify GREEN**
+- [x] **Step 6: Run App tests and verify GREEN**
 
 Run:
 
@@ -1081,7 +1081,7 @@ npm test -- src/features/projects/AddProjectDialog.test.tsx src/i18n/messages.te
 
 Expected: confirmation, failure feedback, independent per-project state, and first auto-sync tests pass; existing add-dialog and localization behavior remains green.
 
-- [ ] **Step 7: Verify the touched frontend and backend contracts together**
+- [x] **Step 7: Verify the touched frontend and backend contracts together**
 
 Run:
 
@@ -1092,7 +1092,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --test sync_cancellation --test 
 
 Expected: TypeScript/Vite build succeeds and all three Rust integration-test binaries pass without warnings or failures.
 
-- [ ] **Step 8: Commit the end-to-end UI behavior**
+- [x] **Step 8: Commit the end-to-end UI behavior**
 
 ```bash
 git add src/features/releases/ContentPage.tsx src/app/App.tsx src/app/App.test.tsx
