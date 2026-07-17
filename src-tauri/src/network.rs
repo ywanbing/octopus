@@ -2,7 +2,7 @@ use crate::settings::{validate_proxy_url, MirrorSetting, SettingsRecord};
 use std::time::Duration;
 
 /// Maximum total AI request duration, including reading the complete response body.
-pub const AI_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+pub const AI_REQUEST_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, thiserror::Error)]
 pub enum NetworkError {
@@ -84,6 +84,11 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::time::Duration;
+
+    #[test]
+    fn default_ai_timeout_allows_slow_long_release_translation() {
+        assert!(AI_REQUEST_TIMEOUT >= Duration::from_secs(5 * 60));
+    }
 
     #[tokio::test]
     async fn ai_client_applies_total_timeout_to_response_body() {
