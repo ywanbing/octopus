@@ -19,7 +19,7 @@ use settings::credentials::{CredentialStore, KeyringCredentialStore, RuntimeCred
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use sync::SystemClock;
+use sync::{SyncManager, SystemClock};
 use tauri::{Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::{Mutex, RwLock};
@@ -66,6 +66,7 @@ pub struct AppState {
     settings_save_lock: Arc<Mutex<()>>,
     settings_command_lock: Arc<Mutex<()>>,
     clock: Arc<dyn sync::Clock>,
+    sync_manager: SyncManager,
 }
 
 #[tauri::command]
@@ -82,7 +83,29 @@ async fn add_project(group_id: String, source: String, owner: String, repo: Stri
 async fn sync_project(project_id: String, state: tauri::State<'_, AppState>) -> Result<ProjectView, CommandError> {
     let uuid = project_id.parse().map_err(|_| CommandError::new("invalid_project_id", "项目 ID 无效"))?;
     let providers = { state.runtime.read().await.providers() };
-    let _ = sync::sync_project(uuid, &state.repo, &providers, state.clock.as_ref()).await;
+    let _ = sync::sync_project(
+        uuid,
+        &state.repo,
+        &providers,
+        state.clock.as_ref(),
+        &state.sync_manager,
+    )
+    .await;
+    state.repo.project_view(&project_id).await.map_err(Into::into)
+}
+#[tauri::command]
+async fn cancel_sync_project(
+    project_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<ProjectView, CommandError> {
+    let _: uuid::Uuid = project_id
+        .parse()
+        .map_err(|_| CommandError::new("invalid_project_id", "项目 ID 无效"))?;
+    state
+        .sync_manager
+        .cancel(&project_id)
+        .await
+        .map_err(|error| CommandError::new("cancel_sync_failed", error.to_string()))?;
     state.repo.project_view(&project_id).await.map_err(Into::into)
 }
 #[tauri::command]
@@ -295,6 +318,7 @@ pub fn run() {
                     settings_save_lock: Arc::new(Mutex::new(())),
                     settings_command_lock: Arc::new(Mutex::new(())),
                     clock: Arc::new(SystemClock),
+                    sync_manager: SyncManager::new(),
                 });
             });
             Ok(())
@@ -304,6 +328,7 @@ pub fn run() {
             create_group,
             add_project,
             sync_project,
+            cancel_sync_project,
             list_releases,
             get_release,
             move_project,

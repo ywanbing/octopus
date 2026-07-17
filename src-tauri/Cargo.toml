@@ -25,6 +25,7 @@ url = "2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "sqlite", "chrono", "uuid", "migrate"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "fs", "io-util"] }
+tokio-util = "0.7"
 async-trait = "0.1"
 keyring = { version = "4.1.4", default-features = true }
 tempfile = "3"

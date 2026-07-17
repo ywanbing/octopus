@@ -1,8 +1,14 @@
 use octopus_lib::db::repository::Repository;
-use octopus_lib::providers::{CanonicalRelease, FetchResult, SourceKind};
+use octopus_lib::providers::{CanonicalAsset, CanonicalRelease, FetchResult, ProviderError, ProviderRegistry, ReleaseProvider, SourceKind};
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::SqlitePool;
 use tempfile::TempDir;
+use async_trait::async_trait;
+use octopus_lib::sync::{sync_project, FixedClock, SyncManager, SyncProjectOutcome};
+use std::future::pending;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use tokio::sync::Notify;
 
 async fn file_repo() -> (TempDir, std::path::PathBuf, Repository) {
     let dir = tempfile::tempdir().unwrap();
@@ -26,7 +32,14 @@ fn release(tag: &str) -> CanonicalRelease {
         is_draft: false,
         is_prerelease: false,
         metadata_json: "{}".into(),
-        assets: vec![],
+        assets: vec![CanonicalAsset {
+            external_id: format!("{tag}-asset"),
+            name: format!("{tag}.zip"),
+            download_url: format!("https://example.test/{tag}.zip"),
+            content_type: Some("application/zip".into()),
+            size_bytes: Some(1024),
+            download_count: Some(7),
+        }],
     }
 }
 
@@ -164,4 +177,252 @@ async fn apply_sync_result_rolls_back_the_whole_batch_when_a_later_release_fails
         repo.get_sync_state("project", &project.id).await.unwrap(),
         None
     );
+}
+
+struct DropCounter(Arc<AtomicUsize>);
+
+impl Drop for DropCounter {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+struct BlockingProvider {
+    calls: AtomicUsize,
+    started: Notify,
+    dropped: Arc<AtomicUsize>,
+}
+
+impl BlockingProvider {
+    fn new() -> Self {
+        Self {
+            calls: AtomicUsize::new(0),
+            started: Notify::new(),
+            dropped: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
+
+#[async_trait]
+impl ReleaseProvider for BlockingProvider {
+    async fn fetch_releases(
+        &self,
+        _owner: &str,
+        _repo: &str,
+    ) -> Result<FetchResult, ProviderError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let _drop_counter = DropCounter(self.dropped.clone());
+        self.started.notify_one();
+        pending::<()>().await;
+        unreachable!()
+    }
+}
+
+#[tokio::test]
+async fn cancel_drops_the_provider_future_and_restores_a_first_sync_to_idle() {
+    let (_dir, _path, repo) = file_repo().await;
+    let group = repo.ensure_default_group().await.unwrap();
+    let project = repo
+        .add_or_move_project(&group.id, SourceKind::Github, "acme", "first")
+        .await
+        .unwrap();
+    let provider = Arc::new(BlockingProvider::new());
+    let providers = ProviderRegistry::for_tests(provider.clone(), provider.clone());
+    let manager = SyncManager::new();
+
+    let task = tokio::spawn({
+        let repo = repo.clone();
+        let providers = providers.clone();
+        let manager = manager.clone();
+        let project_id = project.id.parse().unwrap();
+        async move {
+            sync_project(
+                project_id,
+                &repo,
+                &providers,
+                &FixedClock::new("2026-07-17T03:00:00Z"),
+                &manager,
+            )
+            .await
+        }
+    });
+    provider.started.notified().await;
+    manager.cancel(&project.id).await.unwrap();
+
+    assert_eq!(task.await.unwrap().unwrap(), SyncProjectOutcome::Cancelled);
+    assert_eq!(provider.dropped.load(Ordering::SeqCst), 1);
+    assert_eq!(repo.get_sync_state("project", &project.id).await.unwrap(), None);
+    assert_eq!(
+        repo.project_view(&project.id).await.unwrap().sync_status,
+        "idle"
+    );
+}
+
+#[tokio::test]
+async fn a_second_sync_for_the_same_project_reuses_the_active_job() {
+    let (_dir, _path, repo) = file_repo().await;
+    let group = repo.ensure_default_group().await.unwrap();
+    let project = repo
+        .add_or_move_project(&group.id, SourceKind::Github, "acme", "mutex")
+        .await
+        .unwrap();
+    let provider = Arc::new(BlockingProvider::new());
+    let providers = ProviderRegistry::for_tests(provider.clone(), provider.clone());
+    let manager = SyncManager::new();
+
+    let first = tokio::spawn({
+        let repo = repo.clone();
+        let providers = providers.clone();
+        let manager = manager.clone();
+        let project_id = project.id.parse().unwrap();
+        async move {
+            sync_project(
+                project_id,
+                &repo,
+                &providers,
+                &FixedClock::new("2026-07-17T03:00:00Z"),
+                &manager,
+            )
+            .await
+        }
+    });
+    provider.started.notified().await;
+    let second = sync_project(
+        project.id.parse().unwrap(),
+        &repo,
+        &providers,
+        &FixedClock::new("2026-07-17T03:00:00Z"),
+        &manager,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(second, SyncProjectOutcome::AlreadyRunning);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    manager.cancel(&project.id).await.unwrap();
+    assert_eq!(first.await.unwrap().unwrap(), SyncProjectOutcome::Cancelled);
+    manager.cancel(&project.id).await.unwrap();
+}
+
+#[tokio::test]
+async fn cancel_restores_existing_state_release_assets_and_latest_pointer() {
+    let (_dir, _path, repo) = file_repo().await;
+    let group = repo.ensure_default_group().await.unwrap();
+    let project = repo
+        .add_or_move_project(&group.id, SourceKind::Github, "acme", "existing")
+        .await
+        .unwrap();
+    repo.upsert_release_with_assets(&project.id, &release("v0.9.0"))
+        .await
+        .unwrap();
+    repo.upsert_sync_state(
+        "project",
+        &project.id,
+        "github",
+        "retrying",
+        2,
+        Some("2026-07-16T00:00:00Z"),
+        Some("2026-07-17T01:00:00Z"),
+        Some("2026-07-17T01:02:00Z"),
+        Some("transient"),
+        Some("network"),
+        Some("etag-before"),
+        Some("modified-before"),
+        Some(503),
+    )
+    .await
+    .unwrap();
+    let state_before = repo
+        .get_sync_state("project", &project.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let release_count = repo.count_releases_for_project(&project.id).await.unwrap();
+    let asset_count = repo.count_assets_for_project(&project.id).await.unwrap();
+    let latest_release_id = repo.project_view(&project.id).await.unwrap().latest_release_id;
+    let provider = Arc::new(BlockingProvider::new());
+    let providers = ProviderRegistry::for_tests(provider.clone(), provider.clone());
+    let manager = SyncManager::new();
+
+    let task = tokio::spawn({
+        let repo = repo.clone();
+        let providers = providers.clone();
+        let manager = manager.clone();
+        let project_id = project.id.parse().unwrap();
+        async move {
+            sync_project(
+                project_id,
+                &repo,
+                &providers,
+                &FixedClock::new("2026-07-17T03:00:00Z"),
+                &manager,
+            )
+            .await
+        }
+    });
+    provider.started.notified().await;
+    manager.cancel(&project.id).await.unwrap();
+    assert_eq!(task.await.unwrap().unwrap(), SyncProjectOutcome::Cancelled);
+
+    assert_eq!(
+        repo.get_sync_state("project", &project.id)
+            .await
+            .unwrap(),
+        Some(state_before)
+    );
+    assert_eq!(
+        repo.count_releases_for_project(&project.id).await.unwrap(),
+        release_count
+    );
+    assert_eq!(
+        repo.count_assets_for_project(&project.id).await.unwrap(),
+        asset_count
+    );
+    assert_eq!(
+        repo.project_view(&project.id).await.unwrap().latest_release_id,
+        latest_release_id
+    );
+}
+
+#[tokio::test]
+async fn different_projects_can_sync_concurrently() {
+    let (_dir, _path, repo) = file_repo().await;
+    let group = repo.ensure_default_group().await.unwrap();
+    let first_project = repo
+        .add_or_move_project(&group.id, SourceKind::Github, "acme", "one")
+        .await
+        .unwrap();
+    let second_project = repo
+        .add_or_move_project(&group.id, SourceKind::Github, "acme", "two")
+        .await
+        .unwrap();
+    let provider = Arc::new(BlockingProvider::new());
+    let providers = ProviderRegistry::for_tests(provider.clone(), provider.clone());
+    let manager = SyncManager::new();
+
+    let spawn_sync = |project_id: String| {
+        let repo = repo.clone();
+        let providers = providers.clone();
+        let manager = manager.clone();
+        tokio::spawn(async move {
+            sync_project(
+                project_id.parse().unwrap(),
+                &repo,
+                &providers,
+                &FixedClock::new("2026-07-17T03:00:00Z"),
+                &manager,
+            )
+            .await
+        })
+    };
+    let first = spawn_sync(first_project.id.clone());
+    provider.started.notified().await;
+    let second = spawn_sync(second_project.id.clone());
+    provider.started.notified().await;
+
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+    manager.cancel(&first_project.id).await.unwrap();
+    manager.cancel(&second_project.id).await.unwrap();
+    assert_eq!(first.await.unwrap().unwrap(), SyncProjectOutcome::Cancelled);
+    assert_eq!(second.await.unwrap().unwrap(), SyncProjectOutcome::Cancelled);
 }
