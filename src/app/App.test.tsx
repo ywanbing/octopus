@@ -433,34 +433,59 @@ describe('reading-first workbench redesign', () => {
     expect(screen.getByText('已同步', { selector: '.project-toolbar__status' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '立即同步' })).toBeInTheDocument();
   });
-  it('disables and relabels manual sync until the request settles', async () => {
+  it('requires confirmation before canceling the current project sync', async () => {
     const syncRequest = (Promise as PromiseWithResolversConstructor).withResolvers<ProjectView>();
     const syncProject = vi.spyOn(commands, 'syncProject').mockReturnValueOnce(syncRequest.promise);
+    const cancelSync = vi.spyOn(commands, 'cancelSyncProject').mockResolvedValue({
+      id: 'github', groupId: 'desktop', source: 'github', owner: 'cli', repo: 'cli',
+      displayName: 'cli/cli', repoUrl: 'https://github.com/cli/cli', syncStatus: 'ready',
+      syncMessage: null, lastSuccessAt: '2026-06-30T08:15:00Z', latestReleaseId: 'gh-rel',
+    });
     renderApp();
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole('button', { name: '立即同步' }));
-
-    const syncingButton = await screen.findByRole('button', { name: '同步中' });
-    expect(syncingButton).toBeDisabled();
-    expect(syncProject).toHaveBeenCalledTimes(1);
     expect(syncProject).toHaveBeenCalledWith('github');
-    await user.click(syncingButton);
-    expect(syncProject).toHaveBeenCalledTimes(1);
+    await user.click(await screen.findByRole('button', { name: '取消同步' }));
+    expect(cancelSync).not.toHaveBeenCalled();
+    expect(screen.getByText('将停止本次同步，已有版本数据和上次同步时间不会改变。')).toBeInTheDocument();
+
+    let dialog = screen.getByRole('dialog', { name: '确认取消同步？' });
+    await user.click(within(dialog).getByRole('button', { name: '继续同步' }));
+    expect(cancelSync).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: '取消同步' }));
+    dialog = await screen.findByRole('dialog', { name: '确认取消同步？' });
+    await user.click(within(dialog).getByRole('button', { name: '取消同步' }));
+    await waitFor(() => expect(cancelSync).toHaveBeenCalledWith('github'));
 
     syncRequest.resolve({
-      id: 'github',
-      groupId: 'desktop',
-      source: 'github',
-      owner: 'cli',
-      repo: 'cli',
-      displayName: 'cli/cli',
-      repoUrl: 'https://github.com/cli/cli',
-      syncStatus: 'ready',
-      syncMessage: null,
-      lastSuccessAt: '2026-06-30T08:15:00Z',
-      latestReleaseId: 'gh-rel',
+      id: 'github', groupId: 'desktop', source: 'github', owner: 'cli', repo: 'cli',
+      displayName: 'cli/cli', repoUrl: 'https://github.com/cli/cli', syncStatus: 'ready',
+      syncMessage: null, lastSuccessAt: '2026-06-30T08:15:00Z', latestReleaseId: 'gh-rel',
     });
+    await waitFor(() => expect(screen.getByRole('button', { name: '立即同步' })).toBeEnabled());
+  });
+
+  it('prevents duplicate cancellation and reports a cancellation failure', async () => {
+    const syncRequest = (Promise as PromiseWithResolversConstructor).withResolvers<ProjectView>();
+    const cancelRequest = (Promise as PromiseWithResolversConstructor).withResolvers<ProjectView>();
+    vi.spyOn(commands, 'syncProject').mockReturnValueOnce(syncRequest.promise);
+    vi.spyOn(commands, 'cancelSyncProject').mockReturnValueOnce(cancelRequest.promise);
+    renderApp();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: '立即同步' }));
+    await user.click(await screen.findByRole('button', { name: '取消同步' }));
+    const dialog = await screen.findByRole('dialog', { name: '确认取消同步？' });
+    await user.click(within(dialog).getByRole('button', { name: '取消同步' }));
+
+    expect(await screen.findByRole('button', { name: '正在取消同步…' })).toBeDisabled();
+    cancelRequest.reject(new Error('cancel failed'));
+    expect(await screen.findByText('取消同步失败，请重试。')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '取消同步' })).toBeEnabled();
+
+    syncRequest.reject(new Error('sync stopped'));
     await waitFor(() => expect(screen.getByRole('button', { name: '立即同步' })).toBeEnabled());
   });
 
@@ -470,13 +495,13 @@ describe('reading-first workbench redesign', () => {
     renderApp();
 
     await userEvent.click(await screen.findByRole('button', { name: '立即同步' }));
-    expect(await screen.findByRole('button', { name: '同步中' })).toBeDisabled();
+    expect(await screen.findByRole('button', { name: '取消同步' })).toBeEnabled();
 
     syncRequest.reject(new Error('sync failed'));
     await waitFor(() => expect(screen.getByRole('button', { name: '立即同步' })).toBeEnabled());
   });
 
-  it('keeps each project disabled while its own sync remains pending', async () => {
+  it('keeps each project cancelable while its own sync remains pending', async () => {
     const githubSync = (Promise as PromiseWithResolversConstructor).withResolvers<ProjectView>();
     const giteeSync = (Promise as PromiseWithResolversConstructor).withResolvers<ProjectView>();
     const syncProject = vi.spyOn(commands, 'syncProject')
@@ -486,16 +511,16 @@ describe('reading-first workbench redesign', () => {
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole('button', { name: '立即同步' }));
-    expect(await screen.findByRole('button', { name: '同步中' })).toBeDisabled();
+    expect(await screen.findByRole('button', { name: '取消同步' })).toBeEnabled();
 
     await user.click(screen.getByRole('button', { name: /mindspore\/mindspore/ }));
     await screen.findByText('Gitee release body');
     await user.click(screen.getByRole('button', { name: '立即同步' }));
-    expect(await screen.findByRole('button', { name: '同步中' })).toBeDisabled();
+    expect(await screen.findByRole('button', { name: '取消同步' })).toBeEnabled();
     expect(syncProject).toHaveBeenNthCalledWith(2, 'gitee');
 
     await user.click(screen.getByRole('button', { name: /cli\/cli/ }));
-    expect(await screen.findByRole('button', { name: '同步中' })).toBeDisabled();
+    expect(await screen.findByRole('button', { name: '取消同步' })).toBeEnabled();
     expect(syncProject).toHaveBeenCalledTimes(2);
 
     githubSync.resolve({
@@ -508,6 +533,35 @@ describe('reading-first workbench redesign', () => {
       displayName: 'mindspore/mindspore', repoUrl: 'https://gitee.com/mindspore/mindspore', syncStatus: 'ready',
       syncMessage: null, lastSuccessAt: '2026-06-30T08:15:00Z', latestReleaseId: 'gt-rel',
     });
+    await waitFor(() => expect(screen.getByRole('button', { name: '立即同步' })).toBeEnabled());
+  });
+  it('closes a successful add dialog and starts its first sync through the shared project mutation', async () => {
+    const created: ProjectView = {
+      id: 'new-project', groupId: 'desktop', source: 'github', owner: 'acme', repo: 'new-repo',
+      displayName: 'acme/new-repo', repoUrl: 'https://github.com/acme/new-repo', syncStatus: 'idle',
+      syncMessage: null, lastSuccessAt: null, latestReleaseId: null,
+    };
+    const existingGroups = await commands.listGroups();
+    (commands.listGroups as Mock)
+      .mockResolvedValueOnce(existingGroups)
+      .mockResolvedValue([{ ...existingGroups[0], projects: [...existingGroups[0].projects, created] }]);
+    vi.spyOn(commands, 'addProject').mockResolvedValue(created);
+    const firstSync = (Promise as PromiseWithResolversConstructor).withResolvers<ProjectView>();
+    const syncProject = vi.spyOn(commands, 'syncProject').mockReturnValueOnce(firstSync.promise);
+    renderApp();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: '添加项目' }));
+    await user.type(screen.getByLabelText('Owner'), 'acme');
+    await user.type(screen.getByLabelText('Repo'), 'new-repo');
+    await user.click(screen.getByRole('button', { name: '添加并同步' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '添加项目' })).not.toBeInTheDocument());
+    expect(syncProject).toHaveBeenCalledWith('new-project');
+    expect(await screen.findByRole('button', { name: /acme\/new-repo/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '取消同步' })).toBeEnabled();
+
+    firstSync.resolve({ ...created, syncStatus: 'ready', lastSuccessAt: '2026-07-17T04:00:00Z' });
     await waitFor(() => expect(screen.getByRole('button', { name: '立即同步' })).toBeEnabled());
   });
   it('keeps populated project navigation discoverable when release loading fails', async () => {

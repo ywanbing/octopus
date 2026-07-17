@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { message } from 'antd';
+import { message, Modal } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import { cacheDownloadCommandResult } from '../downloads/downloadQueries';
 import { useI18n } from '../../i18n/I18nProvider';
@@ -14,8 +14,10 @@ type Props = {
   releases: ReleaseView[];
   selectedReleaseId: string | null;
   syncing: boolean;
+  canceling: boolean;
   onSelectRelease(release: ReleaseView): void;
   onRetry(): void;
+  onCancel(): Promise<void>;
 };
 
 type TranslationResultError = { code: 'translation_source_changed' | 'translation_failed' };
@@ -26,9 +28,10 @@ function releaseFingerprint(release: ReleaseView | null): string {
     : '';
 }
 
-export function ContentPage({ project, releases, selectedReleaseId, syncing, onSelectRelease, onRetry }: Props) {
+export function ContentPage({ project, releases, selectedReleaseId, syncing, canceling, onSelectRelease, onRetry, onCancel }: Props) {
   const { t, formatDate, formatDateTime, formatNumber } = useI18n();
   const [messageApi, messageContextHolder] = message.useMessage();
+  const [modalApi, modalContextHolder] = Modal.useModal();
   const selectedRelease = releases.find((release) => release.id === selectedReleaseId) ?? null;
   const queryClient = useQueryClient();
   const [showTranslation, setShowTranslation] = useState(false);
@@ -80,6 +83,23 @@ export function ContentPage({ project, releases, selectedReleaseId, syncing, onS
     translationMutation.reset();
   }, [selectedReleaseFingerprint]);
 
+  const confirmCancel = () => {
+    modalApi.confirm({
+      title: t.cancelSyncTitle,
+      content: t.cancelSyncDescription,
+      okText: t.cancelSync,
+      cancelText: t.continueSync,
+      okButtonProps: { danger: true },
+      async onOk() {
+        try {
+          await onCancel();
+        } catch {
+          messageApi.error(t.cancelSyncFailed);
+        }
+      },
+    });
+  };
+
   if (!project) {
     return <section className="content-page content-page--empty" data-testid="content-page">
       <h2>{t.selectProject}</h2>
@@ -91,6 +111,7 @@ export function ContentPage({ project, releases, selectedReleaseId, syncing, onS
 
   return <section className="content-page" data-testid="content-page" aria-label={t.projectReleaseContent}>
     {messageContextHolder}
+    {modalContextHolder}
     <header className="project-toolbar">
       <div className="project-toolbar__repository">
         <strong>{project.displayName}</strong>
@@ -101,9 +122,9 @@ export function ContentPage({ project, releases, selectedReleaseId, syncing, onS
         <span aria-hidden="true"> · </span>
         <span>{t.lastSynced(project.lastSuccessAt ? formatDateTime(project.lastSuccessAt) : t.neverSynced)}</span>
       </span>
-      <button type="button" disabled={syncing} onClick={onRetry}>
-        {syncing ? t.syncStatus.syncing : t.syncNow}
-      </button>
+      {syncing ? <button type="button" disabled={canceling} onClick={confirmCancel}>
+        {canceling ? t.cancelingSync : t.cancelSync}
+      </button> : <button type="button" onClick={onRetry}>{t.syncNow}</button>}
 
     </header>
 

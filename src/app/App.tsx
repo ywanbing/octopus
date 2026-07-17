@@ -12,12 +12,13 @@ import { SettingsPage } from '../features/settings/SettingsPage';
 import { Sidebar } from '../features/sidebar/Sidebar';
 import { useI18n } from '../i18n/I18nProvider';
 import * as commands from '../lib/commands';
-import type { ProjectView, ReleaseView, SourceKind } from '../models/release';
+import type { GroupView, ProjectView, ReleaseView, SourceKind } from '../models/release';
 import { AppNavigation, type AppView } from './AppNavigation';
 
 type UiState = { selectedProjectId: string | null; selectedReleaseId: string | null; setProject(id: string): void; setRelease(id: string): void; reset(): void };
 const useUi = create<UiState>((set) => ({ selectedProjectId: null, selectedReleaseId: null, setProject: (id) => set({ selectedProjectId: id, selectedReleaseId: null }), setRelease: (id) => set({ selectedReleaseId: id }), reset: () => set({ selectedProjectId: null, selectedReleaseId: null }) }));
 const syncProjectMutationKey = ['sync-project'] as const;
+const cancelSyncProjectMutationKey = ['cancel-sync-project'] as const;
 
 export function App() {
   const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
@@ -62,10 +63,40 @@ function AppShell() {
   }, [groupsQuery.isSuccess, groups.length]);
 
   const createGroupMutation = useMutation({ mutationFn: (name: string) => commands.createGroup(name.trim()), onSuccess: async () => { await qc.invalidateQueries({ queryKey: ['groups'] }); } });
-  const addMutation = useMutation({ mutationFn: async (input: { groupId: string; source: SourceKind; owner: string; repo: string }) => { const project = await commands.addProject(input.groupId, input.source, input.owner, input.repo); await commands.syncProject(project.id); return project; }, onSuccess: async (project) => { await qc.invalidateQueries({ queryKey: ['groups'] }); ui.setProject(project.id); } });
-  const syncMutation = useMutation({ mutationKey: syncProjectMutationKey, mutationFn: (projectId: string) => commands.syncProject(projectId), onSuccess: async () => { await qc.invalidateQueries({ queryKey: ['groups'] }); await qc.invalidateQueries({ queryKey: ['releases', selectedProject?.id] }); } });
+  const syncMutation = useMutation({
+    mutationKey: syncProjectMutationKey,
+    mutationFn: (projectId: string) => commands.syncProject(projectId),
+    onSuccess: async (_project, projectId) => {
+      await qc.invalidateQueries({ queryKey: ['groups'] });
+      await qc.invalidateQueries({ queryKey: ['releases', projectId] });
+    },
+  });
+  const addMutation = useMutation({
+    mutationFn: (input: { groupId: string; source: SourceKind; owner: string; repo: string }) => commands.addProject(input.groupId, input.source, input.owner, input.repo),
+    onSuccess: (project) => {
+      qc.setQueryData<GroupView[]>(['groups'], (current = []) => current.map((group) => group.id === project.groupId && !group.projects.some(({ id }) => id === project.id)
+        ? { ...group, projects: [...group.projects, project] }
+        : group));
+      ui.setProject(project.id);
+      setAdding(false);
+      syncMutation.mutate(project.id);
+      void qc.invalidateQueries({ queryKey: ['groups'] });
+    },
+  });
+  const cancelSyncMutation = useMutation({
+    mutationKey: cancelSyncProjectMutationKey,
+    mutationFn: (projectId: string) => commands.cancelSyncProject(projectId),
+    onSuccess: async (_project, projectId) => {
+      await qc.invalidateQueries({ queryKey: ['groups'] });
+      await qc.invalidateQueries({ queryKey: ['releases', projectId] });
+    },
+  });
   const selectedProjectIsSyncing = useIsMutating({
     mutationKey: syncProjectMutationKey,
+    predicate: (mutation) => mutation.state.variables === selectedProject?.id,
+  }) > 0;
+  const selectedProjectIsCanceling = useIsMutating({
+    mutationKey: cancelSyncProjectMutationKey,
     predicate: (mutation) => mutation.state.variables === selectedProject?.id,
   }) > 0;
 
@@ -79,8 +110,10 @@ function AppShell() {
                 releases={releases}
                 selectedReleaseId={selectedRelease?.id ?? null}
                 syncing={selectedProjectIsSyncing}
+                canceling={selectedProjectIsCanceling}
                 onSelectRelease={(release: ReleaseView) => ui.setRelease(release.id)}
                 onRetry={() => selectedProject && syncMutation.mutate(selectedProject.id)}
+                onCancel={() => selectedProject ? cancelSyncMutation.mutateAsync(selectedProject.id).then(() => undefined) : Promise.resolve()}
               />;
 
 
