@@ -74,9 +74,18 @@ function AppShell() {
   const addMutation = useMutation({
     mutationFn: (input: { groupId: string; source: SourceKind; owner: string; repo: string }) => commands.addProject(input.groupId, input.source, input.owner, input.repo),
     onSuccess: (project) => {
-      qc.setQueryData<GroupView[]>(['groups'], (current = []) => current.map((group) => group.id === project.groupId && !group.projects.some(({ id }) => id === project.id)
-        ? { ...group, projects: [...group.projects, project] }
-        : group));
+      qc.setQueryData<GroupView[]>(['groups'], (current = []) => current.map((group) => {
+        const existingIndex = group.projects.findIndex(({ id }) => id === project.id);
+        if (group.id === project.groupId) {
+          if (existingIndex < 0) return { ...group, projects: [...group.projects, project] };
+          const projects = [...group.projects];
+          projects[existingIndex] = project;
+          return { ...group, projects };
+        }
+        return existingIndex < 0
+          ? group
+          : { ...group, projects: group.projects.filter(({ id }) => id !== project.id) };
+      }));
       ui.setProject(project.id);
       setAdding(false);
       syncMutation.mutate(project.id);

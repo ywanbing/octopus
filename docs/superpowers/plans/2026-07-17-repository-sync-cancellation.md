@@ -4,7 +4,7 @@
 
 **Goal:** 让用户能够在确认后真正取消手动同步和新增仓库后的首次自动同步，并原子恢复同步前的仓库状态与 Release 数据。
 
-**Architecture:** Rust 侧以 `SyncManager` 按 `project_id` 管理取消令牌和完成通知；同步 Future 与令牌通过有偏 `tokio::select!` 竞争。Provider 结果通过单个 SQLx 事务写入，取消时丢弃 Future 触发回滚，再恢复完整 `sync_state` 快照。React 侧将同步按钮切换为带确认框的取消入口，首次自动同步复用相同 mutation。
+**Architecture:** Rust 侧以 `SyncManager` 按 `project_id` 管理取消令牌、提交阶段锁、可重试恢复上下文和完成通知；Provider 请求与未提交 SQLx 事务分别和取消令牌通过有偏 `tokio::select!` 竞争，提交阶段锁线性化“接受取消”与“开始提交”。取消时丢弃 Future 触发回滚并恢复完整 `sync_state` 快照，恢复失败则保留活动任务供再次取消。React 侧将同步按钮切换为带确认框的取消入口，首次自动同步复用相同 mutation。
 
 **Tech Stack:** Rust 2021、Tokio、tokio-util `CancellationToken`、SQLx/SQLite、Tauri 2、React 18、TypeScript、TanStack Query 5、Ant Design 5、Vitest/Testing Library。
 
@@ -23,8 +23,8 @@
 ## File Map
 
 - `src-tauri/src/db/models.rs`：将 `SyncStateRecord` 扩展为可完整恢复的数据库快照。
-- `src-tauri/src/db/repository.rs`：提供完整状态恢复、事务化批量同步写入，并让现有单条写入复用同一组 SQL helper。
-- `src-tauri/src/sync/mod.rs`：实现 `SyncManager`、同步互斥、取消竞争和恢复逻辑。
+- `src-tauri/src/db/repository.rs`：提供完整状态恢复、可暂存后提交的事务化批量同步写入，并让现有批量写入复用同一事务实现。
+- `src-tauri/src/sync/mod.rs`：实现 `SyncManager`、同步互斥、取消/提交线性化和可重试恢复逻辑。
 - `src-tauri/src/lib.rs`：把管理器注入 `AppState`，暴露 `cancel_sync_project` 并注册命令。
 - `src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`：增加直接使用的 `tokio-util` 依赖并锁定版本。
 - `src-tauri/tests/sync_cancellation.rs`：覆盖事务原子性、真实 Future 取消、状态恢复、互斥和幂等。
@@ -398,7 +398,7 @@ git commit -m "功能：为仓库同步增加原子写入与状态恢复"
 - Modify: `src-tauri/tests/sync_retry_state.rs`
 
 **Interfaces:**
-- Consumes: Task 1 `Repository::apply_sync_result` and `Repository::restore_sync_state`.
+- Consumes: Task 1 `Repository::prepare_sync_result` / `PendingSyncResult::commit` and `Repository::restore_sync_state`.
 - Produces: `SyncManager::new()`, `SyncManager::cancel(&str)`, updated `sync_project(Uuid, &Repository, &ProviderRegistry, &dyn Clock, &SyncManager)`, Tauri `cancel_sync_project`.
 
 - [ ] **Step 1: Add failing cancellation, mutual-exclusion, and idempotency tests**

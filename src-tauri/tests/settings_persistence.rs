@@ -27,7 +27,7 @@ const HEADER_ONE_ID: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const HEADER_TWO_ID: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
 #[tokio::test]
-async fn migration_0002_creates_singleton_defaults_and_four_provider_rows() {
+async fn migrations_create_singleton_defaults_builtin_mirror_and_four_provider_rows() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("octopus.sqlite");
     let repo = Repository::new_file(&path).await.unwrap();
@@ -36,7 +36,16 @@ async fn migration_0002_creates_singleton_defaults_and_four_provider_rows() {
     assert_eq!(sqlite_singleton_row_count(&path).await, 1);
 
     assert_eq!(settings.proxy_url, None);
-    assert!(settings.mirrors.is_empty());
+    assert_eq!(
+        settings.mirrors,
+        vec![MirrorSetting {
+            id: "builtin-github-accelerator".into(),
+            name: "GitHub 加速".into(),
+            url_template: "https://gh-proxy.com/{url}".into(),
+            enabled: true,
+            sort_order: 0,
+        }]
+    );
     assert_eq!(settings.download_directory, None);
     assert_eq!(sqlite_download_directory(&path).await, None);
     assert_eq!(

@@ -1,13 +1,16 @@
+use async_trait::async_trait;
 use octopus_lib::db::repository::Repository;
-use octopus_lib::providers::{CanonicalAsset, CanonicalRelease, FetchResult, ProviderError, ProviderRegistry, ReleaseProvider, SourceKind};
+use octopus_lib::providers::{
+    CanonicalAsset, CanonicalRelease, FetchResult, ProviderError, ProviderRegistry,
+    ReleaseProvider, SourceKind,
+};
+use octopus_lib::sync::{sync_project, FixedClock, SyncManager, SyncProjectOutcome};
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::SqlitePool;
-use tempfile::TempDir;
-use async_trait::async_trait;
-use octopus_lib::sync::{sync_project, FixedClock, SyncManager, SyncProjectOutcome};
 use std::future::pending;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use tempfile::TempDir;
 use tokio::sync::Notify;
 
 async fn file_repo() -> (TempDir, std::path::PathBuf, Repository) {
@@ -105,18 +108,7 @@ async fn restore_sync_state_reinstates_every_column_and_deletes_a_new_state() {
         .await
         .unwrap();
     repo.upsert_sync_state(
-        "project",
-        &fresh.id,
-        "github",
-        "syncing",
-        0,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
+        "project", &fresh.id, "github", "syncing", 0, None, None, None, None, None, None, None,
         None,
     )
     .await
@@ -161,9 +153,7 @@ async fn apply_sync_result_rolls_back_the_whole_batch_when_a_later_release_fails
         .await
         .is_err());
     assert_eq!(
-        repo.count_releases_for_project(&project.id)
-            .await
-            .unwrap(),
+        repo.count_releases_for_project(&project.id).await.unwrap(),
         0
     );
     assert_eq!(
@@ -251,7 +241,10 @@ async fn cancel_drops_the_provider_future_and_restores_a_first_sync_to_idle() {
 
     assert_eq!(task.await.unwrap().unwrap(), SyncProjectOutcome::Cancelled);
     assert_eq!(provider.dropped.load(Ordering::SeqCst), 1);
-    assert_eq!(repo.get_sync_state("project", &project.id).await.unwrap(), None);
+    assert_eq!(
+        repo.get_sync_state("project", &project.id).await.unwrap(),
+        None
+    );
     assert_eq!(
         repo.project_view(&project.id).await.unwrap().sync_status,
         "idle"
@@ -339,7 +332,11 @@ async fn cancel_restores_existing_state_release_assets_and_latest_pointer() {
         .unwrap();
     let release_count = repo.count_releases_for_project(&project.id).await.unwrap();
     let asset_count = repo.count_assets_for_project(&project.id).await.unwrap();
-    let latest_release_id = repo.project_view(&project.id).await.unwrap().latest_release_id;
+    let latest_release_id = repo
+        .project_view(&project.id)
+        .await
+        .unwrap()
+        .latest_release_id;
     let provider = Arc::new(BlockingProvider::new());
     let providers = ProviderRegistry::for_tests(provider.clone(), provider.clone());
     let manager = SyncManager::new();
@@ -365,9 +362,7 @@ async fn cancel_restores_existing_state_release_assets_and_latest_pointer() {
     assert_eq!(task.await.unwrap().unwrap(), SyncProjectOutcome::Cancelled);
 
     assert_eq!(
-        repo.get_sync_state("project", &project.id)
-            .await
-            .unwrap(),
+        repo.get_sync_state("project", &project.id).await.unwrap(),
         Some(state_before)
     );
     assert_eq!(
@@ -379,7 +374,10 @@ async fn cancel_restores_existing_state_release_assets_and_latest_pointer() {
         asset_count
     );
     assert_eq!(
-        repo.project_view(&project.id).await.unwrap().latest_release_id,
+        repo.project_view(&project.id)
+            .await
+            .unwrap()
+            .latest_release_id,
         latest_release_id
     );
 }
@@ -424,5 +422,185 @@ async fn different_projects_can_sync_concurrently() {
     manager.cancel(&first_project.id).await.unwrap();
     manager.cancel(&second_project.id).await.unwrap();
     assert_eq!(first.await.unwrap().unwrap(), SyncProjectOutcome::Cancelled);
-    assert_eq!(second.await.unwrap().unwrap(), SyncProjectOutcome::Cancelled);
+    assert_eq!(
+        second.await.unwrap().unwrap(),
+        SyncProjectOutcome::Cancelled
+    );
+}
+
+struct ReturningProvider {
+    started: Notify,
+    release_count: usize,
+}
+
+#[async_trait]
+impl ReleaseProvider for ReturningProvider {
+    async fn fetch_releases(
+        &self,
+        _owner: &str,
+        _repo: &str,
+    ) -> Result<FetchResult, ProviderError> {
+        self.started.notify_one();
+        Ok(FetchResult {
+            releases: (0..self.release_count)
+                .map(|index| release(&format!("v{index}.0.0")))
+                .collect(),
+            etag: Some("etag-after".into()),
+            last_modified: None,
+            http_status: 200,
+        })
+    }
+}
+
+#[tokio::test]
+async fn cancel_after_the_provider_result_rolls_back_the_uncommitted_batch() {
+    let (_dir, _path, repo) = file_repo().await;
+    let group = repo.ensure_default_group().await.unwrap();
+    let project = repo
+        .add_or_move_project(&group.id, SourceKind::Github, "acme", "completed")
+        .await
+        .unwrap();
+    let provider = Arc::new(ReturningProvider {
+        started: Notify::new(),
+        release_count: 64,
+    });
+    let providers = ProviderRegistry::for_tests(provider.clone(), provider.clone());
+    let manager = SyncManager::new();
+    let task = tokio::spawn({
+        let repo = repo.clone();
+        let providers = providers.clone();
+        let manager = manager.clone();
+        let project_id = project.id.parse().unwrap();
+        async move {
+            sync_project(
+                project_id,
+                &repo,
+                &providers,
+                &FixedClock::new("2026-07-17T05:00:00Z"),
+                &manager,
+            )
+            .await
+        }
+    });
+
+    provider.started.notified().await;
+    manager.cancel(&project.id).await.unwrap();
+
+    assert_eq!(task.await.unwrap().unwrap(), SyncProjectOutcome::Cancelled);
+    assert_eq!(
+        repo.count_releases_for_project(&project.id).await.unwrap(),
+        0
+    );
+    assert_eq!(
+        repo.get_sync_state("project", &project.id).await.unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_failed_cancellation_restore_can_be_retried() {
+    let (_dir, path, repo) = file_repo().await;
+    let group = repo.ensure_default_group().await.unwrap();
+    let project = repo
+        .add_or_move_project(&group.id, SourceKind::Github, "acme", "retry-cleanup")
+        .await
+        .unwrap();
+    let provider = Arc::new(BlockingProvider::new());
+    let providers = ProviderRegistry::for_tests(provider.clone(), provider.clone());
+    let manager = SyncManager::new();
+    let task = tokio::spawn({
+        let repo = repo.clone();
+        let providers = providers.clone();
+        let manager = manager.clone();
+        let project_id = project.id.parse().unwrap();
+        async move {
+            sync_project(
+                project_id,
+                &repo,
+                &providers,
+                &FixedClock::new("2026-07-17T05:00:00Z"),
+                &manager,
+            )
+            .await
+        }
+    });
+    provider.started.notified().await;
+
+    let test_pool = SqlitePool::connect_with(SqliteConnectOptions::new().filename(&path))
+        .await
+        .unwrap();
+    sqlx::query(&format!(
+        "CREATE TRIGGER reject_sync_restore BEFORE DELETE ON sync_state \
+         WHEN OLD.entity_id='{}' BEGIN SELECT RAISE(ABORT, 'forced restore failure'); END",
+        project.id
+    ))
+    .execute(&test_pool)
+    .await
+    .unwrap();
+
+    assert!(manager.cancel(&project.id).await.is_err());
+    assert!(
+        !task.is_finished(),
+        "sync must remain active while cleanup is retryable"
+    );
+    sqlx::query("DROP TRIGGER reject_sync_restore")
+        .execute(&test_pool)
+        .await
+        .unwrap();
+    manager.cancel(&project.id).await.unwrap();
+
+    assert!(task.await.unwrap().is_err());
+    assert_eq!(
+        repo.get_sync_state("project", &project.id).await.unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn cancel_returns_only_after_the_registration_is_removed() {
+    let (_dir, _path, repo) = file_repo().await;
+    let group = repo.ensure_default_group().await.unwrap();
+    let project = repo
+        .add_or_move_project(&group.id, SourceKind::Github, "acme", "restart")
+        .await
+        .unwrap();
+    let provider = Arc::new(BlockingProvider::new());
+    let providers = ProviderRegistry::for_tests(provider.clone(), provider.clone());
+    let manager = SyncManager::new();
+    let spawn_sync = || {
+        let repo = repo.clone();
+        let providers = providers.clone();
+        let manager = manager.clone();
+        let project_id = project.id.parse().unwrap();
+        tokio::spawn(async move {
+            sync_project(
+                project_id,
+                &repo,
+                &providers,
+                &FixedClock::new("2026-07-17T06:00:00Z"),
+                &manager,
+            )
+            .await
+        })
+    };
+
+    let first = spawn_sync();
+    provider.started.notified().await;
+    manager.cancel(&project.id).await.unwrap();
+
+    let second = spawn_sync();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        provider.started.notified(),
+    )
+    .await
+    .expect("a new sync should register immediately after cancellation resolves");
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+
+    manager.cancel(&project.id).await.unwrap();
+    assert_eq!(first.await.unwrap().unwrap(), SyncProjectOutcome::Cancelled);
+    assert_eq!(
+        second.await.unwrap().unwrap(),
+        SyncProjectOutcome::Cancelled
+    );
 }

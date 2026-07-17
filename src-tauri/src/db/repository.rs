@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256, Sha384};
 use sqlx::{
     migrate::Migrator,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
-    Row, SqliteConnection, SqlitePool,
+    Row, Sqlite, SqliteConnection, SqlitePool, Transaction,
 };
 use std::path::{Path, PathBuf};
 use tauri::Manager;
@@ -108,6 +108,17 @@ pub enum RepositoryError {
 #[derive(Clone)]
 pub struct Repository {
     pool: SqlitePool,
+}
+
+pub struct PendingSyncResult {
+    transaction: Transaction<'static, Sqlite>,
+}
+
+impl PendingSyncResult {
+    pub async fn commit(self) -> Result<(), RepositoryError> {
+        self.transaction.commit().await?;
+        Ok(())
+    }
 }
 
 impl Repository {
@@ -340,6 +351,18 @@ impl Repository {
         result: &FetchResult,
         synced_at: &str,
     ) -> Result<(), RepositoryError> {
+        self.prepare_sync_result(project, result, synced_at)
+            .await?
+            .commit()
+            .await
+    }
+
+    pub async fn prepare_sync_result(
+        &self,
+        project: &ProjectRecord,
+        result: &FetchResult,
+        synced_at: &str,
+    ) -> Result<PendingSyncResult, RepositoryError> {
         let mut transaction = self.pool.begin().await?;
         if result.http_status != 304 {
             for release in &result.releases {
@@ -364,8 +387,7 @@ impl Repository {
             Some(result.http_status as i64),
         )
         .await?;
-        transaction.commit().await?;
-        Ok(())
+        Ok(PendingSyncResult { transaction })
     }
     pub async fn count_releases_for_project(
         &self,
@@ -504,11 +526,12 @@ impl Repository {
         &self,
         mirror_id: &str,
     ) -> Result<DownloadMirrorSnapshot, RepositoryError> {
-        let row = sqlx::query("SELECT name,url_template FROM download_mirrors WHERE id=? AND enabled=1")
-            .bind(mirror_id)
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or(RepositoryError::NotFound)?;
+        let row =
+            sqlx::query("SELECT name,url_template FROM download_mirrors WHERE id=? AND enabled=1")
+                .bind(mirror_id)
+                .fetch_optional(&self.pool)
+                .await?
+                .ok_or(RepositoryError::NotFound)?;
         Ok(DownloadMirrorSnapshot {
             name: row.get("name"),
             url_template: row.get("url_template"),
@@ -709,7 +732,8 @@ impl Repository {
         &self,
         task: &NewDownloadTask,
     ) -> Result<DownloadTaskView, RepositoryError> {
-        self.insert_download_task_with_id(&Uuid::new_v4().to_string(), task).await
+        self.insert_download_task_with_id(&Uuid::new_v4().to_string(), task)
+            .await
     }
 
     pub async fn insert_download_task_with_id(
@@ -749,10 +773,7 @@ impl Repository {
             .collect()
     }
 
-    pub async fn get_download_task(
-        &self,
-        id: &str,
-    ) -> Result<DownloadTaskRecord, RepositoryError> {
+    pub async fn get_download_task(&self, id: &str) -> Result<DownloadTaskRecord, RepositoryError> {
         let row = sqlx::query("SELECT * FROM download_tasks WHERE id=?")
             .bind(id)
             .fetch_optional(&self.pool)
@@ -773,7 +794,8 @@ impl Repository {
             .bind(id)
             .execute(&self.pool)
             .await?;
-        self.download_update_result(id, DownloadStatus::Downloading, result.rows_affected()).await
+        self.download_update_result(id, DownloadStatus::Downloading, result.rows_affected())
+            .await
     }
 
     pub async fn update_download_progress(
@@ -791,7 +813,8 @@ impl Repository {
             .bind(id)
             .execute(&self.pool)
             .await?;
-        self.download_update_result(id, DownloadStatus::Downloading, result.rows_affected()).await
+        self.download_update_result(id, DownloadStatus::Downloading, result.rows_affected())
+            .await
     }
 
     pub async fn reset_download_progress(
@@ -809,7 +832,8 @@ impl Repository {
             .bind(id)
             .execute(&self.pool)
             .await?;
-        self.download_update_result(id, DownloadStatus::Downloading, result.rows_affected()).await
+        self.download_update_result(id, DownloadStatus::Downloading, result.rows_affected())
+            .await
     }
 
     pub async fn update_download_status(
@@ -850,7 +874,8 @@ impl Repository {
                 });
             }
         };
-        self.download_update_result(id, status, result.rows_affected()).await
+        self.download_update_result(id, status, result.rows_affected())
+            .await
     }
 
     pub async fn interrupt_active_downloads(

@@ -564,6 +564,29 @@ describe('reading-first workbench redesign', () => {
     firstSync.resolve({ ...created, syncStatus: 'ready', lastSuccessAt: '2026-07-17T04:00:00Z' });
     await waitFor(() => expect(screen.getByRole('button', { name: '立即同步' })).toBeEnabled());
   });
+  it('moves an existing repository in the cached groups without duplicating it', async () => {
+    const currentGroups = await commands.listGroups();
+    const targetGroup: GroupView = { id: 'ai-labs', name: 'AI Labs', sortOrder: 1, projects: [] };
+    const existingGroups = [...currentGroups, targetGroup];
+    const moved = { ...existingGroups[0].projects[0], groupId: targetGroup.id };
+    (commands.listGroups as Mock)
+      .mockResolvedValueOnce(existingGroups)
+      .mockRejectedValue(new Error('refresh failed'));
+    vi.spyOn(commands, 'addProject').mockResolvedValue(moved);
+    vi.spyOn(commands, 'syncProject').mockResolvedValue({ ...moved, syncStatus: 'ready' });
+    renderApp();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: '添加项目' }));
+    await user.click(screen.getByLabelText('分组'));
+    await user.click(await screen.findByRole('option', { name: 'AI Labs' }));
+    await user.type(screen.getByLabelText('Owner'), 'cli');
+    await user.type(screen.getByLabelText('Repo'), 'cli');
+    await user.click(screen.getByRole('button', { name: '添加并同步' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '添加项目' })).not.toBeInTheDocument());
+    expect(screen.getAllByRole('button', { name: /cli\/cli/ })).toHaveLength(1);
+  });
   it('keeps populated project navigation discoverable when release loading fails', async () => {
     vi.spyOn(commands, 'listReleases').mockRejectedValueOnce(new Error('release load failed'));
 
@@ -663,3 +686,4 @@ it.each([
   expect(screen.queryByRole('menu')).not.toBeInTheDocument();
   expect(screen.queryByRole('menuitem')).not.toBeInTheDocument();
 });
+

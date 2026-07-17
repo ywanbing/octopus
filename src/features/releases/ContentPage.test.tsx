@@ -141,9 +141,11 @@ function renderContentPage(overrides: Partial<ContentPageProps> = {}) {
     releases,
     selectedReleaseId: releases[0].id,
     syncing: false,
+    canceling: false,
 
     onSelectRelease: vi.fn(),
     onRetry: vi.fn(),
+    onCancel: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });

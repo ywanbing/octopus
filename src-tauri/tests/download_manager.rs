@@ -90,7 +90,7 @@ fn tauri_contract_exposes_snapshot_commands_and_controlled_folder_opening() {
         "missing system directory must remain a command error, not abort setup"
     );
 
-    let recovery = source.find("recover_interrupted().await").unwrap();
+    let recovery = source.find("recover_interrupted()").unwrap();
     let managed = source.find("app.manage(AppState").unwrap();
     assert!(
         recovery < managed,
