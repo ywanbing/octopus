@@ -71,6 +71,12 @@ export type MessageDictionary = {
   defaultGroup: string;
   releases: string;
   syncNow: string;
+  cancelSync: string;
+  cancelingSync: string;
+  cancelSyncTitle: string;
+  cancelSyncDescription: string;
+  cancelSyncFailed: string;
+  continueSync: string;
   neverSynced: string;
   language: string;
   languageDescription: string;
@@ -304,6 +310,12 @@ export const messages: Record<Locale, MessageDictionary> = {
     defaultGroup: '默认',
     releases: 'Release',
     syncNow: '立即同步',
+    cancelSync: '取消同步',
+    cancelingSync: '正在取消同步…',
+    cancelSyncTitle: '确认取消同步？',
+    cancelSyncDescription: '将停止本次同步，已有版本数据和上次同步时间不会改变。',
+    cancelSyncFailed: '取消同步失败，请重试。',
+    continueSync: '继续同步',
     neverSynced: '未同步',
     language: '语言',
     languageDescription: '选择 Octopus 的界面语言',
@@ -542,6 +554,12 @@ export const messages: Record<Locale, MessageDictionary> = {
     defaultGroup: 'Default',
     releases: 'Releases',
     syncNow: 'Sync now',
+    cancelSync: 'Cancel sync',
+    cancelingSync: 'Canceling sync…',
+    cancelSyncTitle: 'Cancel this sync?',
+    cancelSyncDescription: 'This sync will stop. Existing releases and the last synced time will not change.',
+    cancelSyncFailed: 'Could not cancel sync. Try again.',
+    continueSync: 'Continue syncing',
     neverSynced: 'Never',
     language: 'Language',
     languageDescription: 'Choose the Octopus interface language',

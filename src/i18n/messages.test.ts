@@ -169,6 +169,25 @@ describe('localization messages', () => {
     expect(messages.en.downloadDirectoryLoadFailed).toBe('Could not load the download directory');
   });
 
+  it('provides approved bilingual repository sync cancellation copy', () => {
+    expect(messages['zh-CN']).toMatchObject({
+      cancelSync: '取消同步',
+      cancelingSync: '正在取消同步…',
+      cancelSyncTitle: '确认取消同步？',
+      cancelSyncDescription: '将停止本次同步，已有版本数据和上次同步时间不会改变。',
+      cancelSyncFailed: '取消同步失败，请重试。',
+      continueSync: '继续同步',
+    });
+    expect(messages.en).toMatchObject({
+      cancelSync: 'Cancel sync',
+      cancelingSync: 'Canceling sync…',
+      cancelSyncTitle: 'Cancel this sync?',
+      cancelSyncDescription: 'This sync will stop. Existing releases and the last synced time will not change.',
+      cancelSyncFailed: 'Could not cancel sync. Try again.',
+      continueSync: 'Continue syncing',
+    });
+  });
+
   it('preserves API, provider, Owner, and Repo terminology in localized settings and repository labels', () => {
     expect.soft(messages['zh-CN'].providerCredential('libretranslate')).toContain('LibreTranslate API');
     expect.soft(messages['zh-CN'].providerCredential('google')).toContain('Google API');

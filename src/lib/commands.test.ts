@@ -3,6 +3,7 @@ import {
   aiTranslationTestErrorCode,
   buildAiTestRequest,
   cancelDownload,
+  cancelSyncProject,
   listDownloads,
   openDownloadFolder,
   pauseDownload,
@@ -328,6 +329,16 @@ describe('settings category commands', () => {
     });
   });
 });
+
+describe('repository sync commands', () => {
+  it('invokes the dedicated project sync cancellation command', async () => {
+    await cancelSyncProject('project-7');
+
+    expect(invokeMock).toHaveBeenCalledOnce();
+    expect(invokeMock).toHaveBeenCalledWith('cancel_sync_project', { projectId: 'project-7' });
+  });
+});
+
 
 describe('download commands', () => {
   it.each([
