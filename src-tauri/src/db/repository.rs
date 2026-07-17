@@ -1,5 +1,5 @@
 use super::models::*;
-use crate::providers::{CanonicalRelease, SourceKind};
+use crate::providers::{CanonicalRelease, FetchResult, SourceKind};
 use crate::settings::{
     AiHeaderRecord, AiProfileRecord, MirrorSetting, SettingsRecord, TranslationMode,
     TranslationProviderId, TranslationProviderRecord,
@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256, Sha384};
 use sqlx::{
     migrate::Migrator,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
-    Row, SqlitePool,
+    Row, SqliteConnection, SqlitePool,
 };
 use std::path::{Path, PathBuf};
 use tauri::Manager;
@@ -319,37 +319,52 @@ impl Repository {
         project_id: &str,
         release: &CanonicalRelease,
     ) -> Result<String, RepositoryError> {
-        if release.is_draft {
-            return Ok(String::new());
-        }
-        let now = now();
-        let checksum = checksum(&release.original_body);
-        let existing = sqlx::query("SELECT id FROM releases WHERE project_id=? AND tag_name=?")
-            .bind(project_id)
-            .bind(&release.tag_name)
-            .fetch_optional(&self.pool)
-            .await?;
-        let id = existing
-            .map(|r| r.get::<String, _>("id"))
-            .unwrap_or_else(|| Uuid::new_v4().to_string());
-        sqlx::query("INSERT INTO releases(id,project_id,source,external_id,tag_name,title,original_body,published_at,source_url,author_name,is_draft,is_prerelease,checksum,metadata_json,fetched_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project_id,tag_name) DO UPDATE SET external_id=excluded.external_id,title=excluded.title,original_body=excluded.original_body,published_at=excluded.published_at,source_url=excluded.source_url,author_name=excluded.author_name,is_prerelease=excluded.is_prerelease,checksum=excluded.checksum,metadata_json=excluded.metadata_json,fetched_at=excluded.fetched_at,updated_at=excluded.updated_at")
-            .bind(&id).bind(project_id).bind(release.source.as_str()).bind(&release.external_id).bind(&release.tag_name).bind(&release.title).bind(&release.original_body).bind(&release.published_at).bind(&release.source_url).bind(&release.author_name).bind(release.is_draft as i64).bind(release.is_prerelease as i64).bind(&checksum).bind(&release.metadata_json).bind(&now).bind(&now).execute(&self.pool).await?;
-        for asset in &release.assets {
-            let aid = Uuid::new_v4().to_string();
-            sqlx::query("INSERT INTO release_assets(id,release_id,external_id,name,download_url,content_type,size_bytes,download_count,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(release_id,external_id) DO UPDATE SET name=excluded.name,download_url=excluded.download_url,content_type=excluded.content_type,size_bytes=excluded.size_bytes,download_count=excluded.download_count,updated_at=excluded.updated_at").bind(aid).bind(&id).bind(&asset.external_id).bind(&asset.name).bind(&asset.download_url).bind(&asset.content_type).bind(asset.size_bytes).bind(asset.download_count).bind(&now).bind(&now).execute(&self.pool).await?;
-        }
-        sqlx::query("INSERT INTO translations(id,release_id,language,provider_id,source_hash,status,blocked_reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(release_id,language) DO UPDATE SET source_hash=CASE WHEN translations.status='ready' THEN translations.source_hash ELSE excluded.source_hash END,status=CASE WHEN translations.status='ready' THEN translations.status ELSE 'blocked' END,blocked_reason=CASE WHEN translations.status='ready' THEN translations.blocked_reason ELSE 'provider_unconfigured' END,updated_at=excluded.updated_at").bind(Uuid::new_v4().to_string()).bind(&id).bind("zh-CN").bind("unconfigured").bind(&checksum).bind("blocked").bind("provider_unconfigured").bind(&now).bind(&now).execute(&self.pool).await?;
-        self.prune_releases_for_project(project_id).await?;
+        let mut transaction = self.pool.begin().await?;
+        let id = upsert_release_with_assets_on(&mut transaction, project_id, release).await?;
+        prune_releases_for_project_on(&mut transaction, project_id).await?;
+        transaction.commit().await?;
         Ok(id)
     }
     pub async fn prune_releases_for_project(
         &self,
         project_id: &str,
     ) -> Result<(), RepositoryError> {
-        sqlx::query("DELETE FROM releases WHERE project_id=? AND id NOT IN (SELECT id FROM releases WHERE project_id=? ORDER BY published_at DESC NULLS LAST, updated_at DESC, id DESC LIMIT ?)")
-            .bind(project_id).bind(project_id).bind(RELEASE_RETENTION_LIMIT).execute(&self.pool).await?;
-        sqlx::query("UPDATE projects SET latest_release_id=(SELECT id FROM releases WHERE project_id=? ORDER BY published_at DESC NULLS LAST, updated_at DESC, id DESC LIMIT 1) WHERE id=?")
-            .bind(project_id).bind(project_id).execute(&self.pool).await?;
+        let mut transaction = self.pool.begin().await?;
+        prune_releases_for_project_on(&mut transaction, project_id).await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+    pub async fn apply_sync_result(
+        &self,
+        project: &ProjectRecord,
+        result: &FetchResult,
+        synced_at: &str,
+    ) -> Result<(), RepositoryError> {
+        let mut transaction = self.pool.begin().await?;
+        if result.http_status != 304 {
+            for release in &result.releases {
+                upsert_release_with_assets_on(&mut transaction, &project.id, release).await?;
+            }
+        }
+        prune_releases_for_project_on(&mut transaction, &project.id).await?;
+        upsert_sync_state_on(
+            &mut transaction,
+            "project",
+            &project.id,
+            project.source.as_str(),
+            "ready",
+            0,
+            Some(synced_at),
+            None,
+            None,
+            None,
+            None,
+            result.etag.as_deref(),
+            result.last_modified.as_deref(),
+            Some(result.http_status as i64),
+        )
+        .await?;
+        transaction.commit().await?;
         Ok(())
     }
     pub async fn count_releases_for_project(
@@ -576,8 +591,25 @@ impl Repository {
         last_modified: Option<&str>,
         http_status: Option<i64>,
     ) -> Result<(), RepositoryError> {
-        let now = now();
-        sqlx::query("INSERT INTO sync_state(id,entity_type,entity_id,source,status,attempt_count,last_success_at,last_failure_at,next_retry_at,error_kind,error_message,etag,last_modified,last_http_status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(entity_type,entity_id) DO UPDATE SET status=excluded.status,attempt_count=excluded.attempt_count,last_success_at=COALESCE(excluded.last_success_at,sync_state.last_success_at),last_failure_at=excluded.last_failure_at,next_retry_at=excluded.next_retry_at,error_kind=excluded.error_kind,error_message=excluded.error_message,etag=COALESCE(excluded.etag,sync_state.etag),last_modified=COALESCE(excluded.last_modified,sync_state.last_modified),last_http_status=COALESCE(excluded.last_http_status,sync_state.last_http_status),updated_at=excluded.updated_at").bind(Uuid::new_v4().to_string()).bind(entity_type).bind(entity_id).bind(source).bind(status).bind(attempt_count).bind(last_success_at).bind(last_failure_at).bind(next_retry_at).bind(error_kind).bind(error_message).bind(etag).bind(last_modified).bind(http_status).bind(&now).bind(&now).execute(&self.pool).await?;
+        let mut transaction = self.pool.begin().await?;
+        upsert_sync_state_on(
+            &mut transaction,
+            entity_type,
+            entity_id,
+            source,
+            status,
+            attempt_count,
+            last_success_at,
+            last_failure_at,
+            next_retry_at,
+            error_kind,
+            error_message,
+            etag,
+            last_modified,
+            http_status,
+        )
+        .await?;
+        transaction.commit().await?;
         Ok(())
     }
     pub async fn get_sync_state(
@@ -592,12 +624,62 @@ impl Repository {
                 .fetch_optional(&self.pool)
                 .await?
                 .map(|r| SyncStateRecord {
+                    id: r.get("id"),
+                    entity_type: r.get("entity_type"),
+                    entity_id: r.get("entity_id"),
+                    source: r.get("source"),
                     status: r.get("status"),
+                    etag: r.get("etag"),
+                    last_modified: r.get("last_modified"),
+                    last_http_status: r.get("last_http_status"),
                     attempt_count: r.get("attempt_count"),
                     last_success_at: r.get("last_success_at"),
+                    last_failure_at: r.get("last_failure_at"),
                     next_retry_at: r.get("next_retry_at"),
+                    error_kind: r.get("error_kind"),
+                    error_message: r.get("error_message"),
+                    created_at: r.get("created_at"),
+                    updated_at: r.get("updated_at"),
                 }),
         )
+    }
+    pub async fn restore_sync_state(
+        &self,
+        entity_type: &str,
+        entity_id: &str,
+        snapshot: Option<&SyncStateRecord>,
+    ) -> Result<(), RepositoryError> {
+        match snapshot {
+            Some(state) => {
+                sqlx::query("INSERT INTO sync_state(id,entity_type,entity_id,source,status,etag,last_modified,last_http_status,attempt_count,last_success_at,last_failure_at,next_retry_at,error_kind,error_message,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(entity_type,entity_id) DO UPDATE SET id=excluded.id,source=excluded.source,status=excluded.status,etag=excluded.etag,last_modified=excluded.last_modified,last_http_status=excluded.last_http_status,attempt_count=excluded.attempt_count,last_success_at=excluded.last_success_at,last_failure_at=excluded.last_failure_at,next_retry_at=excluded.next_retry_at,error_kind=excluded.error_kind,error_message=excluded.error_message,created_at=excluded.created_at,updated_at=excluded.updated_at")
+                    .bind(&state.id)
+                    .bind(&state.entity_type)
+                    .bind(&state.entity_id)
+                    .bind(&state.source)
+                    .bind(&state.status)
+                    .bind(&state.etag)
+                    .bind(&state.last_modified)
+                    .bind(state.last_http_status)
+                    .bind(state.attempt_count)
+                    .bind(&state.last_success_at)
+                    .bind(&state.last_failure_at)
+                    .bind(&state.next_retry_at)
+                    .bind(&state.error_kind)
+                    .bind(&state.error_message)
+                    .bind(&state.created_at)
+                    .bind(&state.updated_at)
+                    .execute(&self.pool)
+                    .await?;
+            }
+            None => {
+                sqlx::query("DELETE FROM sync_state WHERE entity_type=? AND entity_id=?")
+                    .bind(entity_type)
+                    .bind(entity_id)
+                    .execute(&self.pool)
+                    .await?;
+            }
+        }
+        Ok(())
     }
     pub async fn set_sync_attempts(
         &self,
@@ -994,6 +1076,131 @@ fn row_to_project_view(row: sqlx::sqlite::SqliteRow) -> Result<ProjectView, Repo
         latest_release_id: row.get("latest_release_id"),
     })
 }
+async fn upsert_release_with_assets_on(
+    connection: &mut SqliteConnection,
+    project_id: &str,
+    release: &CanonicalRelease,
+) -> Result<String, RepositoryError> {
+    if release.is_draft {
+        return Ok(String::new());
+    }
+    let now = now();
+    let checksum = checksum(&release.original_body);
+    let existing = sqlx::query("SELECT id FROM releases WHERE project_id=? AND tag_name=?")
+        .bind(project_id)
+        .bind(&release.tag_name)
+        .fetch_optional(&mut *connection)
+        .await?;
+    let id = existing
+        .map(|r| r.get::<String, _>("id"))
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    sqlx::query("INSERT INTO releases(id,project_id,source,external_id,tag_name,title,original_body,published_at,source_url,author_name,is_draft,is_prerelease,checksum,metadata_json,fetched_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project_id,tag_name) DO UPDATE SET external_id=excluded.external_id,title=excluded.title,original_body=excluded.original_body,published_at=excluded.published_at,source_url=excluded.source_url,author_name=excluded.author_name,is_prerelease=excluded.is_prerelease,checksum=excluded.checksum,metadata_json=excluded.metadata_json,fetched_at=excluded.fetched_at,updated_at=excluded.updated_at")
+        .bind(&id)
+        .bind(project_id)
+        .bind(release.source.as_str())
+        .bind(&release.external_id)
+        .bind(&release.tag_name)
+        .bind(&release.title)
+        .bind(&release.original_body)
+        .bind(&release.published_at)
+        .bind(&release.source_url)
+        .bind(&release.author_name)
+        .bind(release.is_draft as i64)
+        .bind(release.is_prerelease as i64)
+        .bind(&checksum)
+        .bind(&release.metadata_json)
+        .bind(&now)
+        .bind(&now)
+        .execute(&mut *connection)
+        .await?;
+    for asset in &release.assets {
+        sqlx::query("INSERT INTO release_assets(id,release_id,external_id,name,download_url,content_type,size_bytes,download_count,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(release_id,external_id) DO UPDATE SET name=excluded.name,download_url=excluded.download_url,content_type=excluded.content_type,size_bytes=excluded.size_bytes,download_count=excluded.download_count,updated_at=excluded.updated_at")
+            .bind(Uuid::new_v4().to_string())
+            .bind(&id)
+            .bind(&asset.external_id)
+            .bind(&asset.name)
+            .bind(&asset.download_url)
+            .bind(&asset.content_type)
+            .bind(asset.size_bytes)
+            .bind(asset.download_count)
+            .bind(&now)
+            .bind(&now)
+            .execute(&mut *connection)
+            .await?;
+    }
+    sqlx::query("INSERT INTO translations(id,release_id,language,provider_id,source_hash,status,blocked_reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(release_id,language) DO UPDATE SET source_hash=CASE WHEN translations.status='ready' THEN translations.source_hash ELSE excluded.source_hash END,status=CASE WHEN translations.status='ready' THEN translations.status ELSE 'blocked' END,blocked_reason=CASE WHEN translations.status='ready' THEN translations.blocked_reason ELSE 'provider_unconfigured' END,updated_at=excluded.updated_at")
+        .bind(Uuid::new_v4().to_string())
+        .bind(&id)
+        .bind("zh-CN")
+        .bind("unconfigured")
+        .bind(&checksum)
+        .bind("blocked")
+        .bind("provider_unconfigured")
+        .bind(&now)
+        .bind(&now)
+        .execute(&mut *connection)
+        .await?;
+    Ok(id)
+}
+
+async fn prune_releases_for_project_on(
+    connection: &mut SqliteConnection,
+    project_id: &str,
+) -> Result<(), RepositoryError> {
+    sqlx::query("DELETE FROM releases WHERE project_id=? AND id NOT IN (SELECT id FROM releases WHERE project_id=? ORDER BY published_at DESC NULLS LAST, updated_at DESC, id DESC LIMIT ?)")
+        .bind(project_id)
+        .bind(project_id)
+        .bind(RELEASE_RETENTION_LIMIT)
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query("UPDATE projects SET latest_release_id=(SELECT id FROM releases WHERE project_id=? ORDER BY published_at DESC NULLS LAST, updated_at DESC, id DESC LIMIT 1) WHERE id=?")
+        .bind(project_id)
+        .bind(project_id)
+        .execute(&mut *connection)
+        .await?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn upsert_sync_state_on(
+    connection: &mut SqliteConnection,
+    entity_type: &str,
+    entity_id: &str,
+    source: &str,
+    status: &str,
+    attempt_count: i64,
+    last_success_at: Option<&str>,
+    last_failure_at: Option<&str>,
+    next_retry_at: Option<&str>,
+    error_kind: Option<&str>,
+    error_message: Option<&str>,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+    http_status: Option<i64>,
+) -> Result<(), RepositoryError> {
+    let now = now();
+    sqlx::query("INSERT INTO sync_state(id,entity_type,entity_id,source,status,attempt_count,last_success_at,last_failure_at,next_retry_at,error_kind,error_message,etag,last_modified,last_http_status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(entity_type,entity_id) DO UPDATE SET status=excluded.status,attempt_count=excluded.attempt_count,last_success_at=COALESCE(excluded.last_success_at,sync_state.last_success_at),last_failure_at=excluded.last_failure_at,next_retry_at=excluded.next_retry_at,error_kind=excluded.error_kind,error_message=excluded.error_message,etag=COALESCE(excluded.etag,sync_state.etag),last_modified=COALESCE(excluded.last_modified,sync_state.last_modified),last_http_status=COALESCE(excluded.last_http_status,sync_state.last_http_status),updated_at=excluded.updated_at")
+        .bind(Uuid::new_v4().to_string())
+        .bind(entity_type)
+        .bind(entity_id)
+        .bind(source)
+        .bind(status)
+        .bind(attempt_count)
+        .bind(last_success_at)
+        .bind(last_failure_at)
+        .bind(next_retry_at)
+        .bind(error_kind)
+        .bind(error_message)
+        .bind(etag)
+        .bind(last_modified)
+        .bind(http_status)
+        .bind(&now)
+        .bind(&now)
+        .execute(&mut *connection)
+        .await?;
+    Ok(())
+}
+
 fn now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }

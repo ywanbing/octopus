@@ -36,8 +36,26 @@ pub struct TranslationJob {
 }
 #[derive(Debug, Clone)]
 pub struct ProjectRecord { pub id: String, pub group_id: String, pub source: SourceKind, pub owner: String, pub repo: String, pub display_name: String, pub repo_url: String, pub latest_release_id: Option<String> }
-#[derive(Debug, Clone)]
-pub struct SyncStateRecord { pub status: String, pub attempt_count: i64, pub last_success_at: Option<String>, pub next_retry_at: Option<String> }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncStateRecord {
+    pub id: String,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub source: String,
+    pub status: String,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub last_http_status: Option<i64>,
+    pub attempt_count: i64,
+    pub last_success_at: Option<String>,
+    pub last_failure_at: Option<String>,
+    pub next_retry_at: Option<String>,
+    pub error_kind: Option<String>,
+    pub error_message: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
