@@ -1,39 +1,141 @@
 # Octopus
 
-Octopus is a desktop-first local app for tracking release history of open source software and libraries you care about.
+[简体中文](README.md)
 
-## First release scope
+Octopus is a local-first desktop release tracker for following version histories across software, open-source projects, and libraries you depend on.
 
-- Add GitHub or Gitee repositories to local groups.
-- Switch by “group → project”.
-- View release version, publish time, source link, attachments, and original release notes.
-- Store all data locally in SQLite: groups, projects, releases, assets, sync state, and translation placeholders.
-- Chinese translation is a placeholder in this version. The UI always shows the original text and states that Chinese translation is not configured.
-- Configure UI language, network proxy, ordered download mirrors, and translation provider credentials in categorized local settings; sensitive credentials stay on the device.
+## Core features
 
-## Stack
+### Projects and synchronization
 
-- Tauri 2 desktop shell.
-- React + Vite + TypeScript renderer.
-- Rust backend owns SQLite, GitHub/Gitee providers, sync state, and Tauri commands.
-- The frontend renders UI state and calls commands; it does not connect to SQLite directly.
+- Add public GitHub or Gitee repositories to local groups and move projects between groups.
+- Synchronize immediately after adding a project, synchronize again manually, or cancel an in-progress synchronization.
+- Fetch public releases and fall back to recent tags when a repository has no releases.
+- See synchronization status, the last successful time, and failure details, then retry after a network error.
 
-## Development
+### Release reading
+
+- Browse a release timeline per project and switch quickly between historical releases.
+- View the version, title, publish date, author, prerelease marker, and original source link.
+- Read the original release notes and inspect asset metadata such as file name, size, and download count.
+
+### Chinese translation
+
+- Translate release notes into Simplified Chinese, switch between the original and translated text, and request a fresh translation.
+- Use LibreTranslate, Baidu, Google, or Microsoft translation services.
+- Use OpenAI-compatible AI services with multiple profiles, a base URL, model, optional API key, custom headers, and a connection test before saving.
+
+### Download management
+
+- Download release assets from the original URL or a configured mirror.
+- See live progress, transfer speed, destination path, and failure details.
+- Pause, resume, cancel, or retry tasks; open the containing folder for a completed download.
+- Filter tasks by all, active, completed, or failed state.
+
+### Local settings
+
+- Follow the system UI language or choose Simplified Chinese or English.
+- Configure an HTTP(S) network proxy and the download directory.
+- Add, edit, enable, disable, remove, and reorder custom download mirrors.
+- Save network, download, mirror, and translation settings independently, with an unsaved-change prompt when switching categories.
+
+### Local-first storage
+
+- Groups, projects, releases, assets, synchronization state, translation results, and download tasks are stored in SQLite under the application data directory.
+- Translation credentials, AI API keys, and sensitive custom headers are kept in the operating system credential store rather than SQLite.
+- The frontend calls the Rust backend through Tauri commands and never accesses the database directly.
+
+## Basic usage
+
+1. Open **Projects** and create a group. Octopus also creates an initial local group on first launch.
+2. Add a project by choosing GitHub or Gitee and entering its group, owner, and repository name. Synchronization starts automatically after the project is added.
+3. Select a project in the sidebar and a release in the timeline. Use **Sync now** to refresh it; an active synchronization can be canceled.
+4. Read the original release notes. After configuring translation, generate a Chinese translation, switch between the original and translated text, or translate again.
+5. Choose the original source or a mirror beside an asset, then manage the task from **Downloads**.
+
+## Settings
+
+### General
+
+Choose the system language, Simplified Chinese, or English for the interface.
+
+### Network
+
+Set an `http://` or `https://` proxy URL without embedded credentials. GitHub, Gitee, and translation requests use this proxy; mirror downloads connect directly.
+
+### Downloads and mirrors
+
+- Choose and open the default download directory.
+- Configure mirrors with URL templates; `{url}` is replaced with the original asset URL.
+- Enable, disable, and reorder mirrors independently. The original download source remains available so the user chooses the source for each asset.
+
+### Translation
+
+Choose between two modes:
+
+- **Translation service**: LibreTranslate, Baidu, Google, or Microsoft. Depending on the service, configure an endpoint, app ID, project ID, region, or credential.
+- **AI translation**: an OpenAI-compatible Chat Completions endpoint. Each profile has a name, base URL, model, optional API key, and custom headers; create multiple profiles and select the active one.
+
+The translation target is currently fixed to Simplified Chinese. Credentials are managed by the operating system credential store; the UI reports when that service is unavailable.
+
+## Local development
+
+### Prerequisites
+
+- Node.js and npm.
+- The Rust toolchain.
+- The [Tauri 2 system dependencies](https://v2.tauri.app/start/prerequisites/) for your platform.
+
+### Install dependencies and start the desktop development environment
 
 ```bash
 npm install
-npm run test
-npm run build
 npm run tauri dev
 ```
 
-Rust backend tests:
+### Tests and frontend build
 
 ```bash
-cd src-tauri
-cargo test
+npm run test
+npm run build
+cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-## Boundaries
+### Build desktop bundles
 
-This version does not include accounts, cloud sync, private repositories, npm/PyPI sources, system notifications, tray background mode, real AI/machine translation, or a mobile app. Multi-platform readiness is limited to the React/Rust command boundary, provider abstraction, and responsive CSS.
+```bash
+npm run tauri build
+```
+
+Tauri writes platform-specific bundles under `src-tauri/target/release/bundle/`.
+
+## Architecture
+
+- **Tauri 2**: desktop window, system dialogs, folder opening, and the frontend/backend command boundary.
+- **React 18 + Vite 5 + TypeScript**: projects, releases, downloads, and settings UI.
+- **TanStack Query + Zustand**: asynchronous service state and lightweight UI selection state.
+- **Rust**: GitHub/Gitee providers, synchronization cancellation, translation providers, network routing, download management, and Tauri commands.
+- **SQLite + SQLx**: local application data, synchronization state, translation results, and download task persistence.
+- **Operating system credential store**: sensitive translation-service and AI-profile credentials.
+
+Key directories:
+
+```text
+src/app/                 Application shell and top-level navigation
+src/features/releases/  Release timeline, reading, translation, and asset entry points
+src/features/downloads/ Download task UI and live events
+src/features/settings/  Categorized settings and configuration validation
+src/lib/commands.ts      Frontend wrappers for Tauri commands
+src-tauri/src/           Rust business services and desktop commands
+src-tauri/migrations/    SQLite database migrations
+```
+
+## Data and privacy
+
+- Octopus does not require an account; application data stays on the local device by default.
+- Synchronization accesses the public GitHub or Gitee API for added projects. Translation and download endpoints are contacted only when the user triggers those operations.
+- There is currently no cloud or cross-device synchronization.
+
+## Current boundaries
+
+The current version does not support Octopus accounts, cloud synchronization, private repositories, additional package sources such as npm or PyPI, system notifications, tray background mode, or a mobile app. GitHub and Gitee synchronization targets public repositories, and no repository access-token setting is provided.
