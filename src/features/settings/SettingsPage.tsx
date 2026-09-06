@@ -14,6 +14,7 @@ import {
 } from '../../lib/commands';
 import type { Settings, TranslationProviderId } from '../../models/settings';
 import { DownloadSettingsPanel } from './DownloadSettingsPanel';
+import { AboutSettingsPanel } from './AboutSettingsPanel';
 import { GeneralSettingsPanel } from './GeneralSettingsPanel';
 import { MirrorSettingsPanel } from './MirrorSettingsPanel';
 import { NetworkSettingsPanel } from './NetworkSettingsPanel';
@@ -25,6 +26,7 @@ import {
   buildTranslationRequest,
   createSettingsDraft,
   isCategoryDirty,
+  isPersistedSettingsCategory,
   reconcileCategorySaveSuccess,
   resetCategoryDraft,
   type PersistedSettingsCategory,
@@ -97,7 +99,6 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
 
 
   const saving = Object.values(saveStates).some((state) => state.status === 'saving');
-  const dirty = draft && baseline ? isCategoryDirty(activeCategory, draft, baseline) : false;
 
   const editCategory = (category: PersistedSettingsCategory, update: (current: SettingsDraft) => SettingsDraft) => {
     editRevisions.current[category] += 1;
@@ -265,7 +266,7 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
     }
     draftRef.current = next;
     setDraft(next);
-    if (activeCategory !== 'general') {
+    if (isPersistedSettingsCategory(activeCategory)) {
       setSaveStates((current) => ({ ...current, [activeCategory]: { status: 'idle', errorMessage: null } }));
     }
     setActiveCategory(target);
@@ -284,14 +285,15 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
   return <main className="settings-page">
     <SettingsCategoryNav active={activeCategory} disabled={saving} errors={categoryErrors} onSelect={selectCategory} />
     <div className="settings-detail">
-      {settingsQuery.isPending && <div className="settings-feedback" role="status" aria-label={t.loadingSettings}>{t.loadingSettings}</div>}
-      {settingsQuery.isError && <div className="settings-feedback settings-feedback--error" role="alert">
+      {activeCategory !== 'about' && settingsQuery.isPending && <div className="settings-feedback" role="status" aria-label={t.loadingSettings}>{t.loadingSettings}</div>}
+      {activeCategory !== 'about' && settingsQuery.isError && <div className="settings-feedback settings-feedback--error" role="alert">
         <span>{loadErrorMessage(settingsQuery.error, t.settingsLoadFailed)}</span>
         <button className="settings-retry" type="button" disabled={settingsQuery.isFetching} onClick={() => void settingsQuery.refetch()}>
           {settingsQuery.isFetching ? t.loadingSettings : t.retry}
         </button>
       </div>}
       {activeCategory === 'general' && <GeneralSettingsPanel />}
+      {activeCategory === 'about' && <AboutSettingsPanel />}
       {draft && baseline && activeCategory === 'network' && <NetworkSettingsPanel
         value={draft.proxyUrl}
         error={proxyError}
@@ -343,8 +345,8 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
     {pendingCategory && <UnsavedSettingsDialog
       current={activeCategory}
       target={pendingCategory}
-      saving={activeCategory !== 'general' && saveStates[activeCategory].status === 'saving'}
-      onSaveAndSwitch={() => { if (activeCategory !== 'general') void saveCategory(activeCategory, pendingCategory); }}
+      saving={isPersistedSettingsCategory(activeCategory) && saveStates[activeCategory].status === 'saving'}
+      onSaveAndSwitch={() => { if (isPersistedSettingsCategory(activeCategory)) void saveCategory(activeCategory, pendingCategory); }}
       onDiscard={discardAndSwitch}
       onCancel={closeDialogAndRestoreFocus}
     />}

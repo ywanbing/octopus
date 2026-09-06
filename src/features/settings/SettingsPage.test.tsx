@@ -122,14 +122,14 @@ function renderSettings(client = createClient()) {
   return { client, ...render(<SettingsPage />, { wrapper: Wrapper }) };
 }
 
-async function categoryButton(name: 'General' | 'Network' | 'Downloads' | 'Download sources' | 'Translation') {
+async function categoryButton(name: 'General' | 'Network' | 'Downloads' | 'Download sources' | 'Translation' | 'About') {
   const navigation = await screen.findByRole('navigation', { name: /settings categories/i });
   return within(navigation).getByRole('button', { name });
 }
 
 async function openCategory(
   user: UserEvent,
-  name: 'General' | 'Network' | 'Downloads' | 'Download sources' | 'Translation',
+  name: 'General' | 'Network' | 'Downloads' | 'Download sources' | 'Translation' | 'About',
 ) {
   await user.click(await categoryButton(name));
   return screen.findByRole('heading', { name });
@@ -183,9 +183,51 @@ describe('SettingsPage categorized settings', () => {
       'Downloads',
       'Download sources',
       'Translation',
+      'About',
     ]);
     expect(screen.queryByText('Octopus')).not.toBeInTheDocument();
     expect(within(navigation).getByRole('button', { name: 'General' })).toHaveAttribute('aria-current', 'page');
+  });
+
+  it.each(['pending', 'failed'])('shows About independently of %s settings data and leaves without a save prompt', async (state) => {
+    if (state === 'pending') getSettings.mockReturnValue(new Promise(() => {}));
+    else getSettings.mockRejectedValue(new Error('settings unavailable'));
+    renderSettings();
+    const user = userEvent.setup();
+    await openCategory(user, 'About');
+    expect(await screen.findByText('Octopus')).toBeInTheDocument();
+    expect(screen.queryByText('settings unavailable')).not.toBeInTheDocument();
+    expect(screen.queryByRole('status', { name: /loading settings/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /save/i })).not.toBeInTheDocument();
+    await openCategory(user, 'General');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(saveNetworkSettings).not.toHaveBeenCalled();
+  });
+
+  it.each(['Cancel', 'Discard changes', 'Save and switch'])('protects edits when entering About using %s', async (action) => {
+    getSettings.mockResolvedValue(loadedSettings);
+    saveNetworkSettings.mockResolvedValue({ ...loadedSettings, proxyUrl: 'http://changed.example' });
+    renderSettings();
+    const user = userEvent.setup();
+    await openCategory(user, 'Network');
+    const input = screen.getByRole('textbox');
+    await user.clear(input);
+    await user.type(input, 'http://changed.example');
+    await user.click(await categoryButton('About'));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent('About');
+    await user.click(within(dialog).getByRole('button', { name: action }));
+    if (action === 'Cancel') {
+      expect(input).toHaveValue('http://changed.example');
+      expect(screen.queryByRole('heading', { name: 'About' })).not.toBeInTheDocument();
+    } else {
+      expect(await screen.findByRole('heading', { name: 'About' })).toBeInTheDocument();
+      await openCategory(user, 'Network');
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(screen.getByRole('textbox')).toHaveValue(action === 'Discard changes' ? loadedSettings.proxyUrl : 'http://changed.example');
+    }
+    if (action === 'Save and switch') expect(saveNetworkSettings).toHaveBeenCalledWith({ proxyUrl: 'http://changed.example' });
+    else expect(saveNetworkSettings).not.toHaveBeenCalled();
   });
 
   it('shows the complete read-only default directory, folder actions, restart guidance, and save action', async () => {

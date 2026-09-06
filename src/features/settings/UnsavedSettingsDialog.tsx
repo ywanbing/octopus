@@ -21,6 +21,7 @@ export function UnsavedSettingsDialog({ current, target, saving, onSaveAndSwitch
     downloads: t.downloadSettingsUnsavedName,
     mirrors: t.downloadSources,
     translation: t.translationSettings,
+    about: t.aboutSettings,
   };
 
   useEffect(() => {

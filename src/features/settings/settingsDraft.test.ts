@@ -155,7 +155,7 @@ function editMirror(
 
 describe('settings category drafts', () => {
   it('keeps settings categories in the product navigation order', () => {
-    expect(SETTINGS_CATEGORIES).toEqual(['general', 'network', 'downloads', 'mirrors', 'translation']);
+    expect(SETTINGS_CATEGORIES).toEqual(['general', 'network', 'downloads', 'mirrors', 'translation', 'about']);
   });
 
   it('creates stable mirror identities from persisted IDs while preserving persisted values', () => {
@@ -177,7 +177,7 @@ describe('settings category drafts', () => {
     );
   });
 
-  it('never marks the non-persisted general category dirty', () => {
+  it.each(['general', 'about'] as const)('never marks the non-persisted %s category dirty or resets another draft', (category) => {
     const baseline = createSettingsDraft(settingsFixture);
     const edited = editProvider({
       ...baseline,
@@ -186,7 +186,8 @@ describe('settings category drafts', () => {
       translation: { ...baseline.translation, activeProviderId: 'google' },
     }, 0, { credential: 'secret', clearCredential: true });
 
-    expect(isCategoryDirty('general', edited, baseline)).toBe(false);
+    expect(isCategoryDirty(category, edited, baseline)).toBe(false);
+    expect(resetCategoryDraft(category, edited, baseline)).toBe(edited);
   });
 
   it.each(['network', 'downloads', 'mirrors', 'translation'] as const)('leaves an unchanged %s category clean', (category) => {

@@ -39,6 +39,14 @@ export type MessageDictionary = {
   settings: string;
   settingsCategories: string;
   generalSettings: string;
+  aboutSettings: string;
+  appVersion: string;
+  projectHomepage: string;
+  loadingAppVersion: string;
+  appVersionLoadFailed: string;
+  copyVersionInfo: string;
+  versionInfoCopied: string;
+  versionInfoCopyFailed: string;
   generalSettingsDescription: string;
   networkSettingsDescription: string;
   downloadSettings: string;
@@ -279,6 +287,14 @@ export const messages: Record<Locale, MessageDictionary> = {
     downloadDirectoryUnavailable: '默认下载目录不可用',
     settingsCategories: '设置分类',
     generalSettings: '常规',
+    aboutSettings: '关于',
+    appVersion: '当前版本',
+    projectHomepage: '项目主页',
+    loadingAppVersion: '正在读取版本…',
+    appVersionLoadFailed: '无法读取版本信息。',
+    copyVersionInfo: '复制版本信息',
+    versionInfoCopied: '已复制版本信息',
+    versionInfoCopyFailed: '复制失败，请选中版本文本手动复制。',
     generalSettingsDescription: '应用语言与基础偏好',
     networkSettingsDescription: '配置 Octopus 的外部连接方式',
     downloadSettings: '下载设置',
@@ -524,6 +540,14 @@ export const messages: Record<Locale, MessageDictionary> = {
     downloadDirectoryUnavailable: 'Default download directory unavailable',
     settingsCategories: 'Settings categories',
     generalSettings: 'General',
+    aboutSettings: 'About',
+    appVersion: 'Current version',
+    projectHomepage: 'Project homepage',
+    loadingAppVersion: 'Loading version…',
+    appVersionLoadFailed: 'Could not load version information.',
+    copyVersionInfo: 'Copy version information',
+    versionInfoCopied: 'Version information copied',
+    versionInfoCopyFailed: 'Could not copy. Select the version text and copy it manually.',
     generalSettingsDescription: 'Language and basic preferences',
     networkSettingsDescription: 'Configure how Octopus connects externally',
     downloadSettings: 'Downloads',

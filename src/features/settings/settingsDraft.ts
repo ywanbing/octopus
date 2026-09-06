@@ -13,9 +13,13 @@ import type {
   TranslationProviderSettings,
 } from '../../models/settings';
 
-export const SETTINGS_CATEGORIES = ['general', 'network', 'downloads', 'mirrors', 'translation'] as const;
+export const SETTINGS_CATEGORIES = ['general', 'network', 'downloads', 'mirrors', 'translation', 'about'] as const;
 export type SettingsCategory = typeof SETTINGS_CATEGORIES[number];
-export type PersistedSettingsCategory = Exclude<SettingsCategory, 'general'>;
+export type PersistedSettingsCategory = Exclude<SettingsCategory, 'general' | 'about'>;
+
+export function isPersistedSettingsCategory(category: SettingsCategory): category is PersistedSettingsCategory {
+  return category !== 'general' && category !== 'about';
+}
 export type ProviderDraft = TranslationProviderSettings & {
   credential: string;
   clearCredential: boolean;
@@ -180,6 +184,7 @@ export function isCategoryDirty(
 ): boolean {
   switch (category) {
     case 'general':
+    case 'about':
       return false;
     case 'network':
       return current.proxyUrl !== baseline.proxyUrl;
@@ -199,6 +204,7 @@ export function resetCategoryDraft(
 ): SettingsDraft {
   switch (category) {
     case 'general':
+    case 'about':
       return current;
     case 'network':
       return { ...current, proxyUrl: baseline.proxyUrl };
