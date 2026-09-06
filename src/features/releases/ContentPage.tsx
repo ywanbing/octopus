@@ -1,5 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { message, Modal } from 'antd';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import { isTauri } from '@tauri-apps/api/core';
 import { useEffect, useRef, useState } from 'react';
 import { cacheDownloadCommandResult } from '../downloads/downloadQueries';
 import { useI18n } from '../../i18n/I18nProvider';
@@ -21,6 +23,19 @@ type Props = {
 };
 
 type TranslationResultError = { code: 'translation_source_changed' | 'translation_failed' };
+
+function ExternalLink({ href, children }: { href: string; children: React.ReactNode }) {
+  const { t } = useI18n();
+  const [messageApi, contextHolder] = message.useMessage();
+  return <>
+    {contextHolder}
+    <a href={href} target="_blank" rel="noreferrer" onClick={(event) => {
+      if (!isTauri()) return;
+      event.preventDefault();
+      void openUrl(href).catch(() => messageApi.error(t.openExternalLinkFailed));
+    }}>{children}</a>
+  </>;
+}
 
 function releaseFingerprint(release: ReleaseView | null): string {
   return release
@@ -115,7 +130,7 @@ export function ContentPage({ project, releases, selectedReleaseId, syncing, can
     <header className="project-toolbar">
       <div className="project-toolbar__repository">
         <strong>{project.displayName}</strong>
-        <a href={project.repoUrl} target="_blank" rel="noreferrer">{project.repoUrl}</a>
+        <ExternalLink href={project.repoUrl}>{project.repoUrl}</ExternalLink>
       </div>
       <span className="project-toolbar__status">
         <span className="project-toolbar__status">{t.syncStatus[project.syncStatus]}</span>
@@ -243,7 +258,7 @@ function ReleaseArticle({
         {release.publishedAt ? <time dateTime={release.publishedAt}>{formatDate(release.publishedAt)}</time> : null}
         {release.authorName ? <span>{release.authorName}</span> : null}
       </div>
-      {release.sourceUrl ? <a href={release.sourceUrl} target="_blank" rel="noreferrer">{t.viewOriginalRelease}</a> : null}
+      {release.sourceUrl ? <ExternalLink href={release.sourceUrl}>{t.viewOriginalRelease}</ExternalLink> : null}
     </header>
 
     {translationError ? <div className="release-document__translation-warning" role="alert">

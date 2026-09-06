@@ -85,7 +85,7 @@ fn entries(path: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
-fn desktop_capability_grants_only_directory_selection_and_no_arbitrary_opener() {
+fn desktop_capability_grants_directory_selection_and_only_web_url_opening() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities/default.json");
     let contents = fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("missing desktop capability {}: {error}", path.display()));
@@ -94,12 +94,16 @@ fn desktop_capability_grants_only_directory_selection_and_no_arbitrary_opener() 
     assert_eq!(capability["windows"], serde_json::json!(["main"]));
     assert_eq!(
         capability["permissions"],
-        serde_json::json!(["core:default", "dialog:allow-open"])
+        serde_json::json!([
+            "core:default", "dialog:allow-open",
+            {"identifier": "opener:allow-open-url", "allow": [{"url": "https://*"}, {"url": "http://*"}]}
+        ])
     );
     let permissions = capability["permissions"].as_array().unwrap();
     assert!(permissions.iter().all(|permission| {
-        let identifier = permission.as_str().unwrap_or_default();
-        !identifier.starts_with("shell:") && !identifier.starts_with("opener:allow-")
+        let identifier = permission.as_str().or_else(|| permission["identifier"].as_str()).unwrap_or_default();
+        !identifier.starts_with("shell:")
+            && (!identifier.starts_with("opener:") || identifier == "opener:allow-open-url")
     }));
 
     let manifest = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
@@ -607,4 +611,3 @@ fn read_request(socket: &mut std::net::TcpStream) -> String {
     }
     String::from_utf8(request).unwrap()
 }
-

@@ -202,6 +202,7 @@ export type MessageDictionary = {
   translationFailedRecovery: string;
   releaseNotes: string;
   viewOriginalRelease: string;
+  openExternalLinkFailed: string;
   originalContent: string;
   assets: string;
   unknownSize: string;
@@ -441,6 +442,7 @@ export const messages: Record<Locale, MessageDictionary> = {
     translationSourceChanged: 'Release 已更改，请重新翻译。',
     translationFailedRecovery: '翻译失败，请重试。',
     viewOriginalRelease: '在浏览器中查看原始发布页',
+    openExternalLinkFailed: '无法打开浏览器，请检查系统默认浏览器设置。',
     originalContent: '原始更新内容',
     assets: '附件',
     unknownSize: '未知大小',
@@ -685,6 +687,7 @@ export const messages: Record<Locale, MessageDictionary> = {
     translationFailedRecovery: 'Translation failed. Please try again.',
     releaseNotes: 'Release notes',
     viewOriginalRelease: 'View original release in browser',
+    openExternalLinkFailed: 'Could not open the browser. Check your system default browser settings.',
     originalContent: 'Original release content',
     assets: 'Assets',
     unknownSize: 'Unknown size',

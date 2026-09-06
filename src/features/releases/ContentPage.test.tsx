@@ -9,6 +9,11 @@ import * as commands from '../../lib/commands';
 import type { DownloadTask } from '../../models/download';
 import type { ProjectView, ReleaseView, SyncStatus } from '../../models/release';
 import { ContentPage } from './ContentPage';
+import { isTauri } from '@tauri-apps/api/core';
+import { openUrl } from '@tauri-apps/plugin-opener';
+
+vi.mock('@tauri-apps/api/core', () => ({ isTauri: vi.fn(() => true) }));
+vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn() }));
 
 vi.mock('../../lib/commands', () => ({
   startDownload: vi.fn(),
@@ -179,6 +184,8 @@ function declarationFor(selector: string, property: string) {
 }
 
 beforeEach(() => {
+  vi.mocked(isTauri).mockReturnValue(true);
+  vi.mocked(openUrl).mockReset().mockResolvedValue(undefined);
   localStorage.clear();
   Object.defineProperty(navigator, 'language', { configurable: true, value: 'zh-CN' });
   translateRelease.mockReset();
@@ -437,6 +444,38 @@ describe('ContentPage release workspace', () => {
     expect(within(reader).getByText('Keep café mode intact')).toBeInTheDocument();
     expect(within(reader).getByRole('button', { name: `Download ${releases[0].assets[0].name} from Original` })).toBeInTheDocument();
     expect(within(reader).getByRole('link', { name: 'View original release in browser' })).toHaveAttribute('href', releases[0].sourceUrl);
+  });
+
+  it('opens project and release URLs through the desktop browser opener', async () => {
+    useEnglishLocale();
+    renderContentPage();
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole('link', { name: project.repoUrl }));
+    expect(openUrl).toHaveBeenNthCalledWith(1, project.repoUrl);
+    await user.click(screen.getByRole('link', { name: 'View original release in browser' }));
+    expect(openUrl).toHaveBeenNthCalledWith(2, releases[0].sourceUrl);
+  });
+
+  it('reports browser launch failures', async () => {
+    useEnglishLocale();
+    vi.mocked(openUrl).mockRejectedValue(new Error('browser unavailable'));
+    renderContentPage();
+
+    await userEvent.setup().click(screen.getByRole('link', { name: 'View original release in browser' }));
+    expect(await screen.findByText('Could not open the browser. Check your system default browser settings.')).toBeInTheDocument();
+  });
+
+  it('keeps native link navigation in browser previews', () => {
+    vi.mocked(isTauri).mockReturnValue(false);
+    renderContentPage();
+    const link = screen.getByRole('link', { name: project.repoUrl });
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+    link.dispatchEvent(click);
+
+    expect(click.defaultPrevented).toBe(false);
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(openUrl).not.toHaveBeenCalled();
   });
 
   it('translates on first request, updates the release query cache, and displays the returned translation', async () => {
