@@ -2,7 +2,7 @@ import { Radio } from 'antd';
 import { useI18n } from '../../i18n/I18nProvider';
 import type { LocaleMode } from '../../i18n/messages';
 
-export function GeneralSettingsPanel() {
+export function GeneralSettingsPanel({ generalExtras }: { generalExtras?: React.ReactNode }) {
   const { mode, setMode, t } = useI18n();
   return <section className="settings-panel" aria-labelledby="general-settings-heading">
     <header className="settings-detail__header">
@@ -20,5 +20,6 @@ export function GeneralSettingsPanel() {
         <Radio value="en">{t.languageEnglish}</Radio>
       </Radio.Group>
     </section>
+    {generalExtras}
   </section>;
 }

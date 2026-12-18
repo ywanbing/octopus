@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { createElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n/I18nProvider';
@@ -37,7 +38,7 @@ beforeEach(() => {
 });
 
 describe('stable desktop structure', () => {
-  it('exposes the three top-level navigation destinations in order', () => {
+  it('makes all primary destinations accessible from projects', () => {
     const onChange = vi.fn();
     render(createElement(
       I18nProvider,
@@ -46,11 +47,9 @@ describe('stable desktop structure', () => {
     ));
 
     const navigation = screen.getByRole('navigation', { name: '主菜单' });
-    expect(within(navigation).getAllByRole('button').map((button) => button.textContent)).toEqual([
-      '项目',
-      '下载',
-      '设置',
-    ]);
+    for (const name of ['动态', '项目', '下载', '设置']) {
+      expect(within(navigation).getByRole('button', { name })).toBeEnabled();
+    }
   });
 
   it('renders one unnested download main with selectable URL and destination path', async () => {
@@ -79,6 +78,7 @@ describe('stable desktop structure', () => {
     expect(await screen.findByRole('heading', { name: '下载' })).toBeInTheDocument();
     expect(view.container.querySelectorAll('main')).toHaveLength(1);
     expect(view.container.querySelector('main main')).not.toBeInTheDocument();
+    await userEvent.click(await screen.findByRole('button', { name: '下载详情' }));
     for (const value of [completedTask.resolvedUrl, completedTask.destinationPath]) {
       expect(await screen.findByText(value)).toHaveAttribute('tabindex', '0');
     }

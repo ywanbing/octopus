@@ -47,17 +47,18 @@ Octopus is a local-first desktop release tracker for following version histories
 
 ## Basic usage
 
-1. Open **Projects** and create a group. Octopus also creates an initial local group on first launch.
-2. Add a project by choosing GitHub or Gitee and entering its group, owner, and repository name. Synchronization starts automatically after the project is added.
+1. Open **Projects**. Use Ctrl/Cmd + K to search and the project menu to pin, move or remove a project. Removal deletes local release and translation history but not downloaded files.
+2. Paste a GitHub or Gitee URL or enter a repository manually to add and sync. Octopus JSON exports contain groups and repository names only. Import skips existing repositories without moving them.
 3. Select a project in the sidebar and a release in the timeline. Use **Sync now** to refresh it; an active synchronization can be canceled.
 4. Read the original release notes. After configuring translation, generate a Chinese translation, switch between the original and translated text, or translate again.
 5. Choose the original source or a mirror beside an asset, then manage the task from **Downloads**.
+6. Open **Updates** to filter releases by group, unread status and channel. Open any entry to read that version, or sync all projects (including new imports).
 
 ## Settings
 
 ### General
 
-Choose the system language, Simplified Chinese, or English for the interface.
+Choose the language and theme. Filter subscriptions by release channel and tag keywords without filtering project history. Periodic sync while running, notifications and closing to the system tray are opt-in. Quit from the tray menu to stop background work. An optional GitHub token is stored in the system keychain; no write permissions are needed for public projects.
 
 ### Network
 
@@ -133,9 +134,9 @@ src-tauri/migrations/    SQLite database migrations
 ## Data and privacy
 
 - Octopus does not require an account; application data stays on the local device by default.
-- Synchronization accesses the public GitHub or Gitee API for added projects. Translation and download endpoints are contacted only when the user triggers those operations.
+- Sync, avatar lookups, connection tests, translations, summaries and downloads contact their respective services. AI translation and summarization send release content to the configured service when requested.
 - There is currently no cloud or cross-device synchronization.
 
 ## Current boundaries
 
-The current version does not support Octopus accounts, cloud synchronization, private repositories, additional package sources such as npm or PyPI, system notifications, tray background mode, or a mobile app. GitHub and Gitee synchronization targets public repositories, and no repository access-token setting is provided.
+Octopus targets public GitHub and Gitee repositories. There is no account, cloud synchronization, additional package source such as npm or PyPI, or mobile app. Downloads can resume within a session only, and restart when the remote file identity cannot be verified.

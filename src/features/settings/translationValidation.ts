@@ -71,7 +71,7 @@ function providerHasValue(provider: ProviderDraft, field: TranslationProviderFie
   return Boolean(provider[field]?.trim());
 }
 
-function validBaseUrl(value: string): boolean {
+export function validBaseUrl(value: string): boolean {
   try {
     const parsed = new URL(value);
     return (parsed.protocol === 'http:' || parsed.protocol === 'https:')

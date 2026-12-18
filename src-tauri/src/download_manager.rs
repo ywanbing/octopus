@@ -1,9 +1,11 @@
-use crate::db::models::{DownloadFailure, DownloadStatus, DownloadTaskView};
+use crate::db::models::{DownloadFailure, DownloadStatus, DownloadTaskRecord, DownloadTaskView};
 use crate::db::repository::{Repository, RepositoryError};
-use crate::downloads::{create_download_task_in_directory, DownloadError};
+use crate::downloads::{create_download_task_in_directory, verify_sha256, DownloadError};
 use crate::network::NetworkClients;
 use async_trait::async_trait;
 use futures_util::StreamExt;
+use reqwest::header::{HeaderValue, ACCEPT_ENCODING, CONTENT_RANGE, ETAG, IF_RANGE, RANGE};
+use reqwest::StatusCode;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -94,6 +96,8 @@ pub enum DownloadManagerError {
     },
     #[error("download cleanup must finish before retry")]
     CleanupRequired,
+    #[error("download recovery cleanup failed: {0}")]
+    RecoveryCleanup(#[source] io::Error),
     #[error("download worker is not available")]
     ControlUnavailable,
 }
@@ -107,6 +111,7 @@ impl DownloadManagerError {
             Self::DownloadDirectoryUnavailable => "download_directory_unavailable",
             Self::InvalidState { .. } => "invalid_download_state",
             Self::CleanupRequired => "download_cleanup_required",
+            Self::RecoveryCleanup(_) => "download_recovery_cleanup_failed",
             Self::ControlUnavailable => "download_control_unavailable",
         }
     }
@@ -142,6 +147,12 @@ struct ContentRange {
     start: u64,
     end: u64,
     total: u64,
+}
+
+// Lives only as long as this worker. A retry resolves a new asset snapshot.
+struct TransferState {
+    etag: Option<HeaderValue>,
+    sha256: Option<[u8; 32]>,
 }
 
 struct DownloadControl {
@@ -207,10 +218,10 @@ impl DownloadManager {
             .map(PathBuf::from)
             .or_else(|| self.system_download_directory.clone())
             .ok_or(DownloadManagerError::DownloadDirectoryUnavailable)?;
-        let task =
+        let (task, sha256) =
             create_download_task_in_directory(&self.repo, asset_id, source_id, &directory).await?;
         self.notifier.notify(task.clone());
-        self.start_worker(&task.id).await;
+        self.start_worker(&task.id, TransferState { etag: None, sha256 }).await;
         Ok(task)
     }
 
@@ -229,13 +240,7 @@ impl DownloadManager {
                 ],
             )
             .await?;
-        if find_cleanup_marker(Path::new(&previous.temporary_path))
-            .await
-            .map_err(|error| DownloadManagerError::Repository(RepositoryError::Io(error)))?
-            .is_some()
-        {
-            return Err(DownloadManagerError::CleanupRequired);
-        }
+        ensure_cleanup_finished(&previous).await?;
         self.create(&previous.asset_id, &previous.source_id).await
     }
 
@@ -304,7 +309,7 @@ impl DownloadManager {
             interrupted.push(view);
         }
         if let Some(error) = cleanup_error {
-            Err(DownloadManagerError::Repository(RepositoryError::Io(error)))
+            Err(DownloadManagerError::RecoveryCleanup(error))
         } else {
             Ok(interrupted)
         }
@@ -743,7 +748,12 @@ impl DownloadManager {
             )
             .await?;
         if task.status == DownloadStatus::Interrupted {
+            // A pending marker may need the part to prove ownership on the next launch.
+            ensure_cleanup_finished(&task).await?;
             if let Err(failure) = self.cancel_task(task_id).await {
+                if failure.code == "disk_error" {
+                    return Err(DownloadManagerError::CleanupRequired);
+                }
                 self.fail(task_id, failure).await;
                 let failed = self.repo.get_download_task(task_id).await?;
                 return Err(DownloadManagerError::InvalidState {
@@ -874,7 +884,7 @@ impl DownloadManager {
         }
     }
 
-    async fn start_worker(self: &Arc<Self>, task_id: &str) {
+    async fn start_worker(self: &Arc<Self>, task_id: &str, transfer: TransferState) {
         let (command_tx, command_rx) = watch::channel(DownloadCommand::Run);
         let action_lock = Arc::new(Mutex::new(()));
         let accepting_commands = Arc::new(AtomicBool::new(true));
@@ -888,6 +898,7 @@ impl DownloadManager {
             manager
                 .run_worker(
                     &worker_id,
+                    transfer,
                     command_rx,
                     worker_action_lock,
                     worker_accepting_commands,
@@ -910,6 +921,7 @@ impl DownloadManager {
     async fn run_worker(
         &self,
         task_id: &str,
+        mut transfer: TransferState,
         mut command_rx: watch::Receiver<DownloadCommand>,
         action_lock: Arc<Mutex<()>>,
         accepting_commands: Arc<AtomicBool>,
@@ -918,7 +930,13 @@ impl DownloadManager {
             let command = *command_rx.borrow_and_update();
             match command {
                 DownloadCommand::Run => match self
-                    .download_once(task_id, &mut command_rx, &action_lock, &accepting_commands)
+                    .download_once(
+                        task_id,
+                        &mut transfer,
+                        &mut command_rx,
+                        &action_lock,
+                        &accepting_commands,
+                    )
                     .await
                 {
                     Ok(WorkerResult::Paused) => {}
@@ -946,6 +964,7 @@ impl DownloadManager {
     async fn download_once(
         &self,
         task_id: &str,
+        transfer: &mut TransferState,
         command_rx: &mut watch::Receiver<DownloadCommand>,
         action_lock: &Arc<Mutex<()>>,
         accepting_commands: &Arc<AtomicBool>,
@@ -986,12 +1005,8 @@ impl DownloadManager {
                 network.no_proxy.clone()
             }
         };
-        let mut request = client.get(&task.resolved_url);
-        if part_length > 0 {
-            request = request.header(reqwest::header::RANGE, format!("bytes={part_length}-"));
-        }
-        let mut send = Box::pin(request.send());
-        let response = loop {
+        let mut send = Box::pin(request_download(&client, &task, transfer.etag.as_ref()));
+        let (response, range) = loop {
             tokio::select! {
                 biased;
                 changed = command_rx.changed() => {
@@ -1011,80 +1026,41 @@ impl DownloadManager {
                         DownloadCommand::Run => {}
                     }
                 }
-                result = &mut send => break result.map_err(network_failure)?,
+                result = &mut send => break result?,
             }
         };
 
-        let status = response.status();
-        if !status.is_success() {
-            return Err(DownloadFailure {
-                code: "http_error".into(),
-                message: format!("HTTP {}", status.as_u16()),
-            });
-        }
-
-        let mut base_length = part_length;
-        let mut total = response.content_length();
-        let mut expected_body_length = total;
-        let mut restarted = false;
-        if part_length > 0 {
-            if status == reqwest::StatusCode::PARTIAL_CONTENT {
-                let content_range = response
-                    .headers()
-                    .get(reqwest::header::CONTENT_RANGE)
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(parse_content_range)
-                    .ok_or_else(|| DownloadFailure {
-                        code: "content_range_mismatch".into(),
-                        message: "missing or invalid Content-Range".into(),
-                    })?;
-                let range_length = content_range
-                    .end
-                    .checked_sub(content_range.start)
-                    .and_then(|length| length.checked_add(1))
-                    .ok_or_else(content_range_failure)?;
-                if content_range.start != part_length
-                    || content_range.end.checked_add(1) != Some(content_range.total)
-                    || task
-                        .total_bytes
-                        .is_some_and(|known| known != content_range.total)
-                    || response
-                        .content_length()
-                        .is_some_and(|length| length != range_length)
-                {
-                    return Err(content_range_failure());
-                }
-                total = Some(content_range.total);
-                expected_body_length = Some(range_length);
-            } else if status == reqwest::StatusCode::OK {
-                base_length = 0;
-                restarted = true;
-            } else {
-                return Err(content_range_failure());
-            }
-        } else if status != reqwest::StatusCode::OK {
-            return Err(content_range_failure());
-        }
+        drop(send);
+        let (base_length, total, expected_body_length) = match range {
+            Some(range) => (range.start, Some(range.total), Some(range.total - range.start)),
+            None => (0, response.content_length(), response.content_length()),
+        };
+        let restarted = part_length > 0 && base_length == 0;
+        let rollback_total = if restarted { total } else { task.total_bytes };
 
         let mut options = tokio::fs::OpenOptions::new();
-        options.write(true);
+        options.write(true).read(transfer.sha256.is_some());
         if base_length == 0 {
             options.truncate(true);
         } else {
             options.append(true);
         }
         let mut file = options.open(&temporary).await.map_err(disk_failure)?;
+        transfer.etag = strong_etag(&response).cloned();
         let mut last_persisted_bytes = task.bytes_written;
         let mut last_persisted_total = task.total_bytes;
-        if restarted {
+        if restarted || (part_length == 0 && task.total_bytes.is_some() && task.total_bytes != total) {
             let mut snapshot = self
                 .repo
                 .reset_download_progress(task_id, 0, total)
                 .await
                 .map_err(repository_failure)?;
-            snapshot.error_code = Some("range_restarted".into());
-            snapshot.error_message =
-                Some("server ignored Range; download restarted from zero".into());
+            if restarted {
+                snapshot.error_code = Some("range_restarted".into());
+                snapshot.error_message = Some(
+                    "Could not safely resume this file. Download restarted from zero.".into(),
+                );
+            }
             self.notifier.notify(snapshot);
             last_persisted_bytes = 0;
             last_persisted_total = total;
@@ -1121,7 +1097,7 @@ impl DownloadManager {
                         Ok(chunk) => chunk,
                         Err(error) => {
                             if let Some(expected) = expected_body_length {
-                                self.rollback_transfer(task_id, &mut file, base_length, task.total_bytes).await?;
+                                self.rollback_transfer(task_id, &mut file, base_length, rollback_total).await?;
                                 return Err(content_length_failure(expected, received));
                             }
                             return Err(network_failure(error));
@@ -1132,7 +1108,7 @@ impl DownloadManager {
                     received = received.checked_add(chunk_length).ok_or_else(content_range_failure)?;
                     bytes_written = bytes_written.checked_add(chunk_length).ok_or_else(content_range_failure)?;
                     if expected_body_length.is_some_and(|expected| received > expected) {
-                        self.rollback_transfer(task_id, &mut file, base_length, task.total_bytes).await?;
+                        self.rollback_transfer(task_id, &mut file, base_length, rollback_total).await?;
                         return Err(content_length_failure(expected_body_length.unwrap_or(0), received));
                     }
                     let now = self.clock.now();
@@ -1153,7 +1129,7 @@ impl DownloadManager {
         drop(stream);
 
         if expected_body_length.is_some_and(|expected| received != expected) {
-            self.rollback_transfer(task_id, &mut file, base_length, task.total_bytes)
+            self.rollback_transfer(task_id, &mut file, base_length, rollback_total)
                 .await?;
             return Err(content_length_failure(
                 expected_body_length.unwrap_or(0),
@@ -1170,7 +1146,27 @@ impl DownloadManager {
         }
         file.flush().await.map_err(disk_failure)?;
         file.sync_all().await.map_err(disk_failure)?;
-        let pending = *command_rx.borrow_and_update();
+        // A pause at EOF must never request a range starting past the last byte.
+        transfer.etag = None;
+        let pending = if let Some(expected) = &transfer.sha256 {
+            tokio::select! {
+                biased;
+                command = command_rx.wait_for(|cmd| *cmd != DownloadCommand::Run) => {
+                    *command.map_err(|_| control_closed_failure())?
+                }
+                result = verify_sha256(&mut file, expected) => {
+                    if !result.map_err(disk_failure)? {
+                        return Err(DownloadFailure {
+                            code: DownloadError::DigestMismatch.code().into(),
+                            message: DownloadError::DigestMismatch.to_string(),
+                        });
+                    }
+                    DownloadCommand::Run
+                }
+            }
+        } else {
+            *command_rx.borrow_and_update()
+        };
         match pending {
             DownloadCommand::Pause => {
                 return self
@@ -1516,6 +1512,13 @@ fn cleanup_completed_marker_path(temporary: &Path) -> PathBuf {
 
 fn cleanup_quarantine_path(temporary: &Path) -> PathBuf {
     cleanup_marker_path_with_suffix(temporary, CLEANUP_QUARANTINE_SUFFIX)
+}
+
+async fn ensure_cleanup_finished(task: &DownloadTaskView) -> Result<(), DownloadManagerError> {
+    match find_cleanup_marker(Path::new(&task.temporary_path)).await {
+        Ok(None) => Ok(()),
+        Ok(Some(_)) | Err(_) => Err(DownloadManagerError::CleanupRequired),
+    }
 }
 
 async fn find_cleanup_marker(
@@ -1884,6 +1887,72 @@ fn disk_failure(error: io::Error) -> DownloadFailure {
     DownloadFailure {
         code: "disk_error".into(),
         message: error.to_string(),
+    }
+}
+
+fn strong_etag(response: &reqwest::Response) -> Option<&HeaderValue> {
+    let mut tags = response.headers().get_all(ETAG).into_iter();
+    let tag = tags.next()?;
+    // RFC 9110 entity-tag: one quoted opaque value, no weak prefix or list.
+    let [b'"', opaque @ .., b'"'] = tag.as_bytes() else {
+        return None;
+    };
+    if tags.next().is_some()
+        || !opaque.iter().all(|&byte| matches!(byte, b'!' | b'#'..=b'~' | 0x80..=0xff))
+    {
+        return None;
+    }
+    Some(tag)
+}
+
+async fn request_download(
+    client: &reqwest::Client,
+    task: &DownloadTaskRecord,
+    etag: Option<&HeaderValue>,
+) -> Result<(reqwest::Response, Option<ContentRange>), DownloadFailure> {
+    let mut validator = etag.filter(|_| task.bytes_written > 0 && task.total_bytes != Some(task.bytes_written));
+    loop {
+        let mut request = client.get(&task.resolved_url).header(ACCEPT_ENCODING, "identity");
+        if let Some(tag) = validator {
+            request = request
+                .header(RANGE, format!("bytes={}-", task.bytes_written))
+                .header(IF_RANGE, tag.clone());
+        }
+        let response = request.send().await.map_err(network_failure)?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(DownloadFailure {
+                code: "http_error".into(),
+                message: format!("HTTP {}", status.as_u16()),
+            });
+        }
+        if status == StatusCode::OK && !response.headers().contains_key(CONTENT_RANGE) {
+            return Ok((response, None));
+        }
+        if status != StatusCode::PARTIAL_CONTENT || validator.is_none() {
+            return Err(content_range_failure());
+        }
+        if strong_etag(&response) != validator {
+            // Discard the entire untrusted 206. Only one unconditional GET is allowed.
+            validator = None;
+            continue;
+        }
+        let mut ranges = response.headers().get_all(CONTENT_RANGE).into_iter();
+        let range = ranges
+            .next()
+            .and_then(|value| value.to_str().ok())
+            .and_then(parse_content_range)
+            .ok_or_else(content_range_failure)?;
+        if ranges.next().is_some()
+            || range.start != task.bytes_written
+            || range.end < range.start
+            || range.end.checked_add(1) != Some(range.total)
+            || task.total_bytes.is_some_and(|known| known != range.total)
+            || response.content_length().is_some_and(|length| length != range.total - range.start)
+        {
+            return Err(content_range_failure());
+        }
+        return Ok((response, Some(range)));
     }
 }
 

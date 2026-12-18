@@ -1739,6 +1739,7 @@ async fn test_ai_translation_uses_unsaved_values_without_persisting() {
     .unwrap();
 
     assert!(result.latency_ms < 30_000);
+    assert_eq!(result.sample, "你好");
     assert_eq!(harness.repo.get_settings().await.unwrap(), before);
     assert_eq!(harness.runtime_snapshot().await, before_runtime);
     assert_eq!(harness.store.snapshot(), before_credentials);
@@ -1794,6 +1795,71 @@ async fn test_ai_translation_reuses_saved_secrets_for_unchanged_draft_fields() {
 }
 
 #[tokio::test]
+async fn saved_credentials_cannot_be_rebound_by_draft_or_save() {
+    let server = MockServer::start_async().await;
+    let unexpected = server.mock_async(|_, then| { then.status(500); }).await;
+    let harness = Harness::new().await;
+    let mut saved = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
+    saved.ai_profiles[0].base_url = format!("{}/v1", server.base_url());
+    let view = harness.save_translation(saved).await.unwrap();
+    for case in ["key", "header", "rename"] {
+        let mut request = translation_request_from_view(&view);
+        let draft = &mut request.ai_profiles[0];
+        if case == "rename" {
+            draft.headers[0].name = "X-Other".into();
+        } else {
+            draft.base_url = format!("{}/different", server.base_url());
+            if case == "key" {
+                draft.headers.clear();
+            } else {
+                draft.api_key = Some("different-key".into());
+            }
+        }
+        let preview = TestAiTranslationRequest { profile: draft.clone() };
+        assert_eq!(harness.test_ai_translation(preview.clone()).await.unwrap_err(), AiTranslationTestError::InvalidRequest);
+        let error = octopus_lib::settings::list_ai_models(
+            &harness.repo, &harness.runtime, &harness.store, &harness.save_lock, preview,
+        ).await.unwrap_err();
+        assert_eq!(error, AiTranslationTestError::InvalidRequest);
+        assert_eq!(harness.save_translation(request).await.unwrap_err().code(), "invalid_settings");
+        assert_eq!(harness.get_settings().await.unwrap(), view);
+    }
+    unexpected.assert_hits_async(0).await;
+}
+
+#[tokio::test]
+async fn model_discovery_combines_draft_and_saved_values_without_requiring_a_model_or_persisting() {
+    let server = MockServer::start_async().await;
+    let models = server.mock_async(|when, then| {
+        when.method("GET").path("/v1/models")
+            .header("authorization", "Bearer ai-secret")
+            .header("x-workspace", "draft-workspace");
+        then.status(200).json_body(json!({"data": [
+            {"id": " beta "}, {"id": "alpha"}, {"id": "beta"}, {"id": ""},
+            {"id": "ai-secret"}, {"id": "draft-workspace"}
+        ]}));
+    }).await;
+    let harness = Harness::new().await;
+    let mut saved = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
+    saved.ai_profiles[0].base_url = format!("{}/v1", server.base_url());
+    let view = harness.save_translation(saved).await.unwrap();
+    let before = harness.store.snapshot();
+    let mut profile = translation_request_from_view(&view).ai_profiles.remove(0);
+    profile.model.clear();
+    profile.name.clear();
+    profile.base_url.push('/');
+    profile.headers[0].value = Some("draft-workspace".into());
+    let ids = octopus_lib::settings::list_ai_models(
+        &harness.repo, &harness.runtime, &harness.store, &harness.save_lock,
+        TestAiTranslationRequest { profile },
+    ).await.unwrap();
+    assert_eq!(ids, ["alpha", "beta"]);
+    assert_eq!(harness.store.snapshot(), before);
+    assert_eq!(harness.get_settings().await.unwrap(), view);
+    models.assert_hits_async(1).await;
+}
+
+#[tokio::test]
 async fn test_ai_translation_waits_for_paused_credential_commit_and_uses_committed_secrets() {
     let server = MockServer::start_async().await;
     let committed = server
@@ -1835,11 +1901,10 @@ async fn test_ai_translation_waits_for_paused_credential_commit_and_uses_committ
         })
         .await;
     let harness = Harness::new().await;
-    harness
-        .save_translation(ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID))
-        .await
-        .unwrap();
-    let mut replacement = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
+    let mut initial = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
+    initial.ai_profiles[0].base_url = format!("{}/v1", server.base_url());
+    harness.save_translation(initial.clone()).await.unwrap();
+    let mut replacement = initial;
     replacement.ai_profiles[0].api_key = Some("committed-api-key".into());
     replacement.ai_profiles[0].headers[0].value = Some("committed-header".into());
     let (mutation_paused, resume_mutation) = harness.store.pause_on_operation(2);
@@ -1927,10 +1992,9 @@ async fn test_ai_translation_waits_for_paused_credential_rollback_and_uses_resto
         store: Arc::new(MemoryCredentialStore::default()),
         save_lock: Arc::new(AsyncMutex::new(())),
     };
-    harness
-        .save_translation(ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID))
-        .await
-        .unwrap();
+    let mut initial = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
+    initial.ai_profiles[0].base_url = format!("{}/v1", server.base_url());
+    harness.save_translation(initial.clone()).await.unwrap();
     let mut connection = SqliteConnection::connect(&format!("sqlite:{}", path.display()))
         .await
         .unwrap();
@@ -1940,7 +2004,7 @@ async fn test_ai_translation_waits_for_paused_credential_rollback_and_uses_resto
     .execute(&mut connection)
     .await
     .unwrap();
-    let mut replacement = ai_translation_request(PROFILE_ONE_ID, HEADER_ONE_ID);
+    let mut replacement = initial;
     replacement.ai_profiles[0].api_key = Some("transient-api-key".into());
     replacement.ai_profiles[0].headers[0].value = Some("transient-header".into());
     let (mutation_paused, resume_mutation) = harness.store.pause_on_operation(2);

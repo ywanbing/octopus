@@ -290,97 +290,72 @@ pub async fn test_ai_translation<S: CredentialStore + ?Sized>(
     save_lock: &Arc<Mutex<()>>,
     request: TestAiTranslationRequest,
 ) -> Result<AiTranslationTestResult, AiTranslationTestError> {
-    let (profile, api_key, headers, client) = {
-        let guard = save_lock.lock().await;
-        let existing = repo
-            .get_settings()
-            .await
-            .map_err(|_| AiTranslationTestError::Provider)?;
-        let profile_id = request.profile.id.clone();
-        let existing_profile = existing
-            .ai_profiles
-            .iter()
-            .find(|profile| profile.id == profile_id);
-        let validated = validate_translation(
-            SaveTranslationSettingsRequest {
-                translation_mode: TranslationMode::Ai,
-                active_ai_profile_id: Some(profile_id.clone()),
-                ai_profiles: vec![request.profile],
-                active_translation_provider: existing.active_translation_provider,
-                translation_providers: existing
-                    .translation_providers
-                    .iter()
-                    .map(|provider| TranslationProviderInput {
-                        provider_id: provider.provider_id,
-                        endpoint: provider.endpoint.clone(),
-                        app_id: provider.app_id.clone(),
-                        project_id: provider.project_id.clone(),
-                        region: provider.region.clone(),
-                        credential: None,
-                        clear_credential: false,
-                    })
-                    .collect(),
-            },
-            &existing,
-        )
-        .map_err(|_| AiTranslationTestError::InvalidRequest)?;
-        let profile = validated
-            .ai_profiles
-            .into_iter()
-            .next()
-            .ok_or(AiTranslationTestError::InvalidRequest)?;
-        let api_key_key = CredentialKey::AiApiKey(profile_id.clone());
-        let api_key = resolve_test_credential(
-            store,
-            &api_key_key,
-            &validated.credential_deltas,
-            existing_profile.is_some(),
-        )
-        .await?;
-        let mut headers = Vec::with_capacity(profile.headers.len());
-        for header in &profile.headers {
-            let key = CredentialKey::AiHeaderValue {
-                profile_id: profile_id.clone(),
-                header_id: header.id.clone(),
-            };
-            let was_saved = existing_profile.is_some_and(|saved_profile| {
-                saved_profile
-                    .headers
-                    .iter()
-                    .any(|saved_header| saved_header.id == header.id)
-            });
-            if let Some(value) = resolve_test_credential(
-                store,
-                &key,
-                &validated.credential_deltas,
-                was_saved,
-            )
-            .await?
-            {
-                headers.push((header.name.clone(), value));
-            }
-        }
-        let client = { runtime.read().await.network().ai.clone() };
-        drop(guard);
-        (profile, api_key, headers, client)
-    };
-    let provider = OpenAiTranslationProvider::new(
-        client,
-        profile.base_url,
-        profile.model,
-        api_key,
-        headers,
-    )?;
+    let provider = draft_ai_provider(repo, runtime, store, save_lock, request, false).await?;
     let started = Instant::now();
-    provider
-        .translate(TranslationRequest {
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        provider.translate(TranslationRequest {
             target_language: "zh-CN",
             title: None,
             body: "Hello",
-        })
-        .await?;
+        }),
+    ).await.map_err(|_| AiTranslationTestError::Timeout)??;
     let latency_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
-    Ok(AiTranslationTestResult { latency_ms })
+    Ok(AiTranslationTestResult {
+        latency_ms,
+        sample: result.translated_body.chars().take(256).collect(),
+    })
+}
+
+pub async fn list_ai_models<S: CredentialStore + ?Sized>(
+    repo: &Repository,
+    runtime: &Arc<RwLock<RuntimeServices>>,
+    store: &Arc<S>,
+    save_lock: &Arc<Mutex<()>>,
+    request: TestAiTranslationRequest,
+) -> Result<Vec<String>, AiTranslationTestError> {
+    let provider = draft_ai_provider(repo, runtime, store, save_lock, request, true).await?;
+    provider.list_models().await.map_err(Into::into)
+}
+
+// Snapshot the saved profile, credentials and proxy together, then release the save lock
+// before sending a request. A draft must never mutate the keyring or the active registry.
+async fn draft_ai_provider<S: CredentialStore + ?Sized>(
+    repo: &Repository,
+    runtime: &Arc<RwLock<RuntimeServices>>,
+    store: &Arc<S>,
+    save_lock: &Arc<Mutex<()>>,
+    request: TestAiTranslationRequest,
+    discovery: bool,
+) -> Result<OpenAiTranslationProvider, AiTranslationTestError> {
+    let _guard = save_lock.lock().await;
+    let existing = repo.get_settings().await.map_err(|_| AiTranslationTestError::Provider)?;
+    let mut deltas = HashMap::new();
+    let profile = validate_ai_profiles(vec![request.profile], &existing, &mut deltas, discovery)
+        .map_err(|_| AiTranslationTestError::InvalidRequest)?
+        .pop().ok_or(AiTranslationTestError::InvalidRequest)?;
+    let saved = existing.ai_profiles.iter().find(|saved| saved.id == profile.id);
+    let api_key_key = CredentialKey::AiApiKey(profile.id.clone());
+    let api_key = resolve_test_credential(store, &api_key_key, &deltas, saved.is_some()).await?;
+    if api_key.is_some() && !deltas.contains_key(&api_key_key)
+        && saved.is_none_or(|saved| saved.base_url != profile.base_url)
+    {
+        return Err(AiTranslationTestError::InvalidRequest);
+    }
+    let mut headers = Vec::with_capacity(profile.headers.len());
+    for header in profile.headers {
+        let key = CredentialKey::AiHeaderValue {
+            profile_id: profile.id.clone(),
+            header_id: header.id,
+        };
+        // Validation already bound an inherited header to the same endpoint, ID and name.
+        let value = resolve_test_credential(store, &key, &deltas, true).await?
+            .ok_or(AiTranslationTestError::InvalidRequest)?;
+        headers.push((header.name, value));
+    }
+    let client = runtime.read().await.network().ai.clone();
+    OpenAiTranslationProvider::new(client, profile.base_url, profile.model, api_key, headers)
+        .map_err(Into::into)
 }
 
 async fn resolve_test_credential<S: CredentialStore + ?Sized>(
@@ -411,6 +386,41 @@ async fn persist_settings_candidate<S: CredentialStore + ?Sized>(
     keys.extend(credential_keys(&record));
     keys.extend(deltas.keys().cloned());
     let snapshots = snapshot_credential_keys(store, keys).await;
+
+    fn libre_endpoint(settings: &SettingsRecord) -> Option<&str> {
+        settings.translation_providers.iter()
+            .find(|provider| provider.provider_id == TranslationProviderId::LibreTranslate)
+            .and_then(|provider| provider.endpoint.as_deref())
+    }
+    let libre_key = CredentialKey::Provider(TranslationProviderId::LibreTranslate);
+    if !deltas.contains_key(&libre_key)
+        && matches!(snapshots.get(&libre_key), Some(CredentialSnapshot::Available(Some(_))))
+        && libre_endpoint(existing) != libre_endpoint(&record)
+    {
+        return Err(SettingsError::InvalidSettings(
+            "Re-enter or clear the credential for the new LibreTranslate endpoint".into(),
+        ));
+    }
+
+    // Reject accidental rebinding on save too, including inactive profiles. A stale keyring
+    // entry for a newly created profile must not become that profile's credential.
+    for profile in &record.ai_profiles {
+        let saved = existing.ai_profiles.iter().find(|saved| saved.id == profile.id);
+        let key = CredentialKey::AiApiKey(profile.id.clone());
+        if !deltas.contains_key(&key) && saved.is_none_or(|saved| saved.base_url != profile.base_url) {
+            match snapshots.get(&key) {
+                Some(CredentialSnapshot::Available(Some(_))) => {
+                    return Err(SettingsError::InvalidSettings(
+                        "Re-enter or clear the API key for the new AI endpoint".into(),
+                    ));
+                }
+                Some(CredentialSnapshot::Unavailable) if saved.is_some() => {
+                    return Err(SettingsError::CredentialStoreUnavailable);
+                }
+                _ => {}
+            }
+        }
+    }
 
     if deltas
         .keys()
@@ -643,17 +653,63 @@ fn validate_translation(
             .unwrap()
     });
 
+    let ai_profiles = validate_ai_profiles(request.ai_profiles, existing, &mut credential_deltas, false)?;
+    if request.translation_mode == TranslationMode::Ai && request.active_ai_profile_id.is_none() {
+        return Err(SettingsError::InvalidSettings("AI mode requires an active profile".into()));
+    }
+    if let Some(active_id) = &request.active_ai_profile_id {
+        Uuid::parse_str(active_id)
+            .map_err(|_| SettingsError::InvalidSettings("active AI profile ID must be a UUID".into()))?;
+        if !ai_profiles.iter().any(|profile| &profile.id == active_id) {
+            return Err(SettingsError::InvalidSettings("active AI profile configuration is missing".into()));
+        }
+    }
+
+    let new_record = SettingsRecord {
+        proxy_url: existing.proxy_url.clone(),
+        download_directory: existing.download_directory.clone(),
+        mirrors: existing.mirrors.clone(),
+        translation_mode: request.translation_mode,
+        active_ai_profile_id: request.active_ai_profile_id.clone(),
+        ai_profiles: ai_profiles.clone(),
+        active_translation_provider: request.active_translation_provider,
+        translation_providers: translation_providers.clone(),
+    };
+    let new_keys = credential_keys(&new_record).into_iter().collect::<HashSet<_>>();
+    for deleted_key in credential_keys(existing)
+        .into_iter()
+        .filter(|key| !new_keys.contains(key))
+    {
+        credential_deltas.insert(deleted_key, None);
+    }
+
+    Ok(ValidatedTranslation {
+        translation_mode: request.translation_mode,
+        active_ai_profile_id: request.active_ai_profile_id,
+        ai_profiles,
+        active_translation_provider: request.active_translation_provider,
+        translation_providers,
+        credential_deltas,
+    })
+}
+
+fn validate_ai_profiles(
+    inputs: Vec<AiProfileInput>,
+    existing: &SettingsRecord,
+    credential_deltas: &mut HashMap<CredentialKey, Option<String>>,
+    discovery: bool,
+) -> Result<Vec<AiProfileRecord>, SettingsError> {
     let mut profile_ids = HashSet::new();
     let mut profile_names = HashSet::new();
-    let mut ai_profiles = Vec::with_capacity(request.ai_profiles.len());
-    for input in request.ai_profiles {
+    let mut ai_profiles = Vec::with_capacity(inputs.len());
+    for input in inputs {
         let parsed_id = Uuid::parse_str(&input.id)
             .map_err(|_| SettingsError::InvalidSettings("AI profile ID must be a UUID".into()))?;
         if !profile_ids.insert(parsed_id) {
             return Err(SettingsError::InvalidSettings("AI profile IDs must be unique".into()));
         }
         let name = input.name.trim().to_owned();
-        if name.is_empty() || !profile_names.insert(name.clone()) {
+        if !discovery && (name.is_empty() || !profile_names.insert(name.clone())) {
             return Err(SettingsError::InvalidSettings("AI profile names must be nonempty and unique".into()));
         }
         let base_url = input.base_url.trim();
@@ -670,7 +726,7 @@ fn validate_translation(
         }
         let base_url = base_url.trim_end_matches('/').to_owned();
         let model = input.model.trim().to_owned();
-        if model.is_empty() {
+        if !discovery && model.is_empty() {
             return Err(SettingsError::InvalidSettings("AI profile model must be nonempty".into()));
         }
         if input.clear_api_key && input.api_key.is_some() {
@@ -712,7 +768,7 @@ fn validate_translation(
             let parsed_header_name = HeaderName::from_bytes(header_name.as_bytes())
                 .map_err(|_| SettingsError::InvalidSettings("AI header name is invalid".into()))?;
             let canonical_header_name = parsed_header_name.as_str();
-            if matches!(canonical_header_name, "host" | "content-length" | "content-type") {
+            if matches!(canonical_header_name, "host" | "content-length" | "content-type" | "proxy-authorization" | "transfer-encoding") {
                 return Err(SettingsError::InvalidSettings("AI header name is protected".into()));
             }
             if !header_names.insert(canonical_header_name.to_owned()) {
@@ -732,10 +788,14 @@ fn validate_translation(
             } else if header.clear_value {
                 credential_deltas.insert(key, None);
                 continue;
-            } else if existing_profile
-                .is_none_or(|profile| !profile.headers.iter().any(|saved| saved.id == header.id))
-            {
-                return Err(SettingsError::InvalidSettings("AI header name and value must both be provided".into()));
+            } else if existing_profile.is_none_or(|profile| {
+                profile.base_url != base_url || !profile.headers.iter().any(|saved| {
+                    saved.id == header.id && saved.name.eq_ignore_ascii_case(&header_name)
+                })
+            }) {
+                return Err(SettingsError::InvalidSettings(
+                    "Provide a value for each new header or changed AI endpoint or header name".into(),
+                ));
             }
             headers.push(AiHeaderRecord { id: header.id, name: header_name });
         }
@@ -747,45 +807,9 @@ fn validate_translation(
             headers,
         });
     }
-
-    if request.translation_mode == TranslationMode::Ai && request.active_ai_profile_id.is_none() {
-        return Err(SettingsError::InvalidSettings("AI mode requires an active profile".into()));
-    }
-    if let Some(active_id) = &request.active_ai_profile_id {
-        Uuid::parse_str(active_id)
-            .map_err(|_| SettingsError::InvalidSettings("active AI profile ID must be a UUID".into()))?;
-        if !ai_profiles.iter().any(|profile| &profile.id == active_id) {
-            return Err(SettingsError::InvalidSettings("active AI profile configuration is missing".into()));
-        }
-    }
-
-    let new_record = SettingsRecord {
-        proxy_url: existing.proxy_url.clone(),
-        download_directory: existing.download_directory.clone(),
-        mirrors: existing.mirrors.clone(),
-        translation_mode: request.translation_mode,
-        active_ai_profile_id: request.active_ai_profile_id.clone(),
-        ai_profiles: ai_profiles.clone(),
-        active_translation_provider: request.active_translation_provider,
-        translation_providers: translation_providers.clone(),
-    };
-    let new_keys = credential_keys(&new_record).into_iter().collect::<HashSet<_>>();
-    for deleted_key in credential_keys(existing)
-        .into_iter()
-        .filter(|key| !new_keys.contains(key))
-    {
-        credential_deltas.insert(deleted_key, None);
-    }
-
-    Ok(ValidatedTranslation {
-        translation_mode: request.translation_mode,
-        active_ai_profile_id: request.active_ai_profile_id,
-        ai_profiles,
-        active_translation_provider: request.active_translation_provider,
-        translation_providers,
-        credential_deltas,
-    })
+    Ok(ai_profiles)
 }
+
 
 pub(crate) fn validate_proxy_url(value: Option<&str>) -> Result<Option<String>, String> {
     let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {

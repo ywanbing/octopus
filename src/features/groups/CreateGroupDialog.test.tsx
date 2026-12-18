@@ -61,6 +61,21 @@ it('submits trimmed valid group names', async () => {
   expect(onSubmit).toHaveBeenCalledWith('Backend Libraries');
 });
 
+it('prefills the group being renamed and prevents accidental legacy merges', async () => {
+  const user = userEvent.setup();
+  const { props } = renderDialog({ initialName: 'Tools', existingNames: ['默认'] });
+  expect(screen.getByRole('dialog', { name: '重命名分组' })).toBeInTheDocument();
+  const input = screen.getByLabelText('分组名称');
+  expect(input).toHaveValue('Tools');
+  await user.clear(input);
+  await user.type(input, 'Ungrouped{Enter}');
+  expect(await screen.findByText('该名称为系统保留名称')).toBeInTheDocument();
+  expect(props.onSubmit).not.toHaveBeenCalled();
+  await user.clear(input);
+  await user.type(input, '  Desktop  {Enter}');
+  await waitFor(() => expect(props.onSubmit).toHaveBeenCalledWith('Desktop'));
+});
+
 it('disables the submit button while creating a group and ignores duplicate submit clicks', async () => {
   const user = userEvent.setup();
   const submit = (Promise as PromiseWithResolversConstructor).withResolvers<void>();

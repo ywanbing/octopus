@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { DownloadTask } from '../models/download';
-import type { GroupView, ProjectView, ReleaseView, SourceKind } from '../models/release';
+import type { GroupView, ProjectView, ReleaseView, SourceKind, TimelineEntry } from '../models/release';
 import type {
   AiTranslationTestResult,
   SaveDownloadSettingsRequest,
@@ -52,7 +52,7 @@ export function createGroup(name: string): Promise<GroupView> { return invoke('c
 export function addProject(groupId: string, source: SourceKind, owner: string, repo: string): Promise<ProjectView> { return invoke('add_project', { groupId, source, owner, repo }); }
 export function syncProject(projectId: string): Promise<ProjectView> { return invoke('sync_project', { projectId }); }
 export function cancelSyncProject(projectId: string): Promise<ProjectView> { return invoke('cancel_sync_project', { projectId }); }
-export function listReleases(projectId: string): Promise<ReleaseView[]> { return invoke('list_releases', { projectId }); }
+export function listReleases(projectId: string): Promise<TimelineEntry[]> { return invoke('list_release_summaries', { projectId }); }
 export function getRelease(releaseId: string): Promise<ReleaseView> { return invoke('get_release', { releaseId }); }
 export function translateRelease(releaseId: string): Promise<ReleaseView> { return invoke('translate_release', { releaseId }); }
 export function retranslateRelease(releaseId: string): Promise<ReleaseView> { return invoke('retranslate_release', { releaseId }); }

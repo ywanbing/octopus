@@ -3,12 +3,13 @@ use crate::db::repository::{Repository, RepositoryError};
 use crate::network::NetworkClients;
 use futures_util::StreamExt;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tempfile::Builder;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use url::Url;
 use uuid::Uuid;
 
@@ -53,6 +54,7 @@ pub struct ResolvedDownload {
     pub source_name: Option<String>,
     pub resolved_url: Url,
     pub route: DownloadRoute,
+    pub sha256: Option<[u8; 32]>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -69,6 +71,10 @@ pub enum DownloadError {
     DestinationExists,
     #[error("invalid download directory: {0}")]
     InvalidDownloadDirectory(String),
+    #[error("unsupported or malformed asset digest")]
+    InvalidDigest,
+    #[error("downloaded file does not match the published SHA-256 digest")]
+    DigestMismatch,
     #[error("download failed: {0}")]
     DownloadFailed(String),
 }
@@ -82,6 +88,8 @@ impl DownloadError {
             Self::InvalidUrl => "invalid_download_url",
             Self::DestinationExists => "destination_exists",
             Self::InvalidDownloadDirectory(_) => "invalid_download_directory",
+            Self::InvalidDigest => "invalid_digest",
+            Self::DigestMismatch => "digest_mismatch",
             Self::DownloadFailed(_) => "download_failed",
         }
     }
@@ -130,6 +138,7 @@ pub async fn resolve_download(
         source_name,
         resolved_url,
         route,
+        sha256: asset.digest.as_deref().map(parse_sha256).transpose()?,
     })
 }
 
@@ -143,7 +152,8 @@ pub async fn create_download_task(
         .await
         .map_err(download_repository)?;
     let directory = validate_download_directory(directory.as_deref())?;
-    create_download_task_in_directory(repo, asset_id, source_id, &directory).await
+    let (task, _) = create_download_task_in_directory(repo, asset_id, source_id, &directory).await?;
+    Ok(task)
 }
 
 pub(crate) async fn create_download_task_in_directory(
@@ -151,7 +161,7 @@ pub(crate) async fn create_download_task_in_directory(
     asset_id: &str,
     source_id: &str,
     directory: &Path,
-) -> Result<DownloadTaskView, DownloadError> {
+) -> Result<(DownloadTaskView, Option<[u8; 32]>), DownloadError> {
     let resolved = resolve_download(repo, asset_id, source_id).await?;
     let directory = validate_download_directory_path(directory)?;
     let task_id = Uuid::new_v4().to_string();
@@ -172,7 +182,7 @@ pub(crate) async fn create_download_task_in_directory(
         total_bytes: None,
     };
     match repo.insert_download_task_with_id(&task_id, &task).await {
-        Ok(task) => Ok(task),
+        Ok(task) => Ok((task, resolved.sha256)),
         Err(error) => {
             let _ = fs::remove_file(&temporary_path);
             Err(download_repository(error))
@@ -205,8 +215,19 @@ pub async fn download_asset(
     let (file, temp_path) = named.into_parts();
     let mut file = tokio::fs::File::from_std(file);
 
-    let response = client.get(parsed).send().await.map_err(download_reqwest)?;
-    let response = response.error_for_status().map_err(download_reqwest)?;
+    let response = client
+        .get(parsed)
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .send()
+        .await
+        .map_err(download_reqwest)?
+        .error_for_status()
+        .map_err(download_reqwest)?;
+    if response.status() != reqwest::StatusCode::OK
+        || response.headers().contains_key(reqwest::header::CONTENT_RANGE)
+    {
+        return Err(DownloadError::DownloadFailed("expected a full response".into()));
+    }
     let mut stream = response.bytes_stream();
     let mut bytes_written = 0u64;
     while let Some(chunk) = stream.next().await {
@@ -215,6 +236,11 @@ pub async fn download_asset(
         bytes_written += chunk.len() as u64;
     }
     file.flush().await.map_err(download_io)?;
+    if let Some(expected) = &resolved.sha256 {
+        if !verify_sha256(&mut file, expected).await.map_err(download_io)? {
+            return Err(DownloadError::DigestMismatch);
+        }
+    }
     drop(file);
 
     temp_path.persist_noclobber(destination).map_err(|error| {
@@ -225,6 +251,38 @@ pub async fn download_asset(
         }
     })?;
     Ok(DownloadResult { path: path_string(destination), bytes_written })
+}
+
+fn parse_sha256(value: &str) -> Result<[u8; 32], DownloadError> {
+    let (algorithm, hex) = value.split_once(':').ok_or(DownloadError::InvalidDigest)?;
+    if !algorithm.eq_ignore_ascii_case("sha256") || hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(DownloadError::InvalidDigest);
+    }
+    let mut digest = [0; 32];
+    for (index, byte) in digest.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16)
+            .map_err(|_| DownloadError::InvalidDigest)?;
+    }
+    Ok(digest)
+}
+
+// Read the flushed part, including any prefix retained across pauses, before publishing it.
+pub(crate) async fn verify_sha256(
+    file: &mut tokio::fs::File,
+    expected: &[u8; 32],
+) -> io::Result<bool> {
+    file.rewind().await?;
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer).await?;
+        if count == 0 {
+            break;
+        }
+        hash.update(&buffer[..count]);
+    }
+    let actual: [u8; 32] = hash.finalize().into();
+    Ok(&actual == expected)
 }
 
 fn parse_download_url(value: &str) -> Result<Url, DownloadError> {

@@ -465,3 +465,33 @@ fn sample_release(source: SourceKind, tag: &str) -> CanonicalRelease {
         }],
     }
 }
+
+#[tokio::test]
+async fn fallback_order_survives_pruning_and_attachment_sets_are_reconciled() {
+    use octopus_lib::providers::{normalizer::normalize_tag, FetchResult};
+    let db = repo().await;
+    let group = db.ensure_default_group().await.unwrap();
+    let p = db.add_or_move_project(&group.id, SourceKind::Github, "a", "tags").await.unwrap();
+    let record = db.get_project_record(&p.id).await.unwrap();
+    let batch = FetchResult {
+        releases: (1..=100).rev().map(|n| normalize_tag(SourceKind::Github,format!("v{n}"))).collect(),
+        etag: None, last_modified: None, http_status: 200,
+    };
+    for _ in 0..2 {
+        db.apply_sync_result(&record, &batch, "2026-01-01T00:00:00Z").await.unwrap();
+        let rows = db.list_releases(&p.id).await.unwrap();
+        assert_eq!(rows.len(), 50);
+        assert_eq!(rows[0].tag_name,"v100");
+        assert_eq!(rows[49].tag_name,"v51");
+        assert_eq!(db.project_view(&p.id).await.unwrap().latest_release_id, Some(rows[0].id.clone()));
+    }
+    let mut release = sample_release(SourceKind::Github,"v100");
+    let id = db.upsert_release_with_assets(&p.id,&release).await.unwrap();
+    release.assets.clear();
+    release.metadata_json = r#"{"assets_complete":false}"#.into();
+    db.upsert_release_with_assets(&p.id,&release).await.unwrap();
+    assert_eq!(db.get_release(&id).await.unwrap().assets.len(),1);
+    release.metadata_json = r#"{"assets_complete":true}"#.into();
+    db.upsert_release_with_assets(&p.id,&release).await.unwrap();
+    assert!(db.get_release(&id).await.unwrap().assets.is_empty());
+}

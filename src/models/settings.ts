@@ -92,5 +92,5 @@ export type SaveTranslationSettingsRequest = {
 };
 
 export type TestAiTranslationRequest = { profile: SaveAiProfileSettings };
-export type AiTranslationTestResult = { latencyMs: number };
+export type AiTranslationTestResult = { latencyMs: number; sample?: string };
 

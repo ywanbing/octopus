@@ -13,8 +13,10 @@
     "windows": [
       {
         "title": "Octopus",
-        "width": 1180,
-        "height": 760
+        "width": 1240,
+        "height": 800,
+        "minWidth": 900,
+        "minHeight": 620
       }
     ],
     "security": {

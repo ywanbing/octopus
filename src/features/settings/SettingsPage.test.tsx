@@ -1,8 +1,9 @@
 // @ts-expect-error -- Vitest runs in Node, while the production TypeScript project intentionally omits Node declarations.
 import { readFileSync } from 'node:fs';
+import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent, { type UserEvent } from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,6 +13,10 @@ import type { Settings } from '../../models/settings';
 import { SettingsPage } from './SettingsPage';
 
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
+vi.mock('@tauri-apps/api/core', async () => {
+  const actual = await vi.importActual<Record<string, unknown>>('@tauri-apps/api/core');
+  return { ...actual, invoke: vi.fn() };
+});
 
 vi.mock('../../lib/commands', async () => {
   const actual = await vi.importActual<typeof commands>('../../lib/commands');
@@ -115,11 +120,11 @@ function createClient() {
   });
 }
 
-function renderSettings(client = createClient()) {
+function renderSettings(client = createClient(), props: React.ComponentProps<typeof SettingsPage> = {}) {
   const Wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}><I18nProvider>{children}</I18nProvider></QueryClientProvider>
   );
-  return { client, ...render(<SettingsPage />, { wrapper: Wrapper }) };
+  return { client, ...render(<SettingsPage {...props} />, { wrapper: Wrapper }) };
 }
 
 async function categoryButton(name: 'General' | 'Network' | 'Downloads' | 'Download sources' | 'Translation' | 'About') {
@@ -150,6 +155,7 @@ beforeEach(() => {
   localStorage.clear();
   Object.defineProperty(navigator, 'language', { configurable: true, value: 'en-US' });
   openDirectory.mockReset();
+  vi.mocked(invoke).mockReset();
   openDownloadFolder.mockReset();
   saveDownloadSettings.mockReset();
   getSettings.mockReset();
@@ -157,6 +163,205 @@ beforeEach(() => {
   saveMirrorSettings.mockReset();
   saveTranslationSettings.mockReset();
   testAiTranslation.mockReset();
+});
+
+describe('Settings navigation and connection tools', () => {
+  it('guards external navigation with the latest edits and releases the parent callback on unmount', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    let guard: ((leave: () => void) => void) | null = null;
+    const leave = vi.fn();
+    const user = userEvent.setup();
+    const { unmount } = renderSettings(createClient(), {
+      registerLeaveGuard: (next) => { guard = next; },
+      generalExtras: <button>Workspace preferences</button>,
+    });
+    expect(await screen.findByRole('button', { name: 'Workspace preferences' })).toBeInTheDocument();
+    act(() => { guard?.(leave); });
+    expect(leave).toHaveBeenCalledOnce();
+    leave.mockClear();
+    await openCategory(user, 'Network');
+    const proxy = screen.getByRole('textbox', { name: 'Proxy URL' });
+    await user.clear(proxy);
+    act(() => { guard?.(leave); });
+    await user.click(screen.getByRole('button', { name: 'Stay' }));
+    expect(proxy).toHaveValue('');
+    expect(leave).not.toHaveBeenCalled();
+    act(() => { guard?.(leave); });
+    await user.click(screen.getByRole('button', { name: 'Discard changes' }));
+    expect(leave).toHaveBeenCalledOnce();
+    expect(proxy).toHaveValue(loadedSettings.proxyUrl);
+    expect(saveNetworkSettings).not.toHaveBeenCalled();
+    unmount();
+    expect(guard).toBeNull();
+  });
+
+  it('does not accept a native close until the requested save succeeds', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    const saving = deferred<Settings>();
+    saveNetworkSettings.mockRejectedValueOnce(new Error()).mockReturnValueOnce(saving.promise);
+    let guard: ((leave: () => void) => void) | null = null;
+    const close = vi.fn();
+    const user = userEvent.setup();
+    renderSettings(createClient(), { initialCategory: 'network', registerLeaveGuard: (next) => { guard = next; } });
+    await user.clear(await screen.findByRole('textbox', { name: 'Proxy URL' }));
+    act(() => { guard?.(close); });
+    await user.click(screen.getByRole('button', { name: 'Save and leave' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/could not save/i);
+    expect(close).not.toHaveBeenCalled();
+    act(() => { guard?.(close); });
+    await user.click(screen.getByRole('button', { name: 'Save and leave' }));
+    act(() => { guard?.(close); });
+    expect(close).not.toHaveBeenCalled();
+    saving.resolve({ ...loadedSettings, proxyUrl: null });
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  });
+
+  it('allows retry after a picker error and never opens the old folder under a draft path', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    openDirectory.mockRejectedValueOnce(new Error('private OS error')).mockResolvedValueOnce('D:\\Draft');
+    saveDownloadSettings.mockResolvedValue({ ...loadedSettings, downloadDirectory: 'D:\\Draft' });
+    const user = userEvent.setup();
+    renderSettings();
+    await openCategory(user, 'Downloads');
+    const choose = screen.getByRole('button', { name: 'Choose folder' });
+    await user.click(choose);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/could not choose/i);
+    await user.click(choose);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    const openButton = screen.getByRole('button', { name: 'Open' });
+    expect(openButton).toBeDisabled();
+    await user.click(openButton);
+    expect(openDownloadFolder).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Save download settings' }));
+    await waitFor(() => expect(openButton).toBeEnabled());
+    await user.click(openButton);
+    expect(openDownloadFolder).toHaveBeenCalledWith(null);
+  });
+
+  it('probes unsaved routes and retires previous latency on proxy edits', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    vi.mocked(invoke).mockResolvedValueOnce(53).mockRejectedValueOnce('private error');
+    const user = userEvent.setup();
+    renderSettings();
+    await openCategory(user, 'Network');
+    const proxy = screen.getByRole('textbox', { name: 'Proxy URL' });
+    await user.clear(proxy);
+    await user.click(screen.getByRole('button', { name: 'Test GitHub connection' }));
+    expect(invoke).toHaveBeenCalledWith('probe_connection', { target: 'github', proxyUrl: null, template: null });
+    expect(await screen.findByText('53 ms')).toBeInTheDocument();
+    await user.type(proxy, 'http://localhost:8888 ');
+    expect(screen.queryByText('53 ms')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Test Gitee connection' }));
+    expect(invoke).toHaveBeenCalledWith('probe_connection', { target: 'gitee', proxyUrl: 'http://localhost:8888', template: null });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/connection failed/i);
+    expect(saveNetworkSettings).not.toHaveBeenCalled();
+  });
+
+  it('previews and probes a mirror directly; only commits its canonical default ID after sorting and saving', async () => {
+    getSettings.mockResolvedValue(loadedSettings);
+    vi.mocked(invoke).mockResolvedValue(18);
+    const [primary, backup] = loadedSettings.mirrors;
+    saveMirrorSettings.mockRejectedValueOnce(new Error()).mockResolvedValueOnce({ ...loadedSettings, mirrors: [
+      { ...backup, sortOrder: 0 }, { ...primary, sortOrder: 1 }, { ...primary, id: 'new-id', name: 'Primary copy', sortOrder: 2 },
+    ] });
+    const user = userEvent.setup();
+    renderSettings();
+    await openCategory(user, 'Download sources');
+    const source = screen.getByRole('combobox', { name: 'Default download source' });
+    expect(within(source).queryByRole('option', { name: 'Backup' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Duplicate mirror 1' }));
+    expect(screen.getByText(/^https:\/\/mirror\.example\/https:\/\/github\.com\//)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Test Mirror connection' }));
+    expect(invoke).toHaveBeenCalledWith('probe_connection', { target: 'mirror', proxyUrl: null, template: primary.urlTemplate });
+    await user.selectOptions(source, 'Primary copy');
+    await user.click(screen.getByRole('button', { name: 'Sort by name' }));
+    const save = screen.getByRole('button', { name: 'Save download sources' });
+    await user.click(save);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/could not save/i);
+    expect(localStorage.getItem('octopus.defaultSource')).toBeNull();
+    await user.click(save);
+    await screen.findByText('Settings saved');
+    expect(saveMirrorSettings.mock.calls[1][0].mirrors.map((mirror) => mirror.id)).toEqual([backup.id, primary.id, null]);
+    expect(localStorage.getItem('octopus.defaultSource')).toBe('new-id');
+    expect(source).toHaveValue('new-id');
+    await user.click(screen.getByRole('button', { name: 'Remove mirror 3' }));
+    expect(source).toHaveValue('original');
+    await user.click(await categoryButton('Network'));
+    await user.click(screen.getByRole('button', { name: 'Discard changes' }));
+    await openCategory(user, 'Download sources');
+    expect(screen.getByRole('combobox', { name: 'Default download source' })).toHaveValue('new-id');
+  });
+
+  it('copies profile metadata with new identities and no draft or stored credentials', async () => {
+    getSettings.mockResolvedValue({ ...loadedSettings, translationMode: 'ai' });
+    const user = userEvent.setup();
+    renderSettings();
+    await openCategory(user, 'Translation');
+    await user.type(screen.getByLabelText(/^API key/i), 'private-key');
+    await user.type(screen.getByLabelText(/header value 1/i), 'private-value');
+    await user.click(screen.getByRole('button', { name: 'Copy configuration' }));
+    expect(screen.getByLabelText(/^API key/i)).toHaveValue('');
+    expect(screen.getByLabelText(/header value 1/i)).toHaveValue('');
+    expect(screen.queryByRole('checkbox', { name: /clear saved/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: /header name 1/i })).toHaveValue('X-Workspace');
+    const disclosure = screen.getByRole('button', { name: /advanced/i });
+    await user.click(disclosure);
+    expect(disclosure).toHaveAttribute('aria-expanded', 'false');
+    await user.click(screen.getByRole('button', { name: 'Save translation settings' }));
+    await waitFor(() => expect(screen.getByLabelText(/header value 1/i)).toHaveFocus());
+    expect(disclosure).toHaveAttribute('aria-expanded', 'true');
+    expect(saveTranslationSettings).not.toHaveBeenCalled();
+    await user.type(screen.getByLabelText(/header value 1/i), 'replacement');
+    testAiTranslation.mockResolvedValue({ latencyMs: 18 });
+    await user.click(screen.getByRole('button', { name: 'Test connection' }));
+    const copy = testAiTranslation.mock.calls[0][0].profile;
+    expect(copy.id).not.toBe('profile-1');
+    expect(copy.headers[0].id).not.toBe('header-1');
+    expect(copy).toMatchObject({ name: 'DeepSeek copy', apiKey: null, model: 'deepseek-v3', headers: [{ value: 'replacement' }] });
+  });
+
+  it('ignores an older model list after changing the endpoint and allows manual entry on failure', async () => {
+    getSettings.mockResolvedValue({ ...loadedSettings, translationMode: 'ai' });
+    const previous = deferred<string[]>();
+    vi.mocked(invoke).mockReturnValueOnce(previous.promise).mockRejectedValueOnce({ code: 'authentication' });
+    const user = userEvent.setup();
+    renderSettings();
+    await openCategory(user, 'Translation');
+    await user.click(screen.getByRole('button', { name: 'List models' }));
+    await user.type(screen.getByRole('textbox', { name: 'Base URL' }), '/changed');
+    await user.click(screen.getByRole('button', { name: 'List models' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/authentication failed/i);
+    await act(async () => { previous.resolve(['stale']); await previous.promise; });
+    expect(screen.queryByRole('combobox', { name: 'Available models' })).toBeNull();
+    const model = screen.getByRole('textbox', { name: 'Model name' });
+    await user.clear(model);
+    await user.type(model, 'manual');
+    expect(model).toHaveValue('manual');
+  });
+
+  it('lists models without a model name and previews a real sample from the selected model', async () => {
+    getSettings.mockResolvedValue({ ...loadedSettings, translationMode: 'ai' });
+    vi.mocked(invoke).mockResolvedValue(['model-a', 'model-b']);
+    const result = { latencyMs: 9, sample: '你好' };
+    testAiTranslation.mockResolvedValue(result);
+    const user = userEvent.setup();
+    renderSettings();
+    await openCategory(user, 'Translation');
+    const model = screen.getByRole('textbox', { name: 'Model name' });
+    await user.clear(model);
+    await user.click(screen.getByRole('button', { name: 'List models' }));
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Available models' }), 'model-b');
+    expect(model).toHaveValue('model-b');
+    await user.click(screen.getByRole('button', { name: 'Test connection' }));
+    expect(await screen.findByText('你好')).toBeInTheDocument();
+    const { profile } = testAiTranslation.mock.calls[0][0];
+    expect(profile.model).toBe('model-b');
+    expect(invoke).toHaveBeenCalledWith('list_ai_models', { request: { profile: { ...profile, model: '' } } });
+    await user.type(screen.getByRole('textbox', { name: 'Base URL' }), '/draft');
+    expect(screen.queryByText('你好')).toBeNull();
+    expect(screen.queryByRole('combobox', { name: 'Available models' })).toBeNull();
+    expect(saveTranslationSettings).not.toHaveBeenCalled();
+  });
 });
 
 describe('SettingsPage categorized settings', () => {
@@ -242,7 +447,7 @@ describe('SettingsPage categorized settings', () => {
     expect(screen.getByRole('button', { name: 'Choose folder' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Open' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save download settings' })).toBeInTheDocument();
-    expect(screen.getByText(/restart.*incomplete downloads.*original save location/i)).toBeInTheDocument();
+    expect(screen.getByText(/Exiting interrupts unfinished tasks/i)).toBeInTheDocument();
   });
 
   it('opens the directory picker with fixed options and leaves the clean draft unchanged when selection is cancelled', async () => {
@@ -878,7 +1083,7 @@ describe('SettingsPage categorized settings', () => {
     await user.click(screen.getByRole('button', { name: /remove mirror 1/i }));
     await user.click(screen.getByRole('button', { name: /add mirror/i }));
     await user.type(screen.getByRole('textbox', { name: /mirror 2 name/i }), ' New mirror ');
-    await user.type(screen.getByRole('textbox', { name: /mirror 2 url template/i }), ' https://new.example/{url} ');
+    await user.type(screen.getByRole('textbox', { name: /mirror 2 url template/i }), ' https://new.example/{{url} ');
     await user.click(screen.getByRole('button', { name: /save download sources/i }));
 
     await waitFor(() => expect(saveMirrorSettings).toHaveBeenCalledOnce());
@@ -914,7 +1119,7 @@ describe('SettingsPage categorized settings', () => {
     expect(name).toHaveFocus();
     expect(screen.getByRole('button', { name: /edit mirror 1:/i })).toHaveAttribute('aria-expanded', 'true');
     await user.type(name, 'First mirror');
-    await user.type(screen.getByRole('textbox', { name: /mirror 1 url template/i }), 'https://first.example/{url}');
+    await user.type(screen.getByRole('textbox', { name: /mirror 1 url template/i }), 'https://first.example/{{url}');
     await user.click(screen.getByRole('button', { name: /save download sources/i }));
 
     await waitFor(() => expect(saveMirrorSettings).toHaveBeenCalledOnce());

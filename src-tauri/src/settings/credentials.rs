@@ -18,6 +18,8 @@ pub fn debug_credential_service() -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum CredentialKey {
+    /// Read on demand by the GitHub API only, outside translation settings snapshots.
+    GithubToken,
     Provider(TranslationProviderId),
     AiApiKey(String),
     AiHeaderValue { profile_id: String, header_id: String },
@@ -30,6 +32,7 @@ fn encode_account_component(component: &str) -> String {
 impl CredentialKey {
     pub fn account(&self) -> String {
         match self {
+            Self::GithubToken => "github-api-token".into(),
             Self::Provider(id) => id.as_str().to_owned(),
             Self::AiApiKey(profile_id) => {
                 format!("ai:{}:api-key", encode_account_component(profile_id))

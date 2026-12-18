@@ -7,20 +7,22 @@ export type CreateGroupDialogProps = {
   onClose(): void;
   onSubmit(name: string): Promise<void>;
   existingNames: string[];
+  initialName?: string;
 };
 
 type FormValues = { name: string };
 
-export function CreateGroupDialog({ open, onClose, onSubmit, existingNames }: CreateGroupDialogProps) {
-  const { t } = useI18n();
+export function CreateGroupDialog({ open, onClose, onSubmit, existingNames, initialName }: CreateGroupDialogProps) {
+  const { t, locale } = useI18n();
+  const title = initialName === undefined ? t.createGroup : locale.startsWith('zh') ? '重命名分组' : 'Rename group';
   const [form] = Form.useForm<FormValues>();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function submit() {
+  async function submit(values: FormValues) {
+    if (submitting) return;
     setError(null);
     try {
-      const values = await form.validateFields();
       const name = values.name.trim();
       setSubmitting(true);
       await onSubmit(name);
@@ -40,23 +42,32 @@ export function CreateGroupDialog({ open, onClose, onSubmit, existingNames }: Cr
     onClose();
   }
 
-  return <Modal title={t.createGroup} open={open} onCancel={close} footer={null} destroyOnHidden closable={!submitting} maskClosable={!submitting}>
-    <Form form={form} layout="vertical" preserve={false}>
+  return <Modal title={title} open={open} onCancel={close} footer={null} destroyOnHidden closable={!submitting} maskClosable={!submitting}>
+    <Form form={form} layout="vertical" preserve={false} initialValues={{ name: initialName }} onFinish={submit}>
       {error && <Alert type="error" showIcon message={error} className="form-alert" />}
       <Form.Item
         label={t.groupName}
         name="name"
         rules={[
           { validator: (_, value: string | undefined) => value?.trim() ? Promise.resolve() : Promise.reject(new Error(t.groupNameRequired)) },
-          { validator: (_, value: string | undefined) => value && existingNames.includes(value.trim()) ? Promise.reject(new Error(t.groupAlreadyExists)) : Promise.resolve() },
+          { validator: (_, value: string | undefined) => {
+            const name = value?.trim();
+            if (name && (existingNames.includes(name) || (name === t.defaultGroup && existingNames.includes('默认')))) {
+              return Promise.reject(new Error(t.groupAlreadyExists));
+            }
+            if (name === '未分组' || name === 'Ungrouped') {
+              return Promise.reject(new Error(locale.startsWith('zh') ? '该名称为系统保留名称' : 'This group name is reserved'));
+            }
+            return Promise.resolve();
+          } },
         ]}
       >
-        <Input autoFocus placeholder="Backend Libraries" />
+        <Input autoFocus disabled={submitting} placeholder="Backend Libraries" />
       </Form.Item>
       <Form.Item className="dialog-actions">
         <Space>
           <Button autoInsertSpace={false} onClick={close} disabled={submitting}>{t.cancel}</Button>
-          <Button autoInsertSpace={false} type="primary" onClick={submit} loading={submitting} disabled={submitting}>{t.confirm}</Button>
+          <Button autoInsertSpace={false} type="primary" htmlType="submit" loading={submitting} disabled={submitting}>{t.confirm}</Button>
         </Space>
       </Form.Item>
     </Form>

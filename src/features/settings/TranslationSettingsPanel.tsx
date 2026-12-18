@@ -3,20 +3,20 @@ import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useI18n } from '../../i18n/I18nProvider';
 import type { AiTranslationTestResult, TranslationProviderId } from '../../models/settings';
 import { AiTranslationProfileEditor } from './AiTranslationProfileEditor';
-import { createAiProfileDraft, type AiProfileDraft, type TranslationSettingsDraft } from './settingsDraft';
+import { copyName, createAiHeaderDraft, createAiProfileDraft, type AiProfileDraft, type TranslationSettingsDraft } from './settingsDraft';
+import { SettingsSaveBar, type SaveBarProps } from './SettingsSaveBar';
 import {
   TRANSLATION_PROVIDER_NAMES,
   TranslationProviderEditor,
 } from './TranslationProviderEditor';
 import {
   aiProfileFieldId,
+  validBaseUrl,
   validateTranslationDraft,
   type TranslationValidationIssue,
 } from './translationValidation';
 
-type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
-
-type Props = {
+type Props = SaveBarProps & {
   value: TranslationSettingsDraft;
   viewedAiProfileId: string | null;
   viewedProviderId: TranslationProviderId;
@@ -26,11 +26,7 @@ type Props = {
   onTestAiProfile(profileId: string): Promise<AiTranslationTestResult>;
   errors: TranslationValidationIssue[];
   onErrorsChange(errors: TranslationValidationIssue[]): void;
-  onSave(): void;
-  dirty: boolean;
-  saving: boolean;
-  status: SaveStatus;
-  errorMessage: string | null;
+  onListModels?(profileId: string): Promise<string[]>;
 };
 
 function aiTabId(profileId: string): string {
@@ -70,7 +66,8 @@ function removeAiProfile(value: TranslationSettingsDraft, profileId: string): Tr
 }
 
 export function TranslationSettingsPanel(props: Props) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const { onListModels } = props;
   const [mobileView, setMobileView] = useState<'list' | 'detail'>('list');
   const [manageAiInProviderMode, setManageAiInProviderMode] = useState(false);
   const showsAiWorkbench = props.value.mode === 'ai' || manageAiInProviderMode;
@@ -116,8 +113,16 @@ export function TranslationSettingsPanel(props: Props) {
     props.onViewedAiProfileChange(profileId);
     setMobileView('detail');
   };
-  const addAiProfile = () => {
+  const addAiProfile = (source?: AiProfileDraft) => {
     const profile = createAiProfileDraft();
+    if (source) {
+      profile.name = copyName(source.name.trim() || t.unnamedAiProfile, props.value.aiProfiles, locale);
+      if (validBaseUrl(source.baseUrl.trim())) profile.baseUrl = source.baseUrl;
+      profile.model = source.model;
+      // Fresh IDs prevent the credential store from reusing the original profile's secrets.
+      profile.headers = source.headers.filter((header) => !header.clearValue && header.name.trim())
+        .map(({ name }) => ({ ...createAiHeaderDraft(), name }));
+    }
     pendingFocusId.current = aiProfileFieldId(profile.id, 'name');
     props.onErrorsChange([]);
     props.onChange({ ...props.value, aiProfiles: [...props.value.aiProfiles, profile] });
@@ -151,14 +156,9 @@ export function TranslationSettingsPanel(props: Props) {
   };
 
   return <section className="settings-panel settings-panel--translation" aria-labelledby="translation-settings-heading">
-    <header className="settings-detail__header settings-detail__header--with-action">
-      <div>
-        <h1 id="translation-settings-heading">{t.translationSettings}</h1>
-        <p>{t.translationSettingsDescription}</p>
-      </div>
-      <button className="settings-save" type="button" disabled={props.saving || !props.dirty} onClick={props.onSave}>
-        {t.saveTranslationSettings}
-      </button>
+    <header className="settings-detail__header">
+      <h1 id="translation-settings-heading">{t.translationSettings}</h1>
+      <p>{t.translationSettingsDescription}</p>
     </header>
 
     {props.errors.some((issue) => issue.code === 'active_ai_profile_required') && <div
@@ -195,13 +195,13 @@ export function TranslationSettingsPanel(props: Props) {
             className="translation-config-list__add"
             type="button"
             aria-label={t.addAiProfile}
-            onClick={addAiProfile}
+            onClick={() => addAiProfile()}
           >+</button>}
         </div>
         {props.value.aiProfiles.length === 0 ? <div className="translation-empty-state">
           <strong>{t.aiEmptyTitle}</strong>
           <p>{t.aiEmptyDescription}</p>
-          <button id="translation-add-ai-profile" className="settings-save" type="button" onClick={addAiProfile}>{t.addFirstAiProfile}</button>
+          <button id="translation-add-ai-profile" className="settings-save" type="button" onClick={() => addAiProfile()}>{t.addFirstAiProfile}</button>
         </div> : <div className="translation-config-tabs" role="tablist" aria-label={t.aiConfigurations}>
           {props.value.aiProfiles.map((profile, index) => {
             const selected = profile.id === viewedAiProfile?.id;
@@ -255,6 +255,8 @@ export function TranslationSettingsPanel(props: Props) {
           onChange={updateAiProfile}
           onUse={() => props.onChange({ ...props.value, activeAiProfileId: viewedAiProfile.id })}
           onDelete={() => deleteAiProfile(viewedAiProfile.id)}
+          onCopy={() => addAiProfile(viewedAiProfile)}
+          onListModels={onListModels && (() => onListModels(viewedAiProfile.id))}
           onBack={() => returnToList(aiTabId(viewedAiProfile.id))}
           onValidate={() => validateTranslationDraft(props.value).filter(
             (issue) => issue.kind === 'ai'
@@ -319,9 +321,7 @@ export function TranslationSettingsPanel(props: Props) {
       </div>
     </div>}
 
-    {props.dirty && props.status !== 'saving' && <div className="settings-unsaved-status" role="status">{t.unsavedCategoryStatus(t.translationSettings)}</div>}
-    {props.status === 'saving' && <div className="settings-feedback" role="status">{t.savingSettings}</div>}
-    {props.status === 'saved' && <div className="settings-feedback settings-feedback--success" role="status">{t.settingsSaved}</div>}
-    {props.status === 'error' && <div className="settings-feedback settings-feedback--error" role="alert">{props.errorMessage}</div>}
+    <SettingsSaveBar category={t.translationSettings} label={t.saveTranslationSettings} disabled={!props.dirty}
+      status={props.status} dirty={props.dirty} saving={props.saving} errorMessage={props.errorMessage} onSave={props.onSave} />
   </section>;
 }

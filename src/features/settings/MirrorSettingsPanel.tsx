@@ -1,27 +1,36 @@
+import { ArrowDownOutlined, ArrowUpOutlined, CopyOutlined, DeleteOutlined, PlusOutlined, SortAscendingOutlined } from '@ant-design/icons';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n/I18nProvider';
-import type { MirrorDraft } from './settingsDraft';
+import { ConnectionProbe } from './ConnectionProbe';
+import { copyName, mirrorSource, type MirrorDraft } from './settingsDraft';
+import { SettingsSaveBar, type SaveBarProps } from './SettingsSaveBar';
 
-type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
-
-type Props = {
+type Props = SaveBarProps & {
   value: MirrorDraft[];
+  defaultSource: string;
+  onDefaultSource(source: string): void;
   onChange(value: MirrorDraft[]): void;
-  onSave(): void;
-  dirty: boolean;
-  saving: boolean;
-  status: SaveStatus;
-  errorMessage: string | null;
 };
+
+function previewUrl(template: string): string | null {
+  if (template.split('{url}').length !== 2) return null;
+  const preview = template.replace('{url}', 'https://github.com/example/app/releases/download/v1/app.zip');
+  try {
+    const parsed = new URL(preview);
+    return ['https:', 'http:'].includes(parsed.protocol) && !parsed.username && !parsed.password ? preview : null;
+  } catch {
+    return null;
+  }
+}
 
 function mirrorEditorId(clientKey: string): string {
   return `mirror-editor-${encodeURIComponent(clientKey)}`;
 }
 
-export function MirrorSettingsPanel({ value, onChange, onSave, dirty, saving, status, errorMessage }: Props) {
+export function MirrorSettingsPanel({ value, onChange, defaultSource, onDefaultSource, ...save }: Props) {
   const { locale, t } = useI18n();
   const [expandedMirrorKey, setExpandedMirrorKey] = useState<string | null>(null);
-  const nextMirrorKey = useRef(0);
+  const zh = locale.startsWith('zh');
   const pendingNameFocusKey = useRef<string | null>(null);
   const pendingOpenerFocusKey = useRef<string | null>(null);
   const pendingAddFocus = useRef(false);
@@ -57,18 +66,22 @@ export function MirrorSettingsPanel({ value, onChange, onSave, dirty, saving, st
   const update = (index: number, patch: Partial<MirrorDraft>) => onChange(
     value.map((mirror, mirrorIndex) => mirrorIndex === index ? { ...mirror, ...patch } : mirror),
   );
-  const add = () => {
-    const clientKey = `new:${nextMirrorKey.current++}`;
+  const add = (source?: MirrorDraft) => {
+    const clientKey = `new:${crypto.randomUUID()}`;
     pendingNameFocusKey.current = clientKey;
     setExpandedMirrorKey(clientKey);
     onChange([...value, {
       id: '',
-      name: '',
-      urlTemplate: '',
-      enabled: true,
+      name: source ? copyName(source.name.trim() || t.downloadMirrors, value, locale) : '',
+      urlTemplate: source?.urlTemplate ?? '',
+      enabled: source?.enabled ?? true,
       sortOrder: value.length,
       clientKey,
     }]);
+  };
+  const sortByName = () => {
+    const sorted = [...value].sort((a, b) => a.name.trim().localeCompare(b.name.trim(), locale, { numeric: true, sensitivity: 'base' }));
+    onChange(sorted.map((mirror, sortOrder) => ({ ...mirror, sortOrder })));
   };
   const remove = (index: number) => {
     const removed = value[index];
@@ -93,13 +106,31 @@ export function MirrorSettingsPanel({ value, onChange, onSave, dirty, saving, st
       <h1 id="mirror-settings-heading">{t.downloadSources}</h1>
       <p>{t.downloadSourcesDescription}</p>
     </header>
-    <button className="settings-add-mirror" type="button" ref={addButton} onClick={add}>{t.addMirror}</button>
-    <div className="mirror-list" role="list">
+    <div className="mirror-toolbar">
+      <label className="settings-field">
+        <span>{zh ? '默认下载源' : 'Default download source'}</span>
+        <select value={defaultSource} onChange={(event) => onDefaultSource(event.target.value)}>
+          <option value="original">{t.originalDownloadSource}</option>
+          {value.map((mirror, index) => mirror.enabled && <option key={mirror.clientKey} value={mirrorSource(mirror)}>
+            {mirror.name.trim() || `${t.downloadMirrors} ${index + 1}`}
+          </option>)}
+        </select>
+      </label>
+      <button type="button" className="settings-secondary-action" disabled={value.length < 2} onClick={sortByName}>
+        <SortAscendingOutlined aria-hidden="true" /> {zh ? '按名称排序' : 'Sort by name'}
+      </button>
+      <button className="settings-secondary-action" type="button" ref={addButton} onClick={() => add()}><PlusOutlined aria-hidden="true" /> {t.addMirror}</button>
+    </div>
+    {!value.length && <p>{zh ? '尚无镜像。下载将使用原始地址。' : 'No mirrors yet. Downloads use the original URL.'}</p>}
+    {value.length > 0 && <div className="mirror-list" role="list">
       {value.map((mirror, index) => {
         const expanded = expandedMirrorKey === mirror.clientKey;
         const editorId = mirrorEditorId(mirror.clientKey);
         const displayName = mirror.name || `${t.downloadMirrors} ${index + 1}`;
-        const enabledStatus = locale === 'zh-CN'
+        const duplicate = zh ? `复制镜像 ${index + 1}` : `Duplicate mirror ${index + 1}`;
+        const template = mirror.urlTemplate.trim();
+        const preview = expanded ? previewUrl(template) : null;
+        const enabledStatus = zh
           ? (mirror.enabled ? '已启用' : '已停用')
           : (mirror.enabled ? 'Enabled' : 'Disabled');
 
@@ -126,9 +157,10 @@ export function MirrorSettingsPanel({ value, onChange, onSave, dirty, saving, st
               <span className={`mirror-list__status${mirror.enabled ? '' : ' mirror-list__status--disabled'}`} id={`${editorId}-status`}>{enabledStatus}</span>
             </button>
             <div className="mirror-list__actions">
-              <button className="settings-card__action" type="button" aria-label={t.moveMirrorUp(index + 1)} disabled={index === 0} onClick={() => move(index, -1)}>{t.moveMirrorUp(index + 1)}</button>
-              <button className="settings-card__action" type="button" aria-label={t.moveMirrorDown(index + 1)} disabled={index === value.length - 1} onClick={() => move(index, 1)}>{t.moveMirrorDown(index + 1)}</button>
-              <button className="settings-card__action" type="button" aria-label={t.removeMirror(index + 1)} onClick={() => remove(index)}>{t.removeMirror(index + 1)}</button>
+              <button type="button" title={t.moveMirrorUp(index + 1)} aria-label={t.moveMirrorUp(index + 1)} disabled={index === 0} onClick={() => move(index, -1)}><ArrowUpOutlined /></button>
+              <button type="button" title={t.moveMirrorDown(index + 1)} aria-label={t.moveMirrorDown(index + 1)} disabled={index === value.length - 1} onClick={() => move(index, 1)}><ArrowDownOutlined /></button>
+              <button type="button" title={duplicate} aria-label={duplicate} onClick={() => add(mirror)}><CopyOutlined /></button>
+              <button type="button" title={t.removeMirror(index + 1)} aria-label={t.removeMirror(index + 1)} onClick={() => remove(index)}><DeleteOutlined /></button>
             </div>
           </div>
           {expanded && <div className="mirror-list__editor" id={editorId}>
@@ -147,27 +179,27 @@ export function MirrorSettingsPanel({ value, onChange, onSave, dirty, saving, st
               <span>{t.mirrorUrlTemplate(index + 1)}</span>
               <input
                 value={mirror.urlTemplate}
-                onKeyDown={(event) => {
-                  if (event.key === 'url') update(index, { urlTemplate: `${mirror.urlTemplate}{url}` });
-                }}
+                placeholder="https://mirror.example/{url}"
+                aria-describedby={`${editorId}-preview`}
+                aria-invalid={Boolean(template && !preview) || undefined}
                 onChange={(event) => update(index, { urlTemplate: event.target.value })}
               />
             </label>
+            <div className="mirror-preview" id={`${editorId}-preview`}>
+              {preview ? <><strong>{zh ? '地址预览' : 'URL preview'}</strong><code>{preview}</code></>
+                : zh ? '请输入不含凭据的 HTTP(S) 地址，使用一个 {url} 代表原始下载地址。'
+                  : 'Enter an HTTP(S) URL without credentials. Use {url} once for the original download URL.'}
+            </div>
             <label className="settings-check">
               <input type="checkbox" checked={mirror.enabled} onChange={(event) => update(index, { enabled: event.target.checked })} />
               <span>{t.mirrorEnabled(index + 1)}</span>
             </label>
+            <ConnectionProbe key={template} target="mirror" template={template} disabled={!preview} />
           </div>}
         </div>;
       })}
-    </div>
-    {dirty && status !== 'saving' && <div className="settings-unsaved-status" role="status">{t.unsavedCategoryStatus(t.downloadSources)}</div>}
-    {status === 'saving' && <div className="settings-feedback" role="status">{t.savingSettings}</div>}
-    {status === 'saved' && <div className="settings-feedback settings-feedback--success" role="status">{t.settingsSaved}</div>}
-    {status === 'error' && <div className="settings-feedback settings-feedback--error" role="alert">{errorMessage}</div>}
-    <div className="settings-panel__actions">
-      <button className="settings-save" type="button" disabled={saving} onClick={onSave}>{t.saveDownloadSources}</button>
-    </div>
+    </div>}
+    <SettingsSaveBar {...save} category={t.downloadSources} label={t.saveDownloadSources} />
   </section>;
 }
 

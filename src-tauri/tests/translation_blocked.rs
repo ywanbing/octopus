@@ -572,6 +572,24 @@ async fn stale_success_and_error_compare_and_set_writes_are_rejected() {
 }
 
 #[tokio::test]
+async fn unchanged_sync_keeps_job_and_failed_refresh_keeps_last_translation() {
+    let (repo, id) = release_fixture("original release notes").await;
+    let slow = BlockingProvider::new(Ok("cached translation"));
+    let registry = TranslationRegistry::for_tests(TranslationProviderId::Google, Arc::new(slow.clone()));
+    let db = repo.clone();
+    let release_id = id.clone();
+    let task = tokio::spawn(async move { translate_release(&db, &registry, &release_id, &FixedClock).await });
+    slow.started.notified().await;
+    upsert_release(&repo, "original release notes").await;
+    slow.finish.notify_one();
+    assert_eq!(task.await.unwrap().unwrap().translation.status, "ready");
+    let registry = TranslationRegistry::for_tests(TranslationProviderId::Google, Arc::new(CountingProvider::fails(TranslationError::Timeout)));
+    let result = retranslate_release(&repo, &registry, &id, &FixedClock).await.unwrap();
+    assert_eq!(result.translation.translated_body.as_deref(), Some("cached translation"));
+    assert_eq!(result.translation.blocked_reason.as_deref(), Some("provider_transient"));
+}
+
+#[tokio::test]
 async fn source_update_during_a_blocked_provider_request_rejects_old_success_and_old_failure() {
     for outcome in [Ok("late success"), Err(TranslationError::Transient)] {
         let (repo, release_id) = release_fixture("original release notes").await;

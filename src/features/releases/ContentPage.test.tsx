@@ -1,5 +1,3 @@
-// @ts-expect-error -- Vitest runs in Node, while the production TypeScript project intentionally omits Node declarations.
-import { readFileSync } from 'node:fs';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -9,10 +7,10 @@ import * as commands from '../../lib/commands';
 import type { DownloadTask } from '../../models/download';
 import type { ProjectView, ReleaseView, SyncStatus } from '../../models/release';
 import { ContentPage } from './ContentPage';
-import { isTauri } from '@tauri-apps/api/core';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 
-vi.mock('@tauri-apps/api/core', () => ({ isTauri: vi.fn(() => true) }));
+vi.mock('@tauri-apps/api/core', () => ({ isTauri: vi.fn(() => true), invoke: vi.fn() }));
 vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn() }));
 
 vi.mock('../../lib/commands', () => ({
@@ -138,8 +136,6 @@ const releases: ReleaseView[] = [
 
 type ContentPageProps = React.ComponentProps<typeof ContentPage>;
 
-const stylesCss = readFileSync('src/styles.css', 'utf8') as string;
-
 function renderContentPage(overrides: Partial<ContentPageProps> = {}) {
   const props: ContentPageProps = {
     project,
@@ -170,23 +166,12 @@ function useEnglishLocale() {
   localStorage.setItem('octopus.locale', 'en');
 }
 
-function declarationFor(selector: string, property: string) {
-  const ruleStart = stylesCss.indexOf(`\n${selector} {`);
-  const declarationStart = stylesCss.indexOf('{', ruleStart) + 1;
-  const declarationEnd = stylesCss.indexOf('}', declarationStart);
-  if (ruleStart < 0 || declarationStart === 0 || declarationEnd < 0) throw new Error(`Missing CSS rule for ${selector}`);
-
-  const declaration = stylesCss.slice(declarationStart, declarationEnd)
-    .split(';')
-    .map((part: string) => part.trim())
-    .find((part: string) => part.startsWith(`${property}:`));
-  return declaration?.slice(property.length + 1).trim() ?? '';
-}
-
 beforeEach(() => {
   vi.mocked(isTauri).mockReturnValue(true);
   vi.mocked(openUrl).mockReset().mockResolvedValue(undefined);
   localStorage.clear();
+  sessionStorage.clear();
+  vi.mocked(invoke).mockReset();
   Object.defineProperty(navigator, 'language', { configurable: true, value: 'zh-CN' });
   translateRelease.mockReset();
   startDownload.mockReset();
@@ -199,37 +184,6 @@ afterEach(() => {
 });
 
 describe('ContentPage release workspace', () => {
-  it('reserves grid flow for a failed-sync alert without shrinking the normal workspace', () => {
-    expect(declarationFor('.content-page', 'grid-template-rows')).toBe('64px auto minmax(0, 1fr)');
-    expect(declarationFor('.content-page', 'grid-template-columns')).toBe('minmax(0, 1fr)');
-    expect(declarationFor('.release-workspace', 'grid-row')).toBe('2 / 4');
-    expect(declarationFor('.project-sync-error', 'grid-row')).toBe('2');
-    expect(declarationFor('.project-sync-error', 'position')).toBe('');
-    expect(declarationFor('.project-sync-error + .release-workspace', 'grid-row')).toBe('3');
-  });
-  it('centers empty-state children together without implicit grid rows', () => {
-    expect(declarationFor('.content-page--empty', 'display')).toBe('flex');
-    expect(declarationFor('.content-page--empty', 'flex-direction')).toBe('column');
-    expect(declarationFor('.content-page--empty', 'justify-content')).toBe('center');
-    expect(declarationFor('.content-page--empty', 'align-items')).toBe('center');
-    expect(declarationFor('.content-page--empty', 'grid-template-rows')).toBe('');
-  });
-  it('wraps unbroken external release and failed-sync content within the available width', () => {
-    expect(declarationFor('.project-sync-error span', 'min-width')).toBe('0');
-    expect(declarationFor('.project-sync-error span', 'overflow-wrap')).toBe('anywhere');
-    expect(declarationFor('.release-document', 'overflow-wrap')).toBe('anywhere');
-  });
-
-  it('keeps approved interactive targets at 44px and wraps long source labels inside their asset row', () => {
-    expect.soft(declarationFor('.release-document__translation-control', 'min-height')).toBe('44px');
-    expect.soft(declarationFor('.release-asset__sources button', 'min-height')).toBe('44px');
-    expect.soft(declarationFor('.settings-save', 'min-height')).toBe('44px');
-    expect.soft(declarationFor('.release-asset__sources', 'min-width')).toBe('0');
-    expect.soft(declarationFor('.release-asset__sources button', 'max-width')).toBe('100%');
-    expect.soft(declarationFor('.release-asset__sources button', 'white-space')).toBe('normal');
-    expect.soft(declarationFor('.release-asset__sources button', 'overflow-wrap')).toBe('anywhere');
-  });
-
   it('exposes a named flat timeline region and a named release reader article', () => {
     useEnglishLocale();
     const { container } = renderContentPage();
@@ -243,7 +197,7 @@ describe('ContentPage release workspace', () => {
     expect(reader).toHaveClass('release-reader');
     expect(timeline.parentElement).toBe(workspace);
     expect(reader.parentElement).toBe(workspace);
-    expect(Array.from(workspace!.children)).toEqual([timeline, reader]);
+    expect(screen.getByRole('separator', { name: 'Resize timeline' })).toHaveAttribute('aria-controls', timeline.id);
     expect(within(timeline).getByRole('list')).toBeInTheDocument();
     expect(container.querySelector('.ant-card')).not.toBeInTheDocument();
     expect(container.querySelector('.ant-timeline')).not.toBeInTheDocument();
@@ -362,7 +316,7 @@ describe('ContentPage release workspace', () => {
     ['idle', 'Not synced'],
     ['syncing', 'Syncing'],
     ['ready', 'Synced'],
-    ['retrying', 'Retrying sync'],
+    ['retrying', 'Awaiting retry'],
     ['blocked', 'Needs attention'],
     ['failed', 'Sync failed'],
   ])('localizes the %s project status as %s', (syncStatus, expectedStatus) => {
@@ -377,32 +331,128 @@ describe('ContentPage release workspace', () => {
     useEnglishLocale();
     renderContentPage({ selectedReleaseId: releases[1].id });
 
-    expect(screen.getByText('Prerelease')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /v2\.5\.0-rc\.1/ })).toHaveTextContent('Prerelease');
     expect(screen.getByText('Chinese translation ready')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Original preview', level: 3 })).toBeInTheDocument();
     expect(screen.getByText('Experimental renderer')).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: '已翻译预览' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /view translation/i })).toBeInTheDocument();
-    expect(screen.getByText('98,765,432 bytes · 12,345 downloads')).toBeInTheDocument();
+    expect(screen.getByText('94.2 MiB · 12,345 downloads')).toHaveAttribute('title', '98,765,432 B');
   });
 
   it('shows original content without a translation warning before the user requests translation', () => {
     useEnglishLocale();
     renderContentPage();
 
-    expect(screen.getByText('Chinese translation not configured')).toBeInTheDocument();
+    expect(screen.getByText('Not translated')).toBeInTheDocument();
     expect(screen.queryByText('Chinese translation is not configured. Configure a translation service in Settings.')).not.toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '修正原文', level: 3 })).toBeInTheDocument();
   });
 
-  it('places the translation action immediately after the Release notes label', () => {
+  it('opens translation settings without launching an unconfigured translation', async () => {
     useEnglishLocale();
-    const { container } = renderContentPage();
-    const eyebrow = container.querySelector('.release-document__eyebrow');
-    const label = within(eyebrow as HTMLElement).getByText('Release notes');
-    const action = within(eyebrow as HTMLElement).getByRole('button', { name: 'Translate to Chinese' });
+    const configure = vi.fn();
+    renderContentPage({ onConfigureTranslation: configure });
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Configure translation' }));
+    expect(configure).toHaveBeenCalledOnce();
+    expect(translateRelease).not.toHaveBeenCalled();
+  });
 
-    expect(label.nextElementSibling).toBe(action);
+  it('lets the user add a project directly from the empty reader', async () => {
+    useEnglishLocale();
+    const add = vi.fn();
+    renderContentPage({ project: null, releases: [], selectedReleaseId: null, onAddProject: add });
+    await userEvent.setup().click(screen.getByRole('button', { name: /add project/i }));
+    expect(add).toHaveBeenCalledOnce();
+  });
+
+  it('preserves and copies the last successful translation after a failed refresh in comparison', async () => {
+    useEnglishLocale();
+    const user = userEvent.setup();
+    const release = releases[1];
+    retranslateRelease.mockResolvedValue({ ...release, translation: { ...release.translation, status: 'retrying', blockedReason: 'provider_rate_limited' } });
+    renderContentPage({ selectedReleaseId: release.id });
+    await user.click(screen.getByRole('button', { name: 'Compare' }));
+    await user.click(screen.getByRole('button', { name: 'Retranslate' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/rate limit.*last successful translation/i);
+    expect(screen.getByText('Experimental renderer')).toBeInTheDocument();
+    expect(screen.getByText('实验性渲染器')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry translation' })).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: 'Copy translation' }));
+    expect(await navigator.clipboard.readText()).toBe(release.translation.translatedBody);
+  });
+
+  it('rejects stale translations and unsafe project or release links', () => {
+    useEnglishLocale();
+    const release = { ...releases[1], sourceUrl: 'javascript:alert(1)', translation: { ...releases[1].translation, status: 'stale' as const } };
+    renderContentPage({ project: { ...project, repoUrl: 'file:///tmp/test' }, releases: [release], selectedReleaseId: release.id });
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('The release changed. Translate again.');
+    expect(screen.queryByRole('button', { name: 'View translation' })).not.toBeInTheDocument();
+    expect(screen.getByText('Translation outdated')).toBeInTheDocument();
+  });
+
+  it('surfaces summary errors and retries only when requested, without leaking into other versions', async () => {
+    useEnglishLocale();
+    const user = userEvent.setup();
+    vi.mocked(invoke).mockRejectedValueOnce({ message: 'Provider requires a key' }).mockResolvedValueOnce('**Two fixes**');
+    const { rerenderContentPage } = renderContentPage();
+    await user.click(screen.getByRole('button', { name: 'Summarize' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Provider requires a key');
+    expect(invoke).toHaveBeenCalledWith('summarize_release', { releaseId: releases[0].id });
+    expect(invoke).toHaveBeenCalledOnce();
+    await user.click(screen.getByRole('button', { name: 'Retry summary' }));
+    expect(await screen.findByText('Two fixes')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    rerenderContentPage({ selectedReleaseId: releases[1].id });
+    expect(screen.queryByText('Two fixes')).not.toBeInTheDocument();
+  });
+
+  it('filters by unread and search without changing selection; restores scroll per version', async () => {
+    useEnglishLocale();
+    const user = userEvent.setup();
+    const { rerenderContentPage } = renderContentPage({ unreadIds: new Set([releases[1].id]) });
+    const timeline = within(screen.getByRole('region', { name: 'Release timeline' }));
+    await user.selectOptions(timeline.getByRole('combobox'), 'Unread');
+    expect(timeline.queryByText(releases[0].tagName)).not.toBeInTheDocument();
+    expect(timeline.getByText(releases[1].tagName)).toBeInTheDocument();
+    await user.type(timeline.getByRole('searchbox'), 'café');
+    expect(timeline.getByText('No matching versions')).toBeInTheDocument();
+    await user.selectOptions(timeline.getByRole('combobox'), 'Stable');
+    expect(timeline.getByText(releases[0].tagName)).toBeInTheDocument();
+    screen.getByRole('article').scrollTop = 210;
+    rerenderContentPage({ selectedReleaseId: releases[1].id });
+    expect(screen.getByRole('article').scrollTop).toBe(0);
+    rerenderContentPage({ selectedReleaseId: releases[0].id });
+    expect(screen.getByRole('article').scrollTop).toBe(210);
+  });
+
+  it('resizes from the keyboard and exits focus mode without losing the reader', async () => {
+    useEnglishLocale();
+    const user = userEvent.setup();
+    renderContentPage();
+    const handle = screen.getByRole('separator');
+    handle.focus();
+    await user.keyboard('{Home}');
+    expect(handle.getAttribute('aria-valuenow')).toBe(handle.getAttribute('aria-valuemin'));
+    await user.keyboard('{ArrowRight}');
+    expect(Number(handle.getAttribute('aria-valuenow'))).toBeGreaterThan(Number(handle.getAttribute('aria-valuemin')));
+    const reader = screen.getByRole('article');
+    await user.click(screen.getByRole('button', { name: 'Focus mode' }));
+    expect(screen.getByRole('button', { name: 'Exit focus mode' })).toHaveAttribute('aria-pressed', 'true');
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('button', { name: 'Focus mode' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('article')).toBe(reader);
+  });
+
+  it.each(['blocked', 'retrying'] as const)('shows actionable %s sync details and a manual retry', async status => {
+    useEnglishLocale();
+    const retry = vi.fn();
+    renderContentPage({ project: { ...project, syncStatus: status, syncMessage: 'Access denied' }, onRetry: retry });
+    expect(screen.getByRole('alert')).toHaveTextContent('Access denied');
+    expect(screen.queryByText(/automatically/i)).not.toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Sync now' }));
+    expect(retry).toHaveBeenCalledOnce();
   });
 
   it('uses fixed fallbacks for empty release notes and assets', () => {
@@ -676,7 +726,7 @@ describe('ContentPage release workspace', () => {
     const recoveryText = await within(reader).findByText(recovery);
     expect(recoveryText.closest('[role="alert"]')).not.toBeNull();
     expect(within(reader).getByRole('heading', { name: '修正原文', level: 3 })).toBeInTheDocument();
-    expect(within(reader).getByRole('button', { name: /translate to chinese/i })).toBeEnabled();
+    expect(within(reader).getByRole('button', { name: 'Retry translation' })).toBeEnabled();
   });
 
   it.each([
@@ -687,7 +737,7 @@ describe('ContentPage release workspace', () => {
       recovery: /release changed.*translate again/i,
     },
     {
-      name: 'scheduled for a provider retry',
+      name: 'awaiting a manual provider retry',
       status: 'retrying' as const,
       blockedReason: 'provider_transient',
       recovery: /translation.*failed.*try again/i,
@@ -717,9 +767,9 @@ describe('ContentPage release workspace', () => {
     await waitFor(() => expect(translateRelease).toHaveBeenCalledOnce());
 
     const reader = screen.getByRole('article', { name: 'Release reader' });
-    expect.soft(within(reader).getByRole('alert')).toHaveTextContent(recovery);
+    expect(await within(reader).findByRole('alert')).toHaveTextContent(recovery);
     expect(within(reader).getByRole('heading', { name: '修正原文', level: 3 })).toBeInTheDocument();
-    expect(within(reader).getByRole('button', { name: /translate to chinese/i })).toBeEnabled();
+    expect(within(reader).getByRole('button', { name: 'Retry translation' })).toBeEnabled();
     expect(client.getQueryData<ReleaseView[]>(['releases', project.id])?.find((release) => release.id === returned.id)).toEqual(returned);
   });
 
@@ -766,7 +816,7 @@ describe('ContentPage release workspace', () => {
     await user.click(screen.getByRole('button', { name: /translate to chinese/i }));
     expect(await screen.findByRole('alert')).toHaveTextContent(/translation.*failed.*try again/i);
 
-    await user.click(screen.getByRole('button', { name: /translate to chinese/i }));
+    await user.click(screen.getByRole('button', { name: 'Retry translation' }));
 
     expect(await screen.findByRole('heading', { name: 'Retry translation', level: 3 })).toBeInTheDocument();
     expect(screen.getByText('Recovery succeeded')).toBeInTheDocument();
@@ -777,9 +827,9 @@ describe('ContentPage release workspace', () => {
       useEnglishLocale();
       renderContentPage();
       const asset = screen.getByRole('listitem', { name: releases[0].assets[0].name });
-      const buttons = within(asset).getAllByRole('button');
-
-      expect(buttons.map((button) => button.textContent)).toEqual(['Original', 'Fast mirror', 'Archive mirror']);
+      const select = within(asset).getByRole('combobox');
+      expect(select).toHaveValue('original');
+      expect(within(select).getAllByRole('option').map(option => option.textContent)).toEqual(['Original', 'Fast mirror', 'Archive mirror']);
       expect(within(asset).getByText('Unknown size · Unknown download count')).toBeInTheDocument();
     });
 
@@ -801,7 +851,9 @@ describe('ContentPage release workspace', () => {
       startDownload.mockResolvedValue(queued);
       const { client } = renderContentPage();
 
-      await userEvent.setup().click(screen.getByRole('button', { name: `Download ${releases[0].assets[0].name} from ${label}` }));
+      const user = userEvent.setup();
+      await user.selectOptions(screen.getByRole('combobox', { name: /Download source:/ }), sourceId);
+      await user.click(screen.getByRole('button', { name: `Download ${releases[0].assets[0].name} from ${label}` }));
 
       await waitFor(() => expect(startDownload).toHaveBeenCalledWith('asset-windows', sourceId));
       expect(client.getQueryData(['downloads'])).toEqual([queued]);
@@ -823,7 +875,10 @@ describe('ContentPage release workspace', () => {
       const firstAsset = screen.getByRole('listitem', { name: releases[0].assets[0].name });
       const secondAsset = screen.getByRole('listitem', { name: releases[1].assets[0].name });
 
-      await userEvent.setup().click(within(firstAsset).getByRole('button', { name: /from Fast mirror$/ }));
+      const user = userEvent.setup();
+      await user.selectOptions(within(firstAsset).getByRole('combobox'), 'mirror-fast');
+      await user.click(within(firstAsset).getByRole('button', { name: /from Fast mirror$/ }));
+      expect(within(firstAsset).getByRole('combobox')).toBeDisabled();
 
       expect(await within(firstAsset).findByText('Adding to downloads…')).toHaveAttribute('role', 'status');
       within(firstAsset).getAllByRole('button').forEach((button) => expect(button).toBeDisabled());
@@ -947,13 +1002,38 @@ describe('ContentPage release workspace', () => {
       expect(startDownload).toHaveBeenCalledTimes(2);
     });
 
-    it('keeps source and filename in each download button accessible name', () => {
+    it('uses the configured mirror id while always copying the original URL', async () => {
       useEnglishLocale();
-      renderContentPage();
+      userEvent.setup(); // Installs the clipboard for this test even when run in isolation.
+      const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+      localStorage.setItem('octopus.defaultSource', 'mirror-archive');
+      const asset = { ...releases[0].assets[0], downloadUrl: 'https://host.example/a.zip?original=1' };
+      renderContentPage({ releases: [{ ...releases[0], assets: [asset] }] });
+      expect(screen.getByRole('button', { name: `Download ${asset.name} from Archive mirror` })).toBeInTheDocument();
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Copy original download URL/ })); });
+      expect(write).toHaveBeenCalledWith(asset.downloadUrl);
+      expect(startDownload).not.toHaveBeenCalled();
+    });
 
-      expect(screen.getByRole('button', { name: 'Download 安装包-ß-x64.zip from Original' })).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Download 安装包-ß-x64.zip from Fast mirror' })).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Download 安装包-ß-x64.zip from Archive mirror' })).toBeInTheDocument();
+    it('shortlists system files, expands the rest and combines platform and name filters', async () => {
+      useEnglishLocale();
+      vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Win32');
+      const assets = ['one.deb', 'two.deb', 'three.rpm', 'four.apk', 'five.dmg', 'six.dmg', 'app_win_x64.zip']
+        .map(name => ({ ...releases[0].assets[0], id: name, name }));
+      renderContentPage({ releases: [{ ...releases[0], assets }] });
+      fireEvent.click(screen.getByRole('button', { name: /Assets \(7\)/ }));
+      const region = screen.getByRole('region', { name: 'Assets' });
+      expect(region).toHaveFocus();
+      const list = within(region);
+      expect(list.getAllByRole('listitem')[0]).toHaveTextContent('app_win_x64.zip');
+      expect(list.getByText('Recommended · Windows')).toBeInTheDocument();
+      expect(list.queryByText('six.dmg')).not.toBeInTheDocument();
+      fireEvent.click(list.getByRole('button', { name: /Show all/ }));
+      expect(list.getByText('six.dmg')).toBeInTheDocument();
+      fireEvent.change(list.getByRole('combobox', { name: 'Asset platform' }), { target: { value: 'macOS' } });
+      expect(list.getAllByRole('listitem')).toHaveLength(2);
+      fireEvent.change(list.getByRole('searchbox'), { target: { value: 'SIX' } });
+      expect(list.getByRole('listitem')).toHaveTextContent('six.dmg');
     });
   });
 });

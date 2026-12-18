@@ -1,19 +1,30 @@
-import { DownloadOutlined, FolderOutlined, SettingOutlined } from '@ant-design/icons';
+import { DownloadOutlined, FolderOutlined, SettingOutlined, ReadOutlined } from '@ant-design/icons';
+import icon from '../../src-tauri/icons/icon.svg';
 import { useI18n } from '../i18n/I18nProvider';
 
-export type AppView = 'projects' | 'downloads' | 'settings';
+export type AppView = 'projects' | 'updates' | 'downloads' | 'settings';
 
 type AppNavigationProps = {
   currentView: AppView;
   activeDownloadCount: number;
+  unreadCount?: number;
   onChange(view: AppView): void;
 };
 
-export function AppNavigation({ currentView, activeDownloadCount, onChange }: AppNavigationProps) {
-  const { t, formatNumber } = useI18n();
+export function AppNavigation({ currentView, activeDownloadCount, unreadCount = 0, onChange }: AppNavigationProps) {
+  const { t, locale, formatNumber } = useI18n();
+  const updates = locale === 'zh-CN' ? '动态' : 'Updates';
   const formattedActiveCount = formatNumber(activeDownloadCount);
 
   return <nav className="app-navigation" aria-label={t.mainMenu}>
+    <img className="rail-brand" src={icon} alt="Octopus" />
+    <button type="button" className="rail-updates" aria-current={currentView === 'updates' ? 'page' : undefined}
+      aria-label={unreadCount ? `${updates} · ${formatNumber(unreadCount)} ${locale === 'zh-CN' ? '未读' : 'unread'}` : updates}
+      onClick={() => onChange('updates')}>
+      {unreadCount > 0 && <span className="app-navigation__badge" aria-hidden="true">{unreadCount > 99 ? '99+' : unreadCount}</span>}
+      <ReadOutlined aria-hidden="true" />
+      <span>{updates}</span>
+    </button>
     <button
       type="button"
       aria-current={currentView === 'projects' ? 'page' : undefined}

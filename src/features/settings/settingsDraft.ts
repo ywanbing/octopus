@@ -45,6 +45,7 @@ export type SettingsDraft = {
   downloadDirectory: string;
   proxyUrl: string;
   mirrors: MirrorDraft[];
+  defaultSource: string;
   translation: TranslationSettingsDraft;
 };
 
@@ -71,10 +72,27 @@ export function createAiHeaderDraft(): AiHeaderDraft {
   };
 }
 
-export function createSettingsDraft(settings: Settings): SettingsDraft {
+export function mirrorSource(mirror: MirrorDraft): string {
+  return mirror.id || mirror.clientKey;
+}
+
+export function availableSource(mirrors: MirrorDraft[], source: string): string {
+  return mirrors.some((mirror) => mirror.enabled && mirrorSource(mirror) === source) ? source : 'original';
+}
+
+export function copyName(name: string, items: { name: string }[], locale: string): string {
+  const base = locale.startsWith('zh') ? `${name} 副本` : `${name} copy`;
+  const names = new Set(items.map((item) => item.name.trim().toLowerCase()));
+  let copy = base;
+  for (let i = 2; names.has(copy.toLowerCase()); i++) copy = `${base} ${i}`;
+  return copy;
+}
+
+export function createSettingsDraft(settings: Settings, defaultSource = 'original'): SettingsDraft {
   return {
     downloadDirectory: settings.downloadDirectory ?? '',
     proxyUrl: settings.proxyUrl ?? '',
+    defaultSource: settings.mirrors.some((mirror) => mirror.enabled && mirror.id === defaultSource) ? defaultSource : 'original',
     mirrors: settings.mirrors.map((mirror) => ({
       ...mirror,
       clientKey: `saved:${mirror.id}`,
@@ -191,7 +209,7 @@ export function isCategoryDirty(
     case 'downloads':
       return current.downloadDirectory !== baseline.downloadDirectory;
     case 'mirrors':
-      return !mirrorsEqual(current.mirrors, baseline.mirrors);
+      return current.defaultSource !== baseline.defaultSource || !mirrorsEqual(current.mirrors, baseline.mirrors);
     case 'translation':
       return !translationEqual(current.translation, baseline.translation);
   }
@@ -211,7 +229,7 @@ export function resetCategoryDraft(
     case 'downloads':
       return { ...current, downloadDirectory: baseline.downloadDirectory };
     case 'mirrors':
-      return { ...current, mirrors: baseline.mirrors };
+      return { ...current, mirrors: baseline.mirrors, defaultSource: baseline.defaultSource };
     case 'translation':
       return { ...current, translation: baseline.translation };
   }
@@ -219,6 +237,16 @@ export function resetCategoryDraft(
 
 function trimmedOrNull(value: string | null): string | null {
   return value?.trim() || null;
+}
+
+export function validProxy(value: string): boolean {
+  if (!value.trim()) return true;
+  try {
+    const parsed = new URL(value.trim());
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.username && !parsed.password;
+  } catch {
+    return false;
+  }
 }
 
 export function buildNetworkRequest(draft: SettingsDraft): SaveNetworkSettingsRequest {
@@ -389,7 +417,10 @@ export function reconcileCategorySaveSuccess(
   submittedDraft: SettingsDraft,
   canonicalSettings: Settings,
 ): { draft: SettingsDraft; baseline: SettingsDraft } {
-  const baseline = createSettingsDraft(canonicalSettings);
+  // New mirrors have only a client key until the backend assigns IDs in submission order.
+  const selectedIndex = submittedDraft.mirrors.findIndex((mirror) => mirrorSource(mirror) === submittedDraft.defaultSource);
+  const source = category === 'mirrors' ? canonicalSettings.mirrors[selectedIndex]?.id : submittedDraft.defaultSource;
+  const baseline = createSettingsDraft(canonicalSettings, source);
   if (!isCategoryDirty(category, currentDraft, submittedDraft)) return { draft: baseline, baseline };
 
   let draft = resetCategoryDraft(category, baseline, currentDraft);
@@ -410,7 +441,8 @@ export function reconcileCategorySaveSuccess(
         clientKey: currentMirror.clientKey,
       };
     });
-    draft = { ...baseline, mirrors };
+    const selected = currentDraft.mirrors.findIndex((mirror) => mirrorSource(mirror) === currentDraft.defaultSource);
+    draft = { ...baseline, mirrors, defaultSource: selected < 0 ? 'original' : mirrorSource(mirrors[selected]) };
   } else if (category === 'translation') {
     draft = {
       ...baseline,

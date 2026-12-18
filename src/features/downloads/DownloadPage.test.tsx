@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import * as core from '@tauri-apps/api/core';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
@@ -9,6 +10,11 @@ import type { DownloadStatus, DownloadTask } from '../../models/download';
 import type { Settings } from '../../models/settings';
 import { downloadsQueryKey } from './downloadQueries';
 import { DownloadPage } from './DownloadPage';
+
+vi.mock('@tauri-apps/api/core', async importOriginal => ({
+  ...await importOriginal<typeof core>(),
+  invoke: vi.fn(),
+}));
 
 type Deferred<T> = {
   promise: Promise<T>;
@@ -93,6 +99,7 @@ function renderPage(
 
 beforeEach(() => {
   vi.restoreAllMocks();
+  vi.mocked(core.invoke).mockReset();
   localStorage.clear();
   Object.defineProperty(navigator, 'language', { configurable: true, value: 'zh-CN' });
 });
@@ -142,15 +149,15 @@ describe('DownloadPage', () => {
     await screen.findByRole('article', { name: 'queued.zip' });
     const queued = screen.getByRole('article', { name: 'queued.zip' });
     expect(queued).toHaveTextContent('排队中');
-    expect(within(queued).queryByRole('button')).not.toBeInTheDocument();
+    expect(within(queued).getAllByRole('button')).toEqual([within(queued).getByRole('button', { name: '下载详情' })]);
 
     const downloading = screen.getByRole('article', { name: 'downloading.zip' });
     expect(downloading).toHaveTextContent('下载中');
-    expect(within(downloading).getAllByRole('button').map((button) => button.textContent)).toEqual(['暂停', '取消']);
+    expect(within(downloading).getAllByRole('button').map(button => button.textContent).filter(Boolean)).toEqual(['暂停', '取消']);
 
     const paused = screen.getByRole('article', { name: 'paused.zip' });
     expect(paused).toHaveTextContent('已暂停');
-    expect(within(paused).getAllByRole('button').map((button) => button.textContent)).toEqual(['继续', '取消']);
+    expect(within(paused).getAllByRole('button').map(button => button.textContent).filter(Boolean)).toEqual(['继续', '取消']);
 
     const completed = screen.getByRole('article', { name: 'completed.zip' });
     expect(completed).toHaveTextContent('已完成');
@@ -160,9 +167,10 @@ describe('DownloadPage', () => {
       const article = screen.getByRole('article', { name: `${status}.zip` });
       expect(article).toHaveTextContent(label);
       expect(within(article).getByRole('button', { name: '重新下载' })).toBeInTheDocument();
+      expect(within(article).getByRole('button', { name: '更换下载源' })).toBeEnabled();
     }
     expect(screen.getByRole('article', { name: 'failed.zip' })).toHaveTextContent('镜像返回 HTTP 502');
-    expect(screen.getByRole('article', { name: 'failed.zip' })).toHaveTextContent('请重新下载，或在项目页选择其他下载源。');
+    expect(screen.getByRole('article', { name: 'failed.zip' })).toHaveTextContent('请检查网络后重试，或更换下载源。');
   });
 
   it('invokes status-specific commands, caches their newer snapshots, and opens only the completed task directory', async () => {
@@ -196,7 +204,7 @@ describe('DownloadPage', () => {
 
     await userEvent.click(within(screen.getByRole('article', { name: 'failed.zip' })).getByRole('button', { name: '重新下载' }));
     await waitFor(() => expect(retry).toHaveBeenCalledWith('task-failed'));
-    expect(within(screen.getByRole('article', { name: 'failed.zip' })).queryByRole('button')).not.toBeInTheDocument();
+    await waitFor(() => expect(within(screen.getByRole('article', { name: 'failed.zip' })).getAllByRole('button')).toHaveLength(1));
 
     await userEvent.click(within(screen.getByRole('article', { name: 'completed.zip' })).getByRole('button', { name: '打开文件夹' }));
     expect(openFolder).toHaveBeenCalledWith('task-completed');
@@ -221,20 +229,20 @@ describe('DownloadPage', () => {
 
     await userEvent.click(screen.getByRole('button', { name: '已完成 1' }));
     const completed = screen.getByRole('article', { name: 'completed.zip' });
+    await userEvent.click(within(completed).getByRole('button', { name: '下载详情' }));
     const completedPath = within(completed).getByText('C:\\Users\\octopus\\Downloads\\completed.zip');
     expect(completedPath).toHaveAttribute('title', 'C:\\Users\\octopus\\Downloads\\completed.zip');
     expect(completedPath).toHaveClass('download-task__selectable');
 
     await userEvent.click(screen.getByRole('button', { name: '失败与取消 3' }));
     expect(screen.getAllByRole('article')).toHaveLength(3);
+    await userEvent.click(within(screen.getByRole('article', { name: 'failed.zip' })).getByRole('button', { name: '下载详情' }));
     const fullUrl = within(screen.getByRole('article', { name: 'failed.zip' })).getByText('https://downloads.example.test/releases/failed.zip?token=complete-value');
     expect(fullUrl).toHaveAttribute('title', 'https://downloads.example.test/releases/failed.zip?token=complete-value');
     expect(fullUrl).toHaveClass('download-task__selectable');
-    await userEvent.tab();
-    expect(fullUrl).toHaveFocus();
+    expect(fullUrl).toBeVisible();
+    expect(fullUrl).toHaveAttribute('tabindex', '0');
     expect(fullUrl).toHaveAttribute('data-expanded', 'true');
-    await userEvent.tab();
-    expect(fullUrl).not.toHaveAttribute('data-expanded');
   });
 
   it('distinguishes a filter with no matches from an empty download history', async () => {
@@ -317,7 +325,7 @@ describe('DownloadPage', () => {
     })]);
 
     const article = await screen.findByRole('article', { name: 'range-restarted.zip' });
-    expect(within(article).getByText('服务器不支持断点续传，下载已从头重新开始。')).toBeInTheDocument();
+    expect(within(article).getByText('无法安全续传，下载已从头重新开始。')).toBeInTheDocument();
   });
 
   it('announces bounded progress during a continuous event stream without postponing forever', async () => {
@@ -399,5 +407,130 @@ describe('DownloadPage', () => {
 
     retryRequest.resolve(task('paused', { id: 'first-error', fileName: 'first-error.zip', updatedAt: '2026-07-13T10:00:02.000Z' }));
     await waitFor(() => expect(within(firstArticle).getByRole('button', { name: '继续' })).toBeEnabled());
+  });
+
+  it('copies full addresses and paths and uses creation and completion rather than update time', async () => {
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+    const item = task('completed', {
+      resolvedUrl: `https://example.test/${'a'.repeat(500)}?token=abc`,
+      destinationPath: `D:\\${'archive'.repeat(50)}\\app.zip`,
+      updatedAt: '2026-07-20T10:00:00.000Z',
+    });
+    renderPage([item, task('paused')]);
+    const row = await screen.findByRole('article', { name: item.fileName });
+    expect(row.querySelector('time')).toHaveAttribute('datetime', item.completedAt);
+    expect(screen.getByRole('article', { name: 'paused.zip' }).querySelector('time')).toHaveAttribute('datetime', item.createdAt);
+    expect(within(row).getByText(item.resolvedUrl)).not.toBeVisible();
+    await user.click(within(row).getByRole('button', { name: '下载详情' }));
+    await user.click(within(row).getByRole('button', { name: '复制地址' }));
+    expect(write).toHaveBeenCalledWith(item.resolvedUrl);
+    await user.click(within(row).getByRole('button', { name: '复制保存路径' }));
+    expect(write).toHaveBeenCalledWith(item.destinationPath);
+    write.mockRejectedValueOnce(new Error('denied'));
+    await user.click(within(row).getByRole('button', { name: '复制地址' }));
+    expect(await within(row).findByText(/复制失败/)).toBeVisible();
+  });
+
+  it('starts and caches an alternate source for the same asset without replacing retry', async () => {
+    const failed = task('failed');
+    const started = task('queued', { id: 'new-transfer', assetId: failed.assetId, sourceId: 'original' });
+    const load = vi.mocked(core.invoke).mockResolvedValue([
+      { id: 'original', kind: 'original', name: null },
+      { id: failed.sourceId, kind: 'mirror', name: failed.sourceName },
+    ]);
+    const start = vi.spyOn(commands, 'startDownload').mockResolvedValue(started);
+    const { client } = renderPage([failed]);
+    const row = await screen.findByRole('article', { name: failed.fileName });
+    expect(load).not.toHaveBeenCalled();
+    await userEvent.click(within(row).getByRole('button', { name: '更换下载源' }));
+    const alternative = await within(row).findByRole('button', { name: /从 原始地址 下载/ });
+    expect(load).toHaveBeenCalledWith('download_sources', { assetId: failed.assetId });
+    expect(within(row).queryByRole('button', { name: /GHProxy/ })).toBeNull();
+    await userEvent.click(alternative);
+    expect(start).toHaveBeenCalledWith(failed.assetId, 'original');
+    await screen.findByRole('article', { name: started.fileName });
+    expect(client.getQueryData(downloadsQueryKey)).toEqual(expect.arrayContaining([failed, started]));
+    expect(within(row).getByRole('button', { name: '重新下载' })).toBeEnabled();
+  });
+
+  it('keeps ordinary retry usable if sources are unavailable and explains integrity failures', async () => {
+    vi.mocked(core.invoke).mockRejectedValueOnce({ code: 'asset_not_found' }).mockResolvedValueOnce([]);
+    renderPage([task('failed', { errorCode: 'digest_mismatch', errorMessage: 'https://secret.example/?token=private' })]);
+    const row = await screen.findByRole('article', { name: 'failed.zip' });
+    expect(within(row).getByRole('note')).toHaveTextContent('文件完整性校验失败');
+    expect(within(row).getByRole('note')).not.toHaveTextContent('token=private');
+    await userEvent.click(within(row).getByRole('button', { name: '更换下载源' }));
+    expect(await within(row).findByRole('alert')).toHaveTextContent('找不到此文件');
+    await userEvent.click(within(row).getByRole('button', { name: '重试' }));
+    expect(await within(row).findByText(/没有其他下载源/)).toBeVisible();
+    expect(within(row).getByRole('button', { name: '重新下载' })).toBeEnabled();
+  });
+
+  it('searches across history pages, keeps active rows on each page and resets paging on a new search', async () => {
+    const history = Array.from({ length: 21 }, (_, i) => task('completed', {
+      id: String(i), fileName: `app-${i}.zip`, projectName: i === 0 ? 'Example/Needle' : 'Example/Other',
+    }));
+    renderPage([...history, task('downloading')]);
+    await userEvent.click(await screen.findByRole('button', { name: '下一页' }));
+    expect(screen.getByRole('article', { name: 'app-20.zip' })).toBeVisible();
+    expect(screen.getByRole('article', { name: 'downloading.zip' })).toBeVisible();
+    const search = screen.getByRole('searchbox', { name: '搜索下载' });
+    await userEvent.type(search, 'needle');
+    expect(screen.getByRole('article', { name: 'app-0.zip' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '已完成 1' })).toBeInTheDocument();
+    expect(screen.queryByRole('article', { name: 'app-20.zip' })).toBeNull();
+    await userEvent.clear(search);
+    expect(screen.getByRole('button', { name: '上一页' })).toBeDisabled();
+  });
+
+  it('expires idle speed and ETA without a new event, then recovers without announcing unchanged history', async () => {
+    const item = task('downloading', { bytesWritten: 0, totalBytes: 4096 });
+    const history = task('completed');
+    const { client } = renderPage([item, history]);
+    const row = await screen.findByRole('article', { name: item.fileName });
+    const announcer = screen.getByRole('status', { name: '下载状态更新' });
+    expect(announcer).toBeEmptyDOMElement();
+    vi.useFakeTimers();
+    try {
+      vi.advanceTimersByTime(10);
+      const progress = { ...item, bytesWritten: 1024, updatedAt: '2026-07-13T10:00:02.000Z' };
+      act(() => { client.setQueryData(downloadsQueryKey, [progress, history]); vi.advanceTimersByTime(1); });
+      expect(row).toHaveTextContent('1 KB/s · 预计剩余 3 秒');
+      act(() => { vi.advanceTimersByTime(500); });
+      expect(announcer).toHaveTextContent('downloading.zip: 下载中 25%');
+      expect(announcer).not.toHaveTextContent(history.fileName);
+      act(() => { vi.advanceTimersByTime(3_100); });
+      expect(row).toHaveTextContent('下载停滞');
+      expect(row).not.toHaveTextContent('预计剩余');
+      expect(screen.getByText(/当前速度/)).toHaveTextContent('0 B/s');
+      expect(announcer).not.toHaveTextContent(history.fileName);
+      const resumed = { ...progress, bytesWritten: 2048, updatedAt: '2026-07-13T10:00:06.000Z' };
+      act(() => { client.setQueryData(downloadsQueryKey, [resumed, history]); vi.advanceTimersByTime(1); });
+      expect(row).toHaveTextContent('256 B/s');
+      expect(row).not.toHaveTextContent('下载停滞');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drops stale speed on non-advancing and restarted byte counters and never estimates unknown sizes', async () => {
+    const item = task('downloading', { bytesWritten: 0, totalBytes: null });
+    const { client } = renderPage([item]);
+    const row = await screen.findByRole('article', { name: item.fileName });
+    const update = (bytesWritten: number, second: number) => {
+      act(() => { client.setQueryData(downloadsQueryKey, [{ ...item, bytesWritten, updatedAt: `2026-07-13T10:00:0${second}.000Z` }]); });
+    };
+    update(1024, 2);
+    await waitFor(() => expect(row).toHaveTextContent('1 KB/s'));
+    expect(row).not.toHaveTextContent('预计剩余');
+    update(1024, 3);
+    await waitFor(() => expect(row).toHaveTextContent('0 B/s'));
+    update(1536, 4);
+    await waitFor(() => expect(row).toHaveTextContent('512 B/s'));
+    update(0, 5);
+    await waitFor(() => expect(row).toHaveTextContent('0 B/s'));
+    update(256, 6);
+    await waitFor(() => expect(row).toHaveTextContent('256 B/s'));
   });
 });

@@ -5,7 +5,7 @@ import type { SettingsCategory } from './settingsDraft';
 
 type Props = {
   current: SettingsCategory;
-  target: SettingsCategory;
+  target?: SettingsCategory;
   saving: boolean;
   onSaveAndSwitch(): void;
   onDiscard(): void;
@@ -13,7 +13,8 @@ type Props = {
 };
 
 export function UnsavedSettingsDialog({ current, target, saving, onSaveAndSwitch, onDiscard, onCancel }: Props) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const zh = locale.startsWith('zh');
   const primary = useRef<HTMLButtonElement>(null);
   const labels: Record<SettingsCategory, string> = {
     general: t.generalSettings,
@@ -42,6 +43,7 @@ export function UnsavedSettingsDialog({ current, target, saving, onSaveAndSwitch
   }, [onCancel, saving]);
 
   return <Modal
+    className="settings-dialog"
     open
     focusTriggerAfterClose={false}
     title={t.unsavedCategoryTitle(labels[current])}
@@ -51,12 +53,12 @@ export function UnsavedSettingsDialog({ current, target, saving, onSaveAndSwitch
     onCancel={saving ? undefined : onCancel}
     footer={null}
   >
-    <p>{t.unsavedCategoryDescription(labels[current], labels[target])}</p>
+    <p>{target ? t.unsavedCategoryDescription(labels[current], labels[target]) : t.unsavedCategoryStatus(labels[current])}</p>
     <div className="settings-panel__actions">
-      <button type="button" disabled={saving} onClick={onCancel}>{t.cancel}</button>
+      <button type="button" disabled={saving} onClick={onCancel}>{target ? t.cancel : zh ? '留在此页' : 'Stay'}</button>
       <button type="button" disabled={saving} onClick={onDiscard}>{t.discardChanges}</button>
       <button ref={primary} className="settings-save" type="button" disabled={saving} onClick={onSaveAndSwitch}>
-        {t.saveAndSwitch}
+        {target ? t.saveAndSwitch : zh ? '保存并离开' : 'Save and leave'}
       </button>
     </div>
   </Modal>;

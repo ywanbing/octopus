@@ -181,6 +181,18 @@ describe('download snapshot merging', () => {
 
     expect(mergeDownloadTask([cached], staleEvent)).toEqual([cached]);
   });
+
+  it('leaves history untouched for stale or replayed events and shares unchanged rows', () => {
+    const transfer = task({ status: 'downloading', bytesWritten: 42 });
+    const history = task({ id: 'old', status: 'completed' });
+    const current = [transfer, history];
+    expect(mergeDownloadTask(current, { ...transfer })).toBe(current);
+    expect(mergeDownloadTask(current, { ...transfer, updatedAt: '2026-07-12T10:00:00.000Z' })).toBe(current);
+    const next = mergeDownloadTask(current, { ...transfer, bytesWritten: 77 });
+    expect(next[0].bytesWritten).toBe(77);
+    expect(current[0].bytesWritten).toBe(42);
+    expect(next[1]).toBe(history);
+  });
 });
 
 describe('download event lifecycle', () => {

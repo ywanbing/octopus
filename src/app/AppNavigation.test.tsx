@@ -10,20 +10,20 @@ beforeEach(() => {
 });
 
 describe('AppNavigation', () => {
-  it('renders projects, downloads, and settings in order and reports the selected destination', async () => {
+  it('navigates from downloads to updates and settings', async () => {
     const onChange = vi.fn();
     render(<I18nProvider><AppNavigation currentView="downloads" activeDownloadCount={0} onChange={onChange} /></I18nProvider>);
 
     const navigation = screen.getByRole('navigation', { name: '主菜单' });
-    expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['项目', '下载', '设置']);
+    await userEvent.click(screen.getByRole('button', { name: '动态' }));
+    expect(onChange).toHaveBeenCalledWith('updates');
     expect(screen.getByRole('button', { name: '下载' })).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('button', { name: '项目' })).not.toHaveAttribute('aria-current');
     expect(navigation).toContainElement(screen.getByRole('button', { name: '设置' }));
 
     await userEvent.click(screen.getByRole('button', { name: '设置' }));
 
-    expect(onChange).toHaveBeenCalledOnce();
-    expect(onChange).toHaveBeenCalledWith('settings');
+    expect(onChange).toHaveBeenLastCalledWith('settings');
   });
 
   it('includes a nonzero count in the localized button name and hides the visual badge from accessibility', () => {

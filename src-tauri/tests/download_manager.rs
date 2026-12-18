@@ -1206,7 +1206,7 @@ async fn resume_sends_exact_range_and_appends_only_a_valid_206_response() {
             .map(|index| (index % 251) as u8)
             .collect::<Vec<_>>(),
     );
-    let requests = Arc::new(StdMutex::new(Vec::<Option<String>>::new()));
+    let requests = Arc::new(StdMutex::new(Vec::new()));
     let payload_for_server = payload.clone();
     let requests_for_server = requests.clone();
     let server = LocalHttpServer::start(move |request, mut stream| {
@@ -1214,7 +1214,7 @@ async fn resume_sends_exact_range_and_appends_only_a_valid_206_response() {
         requests_for_server
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(range.clone());
+            .push((range.clone(), request.headers.get("if-range").cloned()));
         if let Some(range) = range {
             let offset = range
                 .strip_prefix("bytes=")
@@ -1227,6 +1227,7 @@ async fn resume_sends_exact_range_and_appends_only_a_valid_206_response() {
                 &mut stream,
                 "206 Partial Content",
                 &[
+                    ("ETag", "\"version-1\"".into()),
                     (&"Content-Length", remaining.len().to_string()),
                     (
                         &"Content-Range",
@@ -1245,7 +1246,10 @@ async fn resume_sends_exact_range_and_appends_only_a_valid_206_response() {
             write_response(
                 &mut stream,
                 "200 OK",
-                &[(&"Content-Length", payload_for_server.len().to_string())],
+                &[
+                    ("ETag", "\"version-1\"".into()),
+                    ("Content-Length", payload_for_server.len().to_string()),
+                ],
                 &chunks,
                 Duration::from_millis(8),
             );
@@ -1274,7 +1278,10 @@ async fn resume_sends_exact_range_and_appends_only_a_valid_206_response() {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     assert_eq!(
         requests.as_slice(),
-        &[None, Some(format!("bytes={}-", paused.bytes_written))]
+        &[
+            (None, None),
+            (Some(format!("bytes={}-", paused.bytes_written)), Some("\"version-1\"".into())),
+        ]
     );
 }
 
@@ -1294,7 +1301,10 @@ async fn resume_restarts_safely_with_a_visible_hint_when_server_ignores_range() 
         write_response(
             &mut stream,
             "200 OK",
-            &[(&"Content-Length", payload_for_server.len().to_string())],
+            &[
+                ("ETag", "\"version-1\"".into()),
+                ("Content-Length", payload_for_server.len().to_string()),
+            ],
             &chunks,
             if range.is_some() {
                 Duration::ZERO
@@ -1334,6 +1344,123 @@ async fn resume_restarts_safely_with_a_visible_hint_when_server_ignores_range() 
 }
 
 #[tokio::test]
+async fn resume_without_a_single_strong_etag_restarts_with_an_unconditional_get() {
+    for tags in [
+        vec![],
+        vec!["W/\"old\""],
+        vec!["unquoted"],
+        vec!["\"invalid space\""],
+        vec!["\"a\", \"b\""],
+        vec!["\"a\"", "\"b\""],
+    ] {
+        assert_safe_restart(tags, None).await;
+    }
+}
+
+#[tokio::test]
+async fn resume_discards_changed_weak_or_missing_206_validator_before_full_restart() {
+    for tags in [vec!["\"new\""], vec!["W/\"old\""], vec![]] {
+        assert_safe_restart(vec!["\"old\""], Some(tags)).await;
+    }
+}
+
+async fn assert_safe_restart(initial: Vec<&'static str>, partial: Option<Vec<&'static str>>) {
+    let requests = Arc::new(StdMutex::new(Vec::new()));
+    let recorded = requests.clone();
+    let expect_range = partial.is_some();
+    let server = LocalHttpServer::start(move |request, mut stream| {
+        let number = {
+            let mut requests = recorded.lock().unwrap();
+            requests.push((request.headers.get("range").cloned(), request.headers.get("if-range").cloned()));
+            requests.len()
+        };
+        if number == 1 {
+            let mut headers = vec![("Content-Length", "6".into()), ("Last-Modified", "Sun, 06 Nov 1994 08:49:37 GMT".into())];
+            headers.extend(initial.iter().map(|tag| ("ETag", (*tag).to_owned())));
+            write_prefix_until_paused(&mut stream, &headers, b"old");
+            return;
+        }
+        if number == 2 {
+            if let Some(tags) = &partial {
+                let mut headers = vec![("Content-Length", "3".into()), ("Content-Range", "bytes 3-5/6".into())];
+                headers.extend(tags.iter().map(|tag| ("ETag", (*tag).to_owned())));
+                write_response(&mut stream, "206 Partial Content", &headers, &[b"new"], Duration::ZERO);
+                return;
+            }
+        }
+        write_response(&mut stream, "200 OK", &[("ETag", "\"new\"".into())], &[b"newnew"], Duration::ZERO);
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let (manager, repo, notifier, asset_id) = manager_fixture(
+        &server.url("/same-length-replacement"), directory.path(), Arc::new(StepClock::new(0, 250)),
+    ).await;
+    let task = manager.create(&asset_id, "original").await.unwrap();
+    wait_for_temp_len(&task.temporary_path, 3).await;
+    manager.pause(&task.id).await.unwrap();
+    manager.resume(&task.id).await.unwrap();
+    let completed = wait_for_status(&repo, &task.id, DownloadStatus::Completed).await;
+    wait_for_control_removal(&manager, &task.id).await;
+    assert_eq!(fs::read(&completed.destination_path).unwrap(), b"newnew");
+    assert_eq!(completed.bytes_written, 6);
+    assert_eq!(completed.total_bytes, None);
+    let mut expected = vec![(None, None)];
+    if expect_range {
+        expected.push((Some("bytes=3-".to_owned()), Some("\"old\"".to_owned())));
+    }
+    expected.push((None, None));
+    assert_eq!(*requests.lock().unwrap(), expected);
+    let progress = notifier.downloading(&task.id);
+    let notices: Vec<_> = progress.iter().filter(|s| s.error_code.as_deref() == Some("range_restarted")).collect();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].bytes_written, 0);
+    assert_eq!(notices[0].total_bytes, None);
+}
+
+#[tokio::test]
+async fn resumed_digest_covers_the_saved_prefix_and_uses_the_creation_snapshot() {
+    let server = LocalHttpServer::start(move |request, mut stream| {
+        if request.headers.contains_key("range") {
+            write_response(
+                &mut stream,
+                "206 Partial Content",
+                &[("ETag", "\"same\"".into()), ("Content-Range", "bytes 1-2/3".into())],
+                &[b"bc"],
+                Duration::ZERO,
+            );
+        } else {
+            write_prefix_until_paused(
+                &mut stream,
+                &[("ETag", "\"same\"".into()), ("Content-Length", "3".into())],
+                b"a",
+            );
+        }
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let url = server.url("/digest");
+    let (manager, repo, _, asset_id) = manager_fixture(
+        &url, directory.path(), Arc::new(StepClock::new(0, 250)),
+    ).await;
+    update_manager_release_url(&repo, &url, r#"{"assetDigests":{"manager-asset":"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}}"#).await;
+    let intact = manager.create(&asset_id, "original").await.unwrap();
+    let tampered = manager.create(&asset_id, "original").await.unwrap();
+    for task in [&intact, &tampered] {
+        wait_for_temp_len(&task.temporary_path, 1).await;
+        manager.pause(&task.id).await.unwrap();
+    }
+    fs::write(&tampered.temporary_path, b"x").unwrap();
+    update_manager_release_url(&repo, &url, "{}").await;
+    manager.resume(&intact.id).await.unwrap();
+    manager.resume(&tampered.id).await.unwrap();
+    let completed = wait_for_status(&repo, &intact.id, DownloadStatus::Completed).await;
+    let failed = wait_for_status(&repo, &tampered.id, DownloadStatus::Failed).await;
+    assert_eq!(fs::read(completed.destination_path).unwrap(), b"abc");
+    assert_eq!(failed.error_code.as_deref(), Some("digest_mismatch"));
+    assert!(!Path::new(&failed.destination_path).exists());
+    assert!(!Path::new(&failed.temporary_path).exists());
+    assert_no_cleanup_markers_for_test(&failed.temporary_path);
+}
+
+#[tokio::test]
 async fn resume_rejects_mismatched_content_range_without_appending() {
     let payload = Arc::new(vec![0x33; 20 * 1_024]);
     let payload_for_server = payload.clone();
@@ -1358,6 +1485,7 @@ async fn resume_rejects_mismatched_content_range_without_appending() {
                 &mut stream,
                 "206 Partial Content",
                 &[
+                    ("ETag", "\"v1\"".into()),
                     (&"Content-Length", remaining.len().to_string()),
                     (
                         &"Content-Range",
@@ -1376,7 +1504,7 @@ async fn resume_rejects_mismatched_content_range_without_appending() {
             write_response(
                 &mut stream,
                 "200 OK",
-                &[(&"Content-Length", payload_for_server.len().to_string())],
+                &[("ETag", "\"v1\"".into()), ("Content-Length", payload_for_server.len().to_string())],
                 &chunks,
                 Duration::from_millis(8),
             );
@@ -1512,6 +1640,7 @@ async fn failure_on_range_total_mismatch_keeps_the_original_part_unchanged() {
                 &mut stream,
                 "206 Partial Content",
                 &[
+                    ("ETag", "\"v1\"".into()),
                     (&"Content-Length", remaining.len().to_string()),
                     (
                         &"Content-Range",
@@ -1530,7 +1659,7 @@ async fn failure_on_range_total_mismatch_keeps_the_original_part_unchanged() {
             write_response(
                 &mut stream,
                 "200 OK",
-                &[(&"Content-Length", payload_for_server.len().to_string())],
+                &[("ETag", "\"v1\"".into()), ("Content-Length", payload_for_server.len().to_string())],
                 &chunks,
                 Duration::from_millis(8),
             );
@@ -1725,7 +1854,7 @@ async fn resume_ignored_range_clears_stale_total_when_new_response_has_no_conten
         let headers = if request.headers.contains_key("range") {
             Vec::new()
         } else {
-            vec![("Content-Length", payload_for_server.len().to_string())]
+            vec![("ETag", "\"v1\"".into()), ("Content-Length", payload_for_server.len().to_string())]
         };
         write_response(
             &mut stream,
@@ -1788,7 +1917,7 @@ async fn retry_of_failed_task_creates_new_id_and_re_resolves_current_snapshot() 
     .await;
     let original = manager.create(&asset_id, "original").await.unwrap();
     let failed = wait_for_status(&repo, &original.id, DownloadStatus::Failed).await;
-    update_manager_release_url(&repo, &server.url("/retry")).await;
+    update_manager_release_url(&repo, &server.url("/retry"), "{}").await;
 
     let retried = manager.retry(&original.id).await.unwrap();
 
@@ -2210,7 +2339,7 @@ async fn completion_cleanup_obligation_survives_double_rollback_failure_and_reco
         Some(directory.path().to_path_buf()),
         file_ops.clone(),
     );
-    assert!(recovering.recover_interrupted().await.is_err());
+    assert!(matches!(recovering.recover_interrupted().await, Err(DownloadManagerError::RecoveryCleanup(_))));
     assert!(Path::new(&task.destination_path).is_file());
     assert!(marker.is_file());
     assert_eq!(
@@ -2636,7 +2765,8 @@ async fn linked_recovery_never_overwrites_a_preexisting_quarantine() {
     let quarantine = cleanup_quarantine_for_test(&task.temporary_path);
     fs::write(&quarantine, b"external quarantine").unwrap();
 
-    assert!(manager.recover_interrupted().await.is_err());
+    assert!(matches!(manager.recover_interrupted().await, Err(DownloadManagerError::RecoveryCleanup(_))));
+    assert_eq!(manager.cancel(&task.id).await.unwrap_err().code(), "download_cleanup_required");
     assert_eq!(fs::read(&task.destination_path).unwrap(), b"owned payload");
     assert_eq!(fs::read(&task.temporary_path).unwrap(), b"owned payload");
     assert_eq!(fs::read(&quarantine).unwrap(), b"external quarantine");
@@ -2798,6 +2928,27 @@ async fn assert_control_releases_connection_before_notification(
 }
 
 #[tokio::test]
+async fn recovery_database_failure_is_not_a_nonfatal_cleanup_error() {
+    let root = tempfile::tempdir().unwrap();
+    let database = root.path().join("recovery.sqlite");
+    let (manager, repo, _, asset_id) = manager_fixture_with_repo(
+        Repository::new_file(&database).await.unwrap(),
+        "https://example.test/asset",
+        root.path(),
+        Arc::new(StepClock::new(0, 250)),
+    ).await;
+    let task = create_download_task(&repo, &asset_id, "original").await.unwrap();
+    let mut connection = SqliteConnection::connect(&format!("sqlite:{}", database.display())).await.unwrap();
+    sqlx::query("CREATE TRIGGER fail_recovery BEFORE UPDATE ON download_tasks BEGIN SELECT RAISE(ABORT, 'blocked'); END")
+        .execute(&mut connection).await.unwrap();
+
+    let error = manager.recover_interrupted().await.unwrap_err();
+    assert!(matches!(error, DownloadManagerError::Repository(RepositoryError::Sqlx(_))));
+    assert_eq!(repo.get_download_task(&task.id).await.unwrap().status, DownloadStatus::Queued);
+    assert!(Path::new(&task.temporary_path).is_file());
+}
+
+#[tokio::test]
 async fn recovery_retries_cleanup_for_an_already_interrupted_task() {
     let server = LocalHttpServer::start(move |_request, mut stream| {
         write_response(
@@ -2821,7 +2972,12 @@ async fn recovery_retries_cleanup_for_an_already_interrupted_task() {
     fs::remove_file(&task.temporary_path).unwrap();
     fs::create_dir(&task.temporary_path).unwrap();
 
-    assert!(manager.recover_interrupted().await.is_err());
+    let other = create_download_task(&repo, &asset_id, "original").await.unwrap();
+    let error = manager.recover_interrupted().await.unwrap_err();
+    assert_eq!(error.code(), "download_recovery_cleanup_failed");
+    assert!(matches!(error, DownloadManagerError::RecoveryCleanup(_)));
+    assert!(!Path::new(&other.temporary_path).exists());
+    assert_eq!(manager.cancel(&task.id).await.unwrap_err().code(), "download_cleanup_required");
     assert_eq!(
         repo.get_download_task(&task.id).await.unwrap().status,
         DownloadStatus::Interrupted
@@ -3151,7 +3307,7 @@ impl Clock for StepClock {
     }
 }
 
-async fn update_manager_release_url(repo: &Repository, download_url: &str) {
+async fn update_manager_release_url(repo: &Repository, download_url: &str, metadata: &str) {
     let project_id = repo
         .list_groups()
         .await
@@ -3172,7 +3328,7 @@ async fn update_manager_release_url(repo: &Repository, download_url: &str) {
         author_name: None,
         is_draft: false,
         is_prerelease: false,
-        metadata_json: "{}".into(),
+        metadata_json: metadata.into(),
         assets: vec![CanonicalAsset {
             external_id: "manager-asset".into(),
             name: "manager.bin".into(),
@@ -3391,6 +3547,13 @@ fn read_request(stream: &mut TcpStream) -> Option<HttpRequest> {
         .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
         .collect();
     Some(HttpRequest { path, headers })
+}
+
+fn write_prefix_until_paused(stream: &mut TcpStream, headers: &[(&str, String)], prefix: &[u8]) {
+    write_response(stream, "200 OK", headers, &[prefix], Duration::ZERO);
+    // Keep the body incomplete until the client drops this connection to pause.
+    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let _ = stream.read(&mut [0]);
 }
 
 fn write_response(

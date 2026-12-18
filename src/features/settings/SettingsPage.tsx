@@ -1,6 +1,7 @@
+import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n/I18nProvider';
 import {
   buildAiTestRequest,
@@ -20,6 +21,7 @@ import { MirrorSettingsPanel } from './MirrorSettingsPanel';
 import { NetworkSettingsPanel } from './NetworkSettingsPanel';
 import { SettingsCategoryNav } from './SettingsCategoryNav';
 import {
+  availableSource,
   buildDownloadRequest,
   buildMirrorRequest,
   buildNetworkRequest,
@@ -29,6 +31,7 @@ import {
   isPersistedSettingsCategory,
   reconcileCategorySaveSuccess,
   resetCategoryDraft,
+  validProxy,
   type PersistedSettingsCategory,
   type SettingsCategory,
   type SettingsDraft,
@@ -39,6 +42,7 @@ import {
   type TranslationValidationIssue,
 } from './translationValidation';
 import { UnsavedSettingsDialog } from './UnsavedSettingsDialog';
+import './settings.css';
 
 export type CategorySaveState = {
   status: 'idle' | 'saving' | 'saved' | 'error';
@@ -66,8 +70,25 @@ function commandErrorMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
-export function SettingsPage({ initialCategory = 'general' }: { initialCategory?: SettingsCategory }) {
-  const { t } = useI18n();
+type SettingsPageProps = {
+  initialCategory?: SettingsCategory;
+  generalExtras?: React.ReactNode;
+  registerLeaveGuard?: (guard: ((leave: () => void) => void) | null) => void;
+};
+
+type Destination = { category?: SettingsCategory; leave: () => void; trigger: Element | null };
+const defaultSourceKey = 'octopus.defaultSource';
+
+function readDefaultSource() {
+  try {
+    return localStorage.getItem(defaultSourceKey) ?? 'original';
+  } catch {
+    return 'original';
+  }
+}
+
+export function SettingsPage({ initialCategory = 'general', generalExtras, registerLeaveGuard }: SettingsPageProps) {
+  const { locale, t } = useI18n();
   const queryClient = useQueryClient();
   const settingsQuery = useQuery({ queryKey: ['settings'], queryFn: getSettings });
   const [activeCategory, setActiveCategory] = useState<SettingsCategory>(initialCategory);
@@ -75,8 +96,8 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
   const [baseline, setBaseline] = useState<SettingsDraft | null>(null);
   const draftRef = useRef<SettingsDraft | null>(null);
   const baselineRef = useRef<SettingsDraft | null>(null);
-  const [pendingCategory, setPendingCategory] = useState<SettingsCategory | null>(null);
-  const pendingTrigger = useRef<HTMLButtonElement | null>(null);
+  const [pending, setPending] = useState<Destination | null>(null);
+  const [choosing, setChoosing] = useState(false);
   const [saveStates, setSaveStates] = useState(initialSaveStates);
   const editRevisions = useRef<Record<PersistedSettingsCategory, number>>({ network: 0, downloads: 0, mirrors: 0, translation: 0 });
   const [proxyError, setProxyError] = useState(false);
@@ -88,7 +109,7 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
 
   useEffect(() => {
     if (!settingsQuery.data || draftRef.current) return;
-    const loaded = createSettingsDraft(settingsQuery.data);
+    const loaded = createSettingsDraft(settingsQuery.data, readDefaultSource());
     draftRef.current = loaded;
     baselineRef.current = loaded;
     setDraft(loaded);
@@ -99,6 +120,23 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
 
 
   const saving = Object.values(saveStates).some((state) => state.status === 'saving');
+  const busy = saving || choosing;
+  const dirty = Boolean(draft && baseline && isCategoryDirty(activeCategory, draft, baseline));
+
+  const requestLeave = (destination: Destination) => {
+    if (busy || pending) return;
+    if (dirty) setPending((current) => current ?? destination);
+    else destination.leave();
+  };
+
+  // Register once per parent callback. Even a cached native close handler must see the latest draft.
+  const leaveRef = useRef(requestLeave);
+  useLayoutEffect(() => { leaveRef.current = requestLeave; });
+  useLayoutEffect(() => {
+    if (!registerLeaveGuard) return;
+    registerLeaveGuard((leave) => leaveRef.current({ leave, trigger: document.activeElement }));
+    return () => registerLeaveGuard(null);
+  }, [registerLeaveGuard]);
 
   const editCategory = (category: PersistedSettingsCategory, update: (current: SettingsDraft) => SettingsDraft) => {
     editRevisions.current[category] += 1;
@@ -114,10 +152,9 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
   };
 
   const closeDialogAndRestoreFocus = () => {
-    const trigger = pendingTrigger.current;
-    setPendingCategory(null);
-    pendingTrigger.current = null;
-    window.setTimeout(() => trigger?.focus(), 0);
+    const trigger = pending?.trigger;
+    setPending(null);
+    if (trigger instanceof HTMLElement) window.setTimeout(() => trigger.focus(), 0);
   };
 
   const applySaveSuccess = async (
@@ -125,12 +162,22 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
     submitted: SettingsDraft,
     submittedRevision: number,
     canonical: Settings,
-    target: SettingsCategory | null,
+    target: Destination | null,
   ) => {
     queryClient.setQueryData(['settings'], canonical);
 
     const current = draftRef.current ?? submitted;
     const reconciled = reconcileCategorySaveSuccess(category, current, submitted, canonical);
+    let storageFailed = false;
+    if (category === 'mirrors') {
+      try {
+        localStorage.setItem(defaultSourceKey, reconciled.baseline.defaultSource);
+      } catch {
+        // Keep canonical mirror IDs on retry even if only the local preference failed.
+        storageFailed = true;
+        reconciled.baseline = { ...reconciled.baseline, defaultSource: availableSource(reconciled.baseline.mirrors, readDefaultSource()) };
+      }
+    }
     draftRef.current = reconciled.draft;
     baselineRef.current = reconciled.baseline;
     setDraft(reconciled.draft);
@@ -138,6 +185,7 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
 
     if (category === 'mirrors') {
       await queryClient.invalidateQueries({ queryKey: ['releases'] }, { throwOnError: true });
+      if (storageFailed) throw new Error('Default source storage unavailable');
     }
 
     const unchanged = editRevisions.current[category] === submittedRevision;
@@ -148,34 +196,18 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
         : { status: 'idle', errorMessage: null },
     }));
     if (target) {
-      const trigger = pendingTrigger.current;
-      if (unchanged) setActiveCategory(target);
-      setPendingCategory(null);
-      pendingTrigger.current = null;
-      window.setTimeout(() => trigger?.focus(), 0);
+      closeDialogAndRestoreFocus();
+      if (unchanged) target.leave();
     }
   };
 
-  const saveCategory = async (category: PersistedSettingsCategory, target: SettingsCategory | null = null) => {
+  const saveCategory = async (category: PersistedSettingsCategory, target: Destination | null = null) => {
     const submitted = draftRef.current;
-    if (!submitted || saving) return;
+    if (!submitted || busy) return;
     if (category === 'network') {
-      const trimmed = submitted.proxyUrl.trim();
-      let valid = !trimmed;
-      if (trimmed) {
-        try {
-          const parsed = new URL(trimmed);
-          valid = (parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.username && !parsed.password;
-        } catch {
-          valid = false;
-        }
-      }
-      if (!valid) {
+      if (!validProxy(submitted.proxyUrl)) {
         setProxyError(true);
-        if (target) {
-          setPendingCategory(null);
-          pendingTrigger.current = null;
-        }
+        if (target) setPending(null);
         window.setTimeout(() => proxyInput.current?.focus(), 0);
         return;
       }
@@ -191,10 +223,7 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
         } else {
           setViewedProviderId(first.providerId);
         }
-        if (target) {
-          setPendingCategory(null);
-          pendingTrigger.current = null;
-        }
+        if (target) setPending(null);
         window.setTimeout(() => document.getElementById(first.controlId)?.focus(), 0);
         return;
       }
@@ -221,9 +250,16 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
   };
 
   const chooseDownloadDirectory = async () => {
-    const selected = await open({ directory: true, multiple: false });
-    if (typeof selected !== 'string') return;
-    editCategory('downloads', (current) => ({ ...current, downloadDirectory: selected }));
+    setDownloadFolderError(null);
+    setChoosing(true);
+    try {
+      const selected = await open({ directory: true, multiple: false });
+      if (typeof selected === 'string') editCategory('downloads', (current) => ({ ...current, downloadDirectory: selected }));
+    } catch {
+      setDownloadFolderError(locale.startsWith('zh') ? '无法选择下载文件夹，请重试。' : 'Could not choose a download folder. Try again.');
+    } finally {
+      setChoosing(false);
+    }
   };
 
   const openConfiguredDownloadDirectory = async () => {
@@ -236,19 +272,12 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
   };
 
   const selectCategory = (category: SettingsCategory, trigger: HTMLButtonElement) => {
-    if (category === activeCategory || saving) return;
-    if (draft && baseline && isCategoryDirty(activeCategory, draft, baseline)) {
-      setPendingCategory(category);
-      pendingTrigger.current = trigger;
-      return;
-    }
-    setActiveCategory(category);
+    if (category !== activeCategory) requestLeave({ category, trigger, leave: () => setActiveCategory(category) });
   };
 
   const discardAndSwitch = () => {
-    if (!pendingCategory || !draftRef.current || !baselineRef.current) return;
-    const target = pendingCategory;
-    const trigger = pendingTrigger.current;
+    if (!pending || !draftRef.current || !baselineRef.current) return;
+    if (activeCategory === 'downloads') setDownloadFolderError(null);
     if (activeCategory === 'network') setProxyError(false);
     const next = resetCategoryDraft(activeCategory, draftRef.current, baselineRef.current);
     if (activeCategory === 'translation') {
@@ -269,10 +298,8 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
     if (isPersistedSettingsCategory(activeCategory)) {
       setSaveStates((current) => ({ ...current, [activeCategory]: { status: 'idle', errorMessage: null } }));
     }
-    setActiveCategory(target);
-    setPendingCategory(null);
-    pendingTrigger.current = null;
-    window.setTimeout(() => trigger?.focus(), 0);
+    closeDialogAndRestoreFocus();
+    pending.leave();
   };
 
   const categoryErrors: Partial<Record<PersistedSettingsCategory, string | null>> = {
@@ -283,7 +310,7 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
   };
 
   return <main className="settings-page">
-    <SettingsCategoryNav active={activeCategory} disabled={saving} errors={categoryErrors} onSelect={selectCategory} />
+    <SettingsCategoryNav active={activeCategory} disabled={busy} errors={categoryErrors} onSelect={selectCategory} />
     <div className="settings-detail">
       {activeCategory !== 'about' && settingsQuery.isPending && <div className="settings-feedback" role="status" aria-label={t.loadingSettings}>{t.loadingSettings}</div>}
       {activeCategory !== 'about' && settingsQuery.isError && <div className="settings-feedback settings-feedback--error" role="alert">
@@ -292,7 +319,7 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
           {settingsQuery.isFetching ? t.loadingSettings : t.retry}
         </button>
       </div>}
-      {activeCategory === 'general' && <GeneralSettingsPanel />}
+      {activeCategory === 'general' && <GeneralSettingsPanel generalExtras={generalExtras} />}
       {activeCategory === 'about' && <AboutSettingsPanel />}
       {draft && baseline && activeCategory === 'network' && <NetworkSettingsPanel
         value={draft.proxyUrl}
@@ -300,17 +327,18 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
         inputRef={proxyInput}
         onChange={(value) => { setProxyError(false); editCategory('network', (current) => ({ ...current, proxyUrl: value })); }}
         onSave={() => void saveCategory('network')}
-        dirty={isCategoryDirty('network', draft, baseline)}
+        dirty={dirty}
         saving={saveStates.network.status === 'saving'}
         status={saveStates.network.status}
         errorMessage={saveStates.network.errorMessage}
       />}
       {draft && baseline && activeCategory === 'downloads' && <DownloadSettingsPanel
         value={draft.downloadDirectory}
+        choosing={choosing}
         onChoose={() => void chooseDownloadDirectory()}
         onOpen={() => void openConfiguredDownloadDirectory()}
         onSave={() => void saveCategory('downloads')}
-        dirty={isCategoryDirty('downloads', draft, baseline)}
+        dirty={dirty}
         saving={saveStates.downloads.status === 'saving'}
         status={saveStates.downloads.status}
         errorMessage={saveStates.downloads.errorMessage}
@@ -318,9 +346,11 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
       />}
       {draft && baseline && activeCategory === 'mirrors' && <MirrorSettingsPanel
         value={draft.mirrors}
-        onChange={(mirrors) => editCategory('mirrors', (current) => ({ ...current, mirrors }))}
+        defaultSource={draft.defaultSource}
+        onDefaultSource={(defaultSource) => editCategory('mirrors', (current) => ({ ...current, defaultSource }))}
+        onChange={(mirrors) => editCategory('mirrors', (current) => ({ ...current, mirrors, defaultSource: availableSource(mirrors, current.defaultSource) }))}
         onSave={() => void saveCategory('mirrors')}
-        dirty={isCategoryDirty('mirrors', draft, baseline)}
+        dirty={dirty}
         saving={saveStates.mirrors.status === 'saving'}
         status={saveStates.mirrors.status}
         errorMessage={saveStates.mirrors.errorMessage}
@@ -333,20 +363,21 @@ export function SettingsPage({ initialCategory = 'general' }: { initialCategory?
         onViewedAiProfileChange={setViewedAiProfileId}
         onViewedProviderChange={setViewedProviderId}
         onTestAiProfile={(profileId) => testAiTranslation(buildAiTestRequest(draftRef.current ?? draft, profileId))}
+        onListModels={(profileId) => invoke<string[]>('list_ai_models', { request: buildAiTestRequest(draftRef.current ?? draft, profileId) })}
         errors={translationErrors}
         onErrorsChange={setTranslationErrors}
         onSave={() => void saveCategory('translation')}
-        dirty={isCategoryDirty('translation', draft, baseline)}
+        dirty={dirty}
         saving={saveStates.translation.status === 'saving'}
         status={saveStates.translation.status}
         errorMessage={saveStates.translation.errorMessage}
       />}
     </div>
-    {pendingCategory && <UnsavedSettingsDialog
+    {pending && <UnsavedSettingsDialog
       current={activeCategory}
-      target={pendingCategory}
-      saving={isPersistedSettingsCategory(activeCategory) && saveStates[activeCategory].status === 'saving'}
-      onSaveAndSwitch={() => { if (isPersistedSettingsCategory(activeCategory)) void saveCategory(activeCategory, pendingCategory); }}
+      target={pending.category}
+      saving={saving}
+      onSaveAndSwitch={() => { if (isPersistedSettingsCategory(activeCategory)) void saveCategory(activeCategory, pending); }}
       onDiscard={discardAndSwitch}
       onCancel={closeDialogAndRestoreFocus}
     />}

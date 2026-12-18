@@ -1,20 +1,20 @@
 import type { RefObject } from 'react';
 import { useI18n } from '../../i18n/I18nProvider';
+import { ConnectionProbe } from './ConnectionProbe';
+import { validProxy } from './settingsDraft';
+import { SettingsSaveBar, type SaveBarProps } from './SettingsSaveBar';
 
-type Props = {
+type Props = SaveBarProps & {
   value: string;
   inputRef: RefObject<HTMLInputElement>;
   error: boolean;
   onChange(value: string): void;
-  onSave(): void;
-  dirty: boolean;
-  saving: boolean;
-  status: 'idle' | 'saving' | 'saved' | 'error';
-  errorMessage: string | null;
 };
 
-export function NetworkSettingsPanel({ value, inputRef, error, onChange, onSave, dirty, saving, status, errorMessage }: Props) {
-  const { t } = useI18n();
+export function NetworkSettingsPanel({ value, inputRef, error, onChange, ...save }: Props) {
+  const { locale, t } = useI18n();
+  const proxyUrl = value.trim() || null;
+  const invalid = !validProxy(value);
   return <section className="settings-panel" aria-labelledby="network-settings-heading">
     <header className="settings-detail__header">
       <h1 id="network-settings-heading">{t.networkSettings}</h1>
@@ -25,19 +25,18 @@ export function NetworkSettingsPanel({ value, inputRef, error, onChange, onSave,
       <input
         ref={inputRef}
         value={value}
+        placeholder="http://127.0.0.1:8080"
         aria-invalid={error || undefined}
         aria-describedby={error ? 'proxy-url-error' : undefined}
         onChange={(event) => onChange(event.target.value)}
       />
       {error && <span id="proxy-url-error" className="settings-field__error">{t.proxyUrlInvalid}</span>}
     </label>
-    <p>{t.mirrorDirectConnection}</p>
-    {dirty && status !== 'saving' && <div className="settings-unsaved-status" role="status">{t.unsavedCategoryStatus(t.networkSettings)}</div>}
-    {status === 'saving' && <div className="settings-feedback" role="status">{t.savingSettings}</div>}
-    {status === 'saved' && <div className="settings-feedback settings-feedback--success" role="status">{t.settingsSaved}</div>}
-    {status === 'error' && <div className="settings-feedback settings-feedback--error" role="alert">{errorMessage}</div>}
-    <div className="settings-panel__actions">
-      <button className="settings-save" type="button" disabled={saving} onClick={onSave}>{t.saveNetworkSettings}</button>
-    </div>
+    <section className="settings-section settings-connections">
+      <h2>{locale.startsWith('zh') ? '测试服务连接' : 'Provider connections'}</h2>
+      {(['github', 'gitee'] as const).map((target) => <ConnectionProbe key={`${target}:${proxyUrl}`} target={target} proxyUrl={proxyUrl} disabled={invalid} />)}
+      <p>{t.mirrorDirectConnection}</p>
+    </section>
+    <SettingsSaveBar {...save} category={t.networkSettings} label={t.saveNetworkSettings} />
   </section>;
 }

@@ -109,7 +109,7 @@ impl ProviderRegistry {
 
     pub fn with_client(client: reqwest::Client) -> Self {
         Self {
-            github: Arc::new(github::GitHubProvider::new(client.clone(), "https://api.github.com")),
+            github: Arc::new(github::GitHubProvider::new(client.clone(), github::API_BASE)),
             gitee: Arc::new(gitee::GiteeProvider::new(client, "https://gitee.com/api/v5")),
         }
     }

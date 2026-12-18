@@ -12,7 +12,7 @@ pub struct ProjectView { pub id: String, pub group_id: String, pub source: Sourc
 pub struct DownloadSourceView { pub id: String, pub kind: String, pub name: Option<String> }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ReleaseAssetView { pub id: String, pub name: String, pub content_type: Option<String>, pub size_bytes: Option<i64>, pub download_count: Option<i64>, pub download_sources: Vec<DownloadSourceView> }
+pub struct ReleaseAssetView { pub id: String, pub name: String, pub download_url: String, pub content_type: Option<String>, pub size_bytes: Option<i64>, pub download_count: Option<i64>, pub download_sources: Vec<DownloadSourceView> }
 #[derive(Debug, Clone)]
 pub struct AssetDownloadRecord { pub url: String }
 #[derive(Debug, Clone)]

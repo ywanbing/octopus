@@ -1,62 +1,72 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n/I18nProvider';
 import type { SourceKind } from '../../models/release';
 import { ProjectAvatar } from './ProjectAvatar';
 
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: vi.fn() }));
+const image = 'data:image/png;base64,iVBORw0KGgo=';
+
 function renderAvatar(source: SourceKind, owner: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  const view = render(
     <QueryClientProvider client={client}>
       <I18nProvider><ProjectAvatar source={source} owner={owner} /></I18nProvider>
     </QueryClientProvider>,
   );
+  return { ...view, client };
 }
 
 beforeEach(() => {
   localStorage.clear();
+  vi.mocked(isTauri).mockReturnValue(true);
+  vi.stubGlobal('fetch', vi.fn());
   Object.defineProperty(navigator, 'language', { configurable: true, value: 'zh-CN' });
 });
 
 afterEach(() => {
+  vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
 
 describe('ProjectAvatar', () => {
-  it.each([
-    ['github' as const, 'octo cat', 'https://api.github.com/users/octo%20cat'],
-    ['gitee' as const, 'octo cat', 'https://gitee.com/api/v5/users/octo%20cat'],
-  ])('loads the %s owner avatar from its provider API', async (source, owner, endpoint) => {
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ avatar_url: `https://images.example/${source}.png` }),
-    });
-    vi.stubGlobal('fetch', fetchMock);
+  it.each(['github', 'gitee'] as const)('loads %s avatars only via the desktop proxy', async (source) => {
+    vi.mocked(invoke).mockResolvedValue(image);
+    renderAvatar(source, 'octocat');
 
-    renderAvatar(source, owner);
-
-    const avatar = await screen.findByRole('img', { name: `${owner} 的账号头像` });
-    expect(avatar).toHaveAttribute('src', `https://images.example/${source}.png`);
-    expect(fetchMock).toHaveBeenCalledWith(endpoint, { headers: { Accept: 'application/json' } });
+    expect(await screen.findByRole('img', { name: 'octocat 的账号头像' })).toHaveAttribute('src', image);
+    expect(invoke).toHaveBeenCalledWith('owner_avatar', { source, owner: 'octocat' });
+    expect(fetch).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['request failure', () => Promise.resolve({ ok: false, json: async () => ({}) })],
-    ['missing avatar URL', () => Promise.resolve({ ok: true, json: async () => ({ avatar_url: '' }) })],
-  ])('keeps the source fallback after %s', async (_name, response) => {
-    vi.stubGlobal('fetch', vi.fn(response));
+  it('does not make a WebView request or call IPC outside Tauri', () => {
+    vi.mocked(isTauri).mockReturnValue(false);
     renderAvatar('github', 'cli');
-
     expect(screen.getByText('GH')).toBeInTheDocument();
-    await waitFor(() => expect(screen.queryByRole('img')).not.toBeInTheDocument());
+    expect(invoke).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(['https://images.example/avatar.png', 'data:text/html;base64,WA==', ''])('rejects non-image responses: %s', async (value) => {
+    vi.mocked(invoke).mockResolvedValue(value);
+    const { client } = renderAvatar('github', 'cli');
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(screen.getByText('GH')).toBeInTheDocument();
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+  });
+
+  it('keeps the fallback when the proxy fails', async () => {
+    vi.mocked(invoke).mockRejectedValue(new Error('offline'));
+    const { client } = renderAvatar('github', 'cli');
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(screen.getByText('GH')).toBeInTheDocument();
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('restores the source fallback when the returned image cannot load', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ avatar_url: 'https://images.example/broken.png' }),
-    }));
+    vi.mocked(invoke).mockResolvedValue(image);
     renderAvatar('gitee', 'mindspore');
 
     fireEvent.error(await screen.findByRole('img', { name: 'mindspore 的账号头像' }));

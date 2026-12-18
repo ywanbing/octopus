@@ -75,6 +75,7 @@ pub struct TestAiTranslationRequest {
 #[serde(rename_all = "camelCase")]
 pub struct AiTranslationTestResult {
     pub latency_ms: u64,
+    pub sample: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

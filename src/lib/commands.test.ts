@@ -204,6 +204,7 @@ describe('settings category commands', () => {
       proxyUrl: '',
       downloadDirectory: '',
       mirrors: [],
+      defaultSource: 'original',
       translation: {
         mode: 'ai' as const,
         activeAiProfileId: AI_PROFILE_ID,
@@ -254,6 +255,7 @@ describe('settings category commands', () => {
       proxyUrl: '',
       downloadDirectory: '',
       mirrors: [],
+      defaultSource: 'original',
       translation: {
         mode: 'ai' as const,
         activeAiProfileId: AI_PROFILE_ID,
@@ -287,6 +289,7 @@ describe('settings category commands', () => {
       proxyUrl: '',
       downloadDirectory: '',
       mirrors: [],
+      defaultSource: 'original',
       translation: {
         mode: 'ai' as const,
         activeAiProfileId: AI_PROFILE_ID,

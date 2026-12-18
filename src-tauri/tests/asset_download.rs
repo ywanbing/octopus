@@ -20,6 +20,7 @@ async fn insert_asset_fixture(
     repo: &Repository,
     source: SourceKind,
     download_url: String,
+    digest: Option<&str>,
 ) -> String {
     let group = repo.ensure_default_group().await.unwrap();
     let project = repo
@@ -37,7 +38,9 @@ async fn insert_asset_fixture(
         author_name: None,
         is_draft: false,
         is_prerelease: false,
-        metadata_json: "{}".into(),
+        metadata_json: digest.map_or_else(|| "{}".into(), |value| {
+            serde_json::json!({"assetDigests": {"asset-external": value}}).to_string()
+        }),
         assets: vec![CanonicalAsset {
             external_id: "asset-external".into(),
             name: "octopus.bin".into(),
@@ -57,7 +60,7 @@ async fn release_fixture_for_source(
     mirrors: Vec<MirrorSetting>,
 ) -> (Repository, NetworkClients, String) {
     let repo = Repository::new_in_memory().await.unwrap();
-    let asset_id = insert_asset_fixture(&repo, source, download_url).await;
+    let asset_id = insert_asset_fixture(&repo, source, download_url, None).await;
     let mut settings = SettingsRecord::default();
     settings.mirrors = mirrors;
     repo.persist_settings(&settings).await.unwrap();
@@ -92,14 +95,12 @@ fn desktop_capability_grants_directory_selection_and_only_web_url_opening() {
     let capability: serde_json::Value = serde_json::from_str(&contents).unwrap();
 
     assert_eq!(capability["windows"], serde_json::json!(["main"]));
-    assert_eq!(
-        capability["permissions"],
-        serde_json::json!([
-            "core:default", "dialog:allow-open",
-            {"identifier": "opener:allow-open-url", "allow": [{"url": "https://*"}, {"url": "http://*"}]}
-        ])
-    );
     let permissions = capability["permissions"].as_array().unwrap();
+    let opener = permissions.iter().find(|item| item["identifier"] == "opener:allow-open-url").unwrap();
+    assert_eq!(opener["allow"], serde_json::json!([{"url":"https://*"},{"url":"http://*"}]));
+    for grant in ["dialog:allow-open", "core:window:allow-destroy", "core:window:allow-hide", "notification:default"] {
+        assert!(permissions.iter().any(|item| item == grant), "missing {grant}");
+    }
     assert!(permissions.iter().all(|permission| {
         let identifier = permission.as_str().or_else(|| permission["identifier"].as_str()).unwrap_or_default();
         !identifier.starts_with("shell:")
@@ -118,9 +119,9 @@ fn desktop_capability_grants_directory_selection_and_only_web_url_opening() {
 }
 
 #[tokio::test]
-async fn release_asset_dto_hides_canonical_url_and_orders_original_before_enabled_mirrors() {
+async fn release_asset_dto_includes_copy_url_and_orders_original_before_enabled_mirrors() {
     let (repo, _, asset_id) = release_fixture(
-        "https://canonical.invalid/private-token".into(),
+        "https://canonical.invalid/octopus.bin".into(),
         vec![
             mirror("early", "Early mirror", "https://early.invalid/{url}".into(), true, 10),
             mirror("disabled", "Disabled mirror", "https://disabled.invalid/{url}".into(), false, 0),
@@ -132,7 +133,7 @@ async fn release_asset_dto_hides_canonical_url_and_orders_original_before_enable
     let asset = repo.get_release(&release_id).await.unwrap().assets.into_iter().find(|asset| asset.id == asset_id).unwrap();
     let json = serde_json::to_value(&asset).unwrap();
 
-    assert_eq!(json.get("downloadUrl"), None, "canonical URL must remain DB-only");
+    assert_eq!(json["downloadUrl"], "https://canonical.invalid/octopus.bin");
     assert_eq!(json["downloadSources"], serde_json::json!([
         {"id":"original", "kind":"original", "name":null},
         {"id":"early", "kind":"mirror", "name":"Early mirror"},
@@ -209,7 +210,7 @@ async fn release_asset_sources_include_mirrors_for_github_but_only_original_for_
 async fn builtin_github_accelerator_resolves_default_template_without_proxy() {
     let repo = Repository::new_in_memory().await.unwrap();
     let canonical = "https://github.com/octocat/octopus/releases/download/v1/octopus.bin";
-    let asset_id = insert_asset_fixture(&repo, SourceKind::Github, canonical.into()).await;
+    let asset_id = insert_asset_fixture(&repo, SourceKind::Github, canonical.into(), None).await;
 
     let resolved = resolve_download(&repo, &asset_id, "builtin-github-accelerator")
         .await
@@ -407,6 +408,49 @@ async fn successful_download_reports_exact_path_bytes_and_file_contents() {
     assert_eq!(result.bytes_written, payload.len() as u64);
     assert_eq!(fs::read(&destination).unwrap(), payload);
     assert_eq!(entries(temp.path()), vec![destination]);
+}
+
+#[tokio::test]
+async fn direct_download_checks_published_digest_even_on_a_mirror() {
+    let server = MockServer::start_async().await;
+    server.mock_async(|when, then| {
+        when.method(GET).path("/asset");
+        then.status(200).body("abc");
+    }).await;
+    server.mock_async(|when, then| {
+        when.method(GET).path("/mirror");
+        then.status(200).body("abd");
+    }).await;
+    let repo = Repository::new_in_memory().await.unwrap();
+    let asset_id = insert_asset_fixture(
+        &repo,
+        SourceKind::Github,
+        format!("{}/asset", server.base_url()),
+        Some("sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"),
+    ).await;
+    let mut settings = SettingsRecord::default();
+    settings.mirrors = vec![mirror("direct", "Direct", format!("{}/mirror?url={{url}}", server.base_url()), true, 0)];
+    repo.persist_settings(&settings).await.unwrap();
+    let clients = NetworkClients::build(&settings).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let destination = directory.path().join("target.bin");
+
+    let error = download_asset(&repo, &clients, &asset_id, "direct", &destination).await.unwrap_err();
+    assert_eq!(error.code(), "digest_mismatch");
+    assert!(entries(directory.path()).is_empty());
+
+    download_asset(&repo, &clients, &asset_id, "original", &destination).await.unwrap();
+    assert_eq!(fs::read(&destination).unwrap(), b"abc");
+    assert_eq!(entries(directory.path()), vec![destination]);
+}
+
+#[tokio::test]
+async fn malformed_published_digest_does_not_silently_disable_verification() {
+    let repo = Repository::new_in_memory().await.unwrap();
+    let asset_id = insert_asset_fixture(
+        &repo, SourceKind::Github, "https://example.test/asset".into(), Some("sha256:bad"),
+    ).await;
+    assert_eq!(resolve_download(&repo, &asset_id, "original").await.unwrap_err().code(), "invalid_digest");
 }
 
 #[tokio::test]

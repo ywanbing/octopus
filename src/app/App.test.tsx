@@ -128,14 +128,29 @@ it('normalizes ungrouped projects before rendering the sidebar', async () => {
   expect(screen.queryByRole('heading', { name: '未分组' })).not.toBeInTheDocument();
 });
 
-it('removes the projects heading and distinguishes the sidebar actions after projects load', async () => {
+it('keeps project and group creation available after loading', async () => {
   renderApp();
 
   await screen.findByRole('button', { name: /cli\/cli/ });
 
-  expect(screen.queryByRole('heading', { name: '项目' })).toBeNull();
-  expect(screen.getByRole('button', { name: '添加项目' })).toHaveClass('project-navigation__action project-navigation__action--primary', { exact: true });
-  expect(screen.getByRole('button', { name: '新建分组' })).toHaveClass('project-navigation__action project-navigation__action--secondary', { exact: true });
+  expect(screen.getByRole('button', { name: '添加项目' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: '新建分组' })).toBeEnabled();
+});
+
+it('loads only the selected article, even when two timeline entries have no body', async () => {
+  const { originalBody, assets, ...summary } = githubRelease;
+  vi.spyOn(commands, 'listReleases').mockResolvedValueOnce([
+    { ...summary, assetCount: 0 },
+    { ...summary, id: 'archive', tagName: 'v1.0', assetCount: 1 },
+  ]);
+  vi.spyOn(commands, 'getRelease').mockImplementation(async id => id === 'archive'
+    ? { ...githubRelease, id, tagName: 'v1.0', originalBody: 'Older notes' } : githubRelease);
+  renderApp();
+  expect(await screen.findByText(originalBody)).toBeVisible();
+  expect(commands.getRelease).not.toHaveBeenCalledWith('archive');
+  await userEvent.click(screen.getByRole('button', { name: /v1\.0/ }));
+  expect(await screen.findByText('Older notes')).toBeVisible();
+  expect(screen.queryByText(originalBody)).toBeNull();
 });
 
 it('switches detail from GitHub release to Gitee release when clicking Gitee project', async () => {
@@ -328,6 +343,7 @@ it('refetches the current release after saving mirrors so its new source appears
   await waitFor(() => expect(listReleases).toHaveBeenCalledTimes(2));
   await user.click(screen.getByRole('button', { name: 'Projects' }));
 
+  await user.selectOptions(await screen.findByRole('combobox', { name: 'Download source: octopus.zip' }), 'Live mirror');
   expect(await screen.findByRole('button', { name: 'Download octopus.zip from Live mirror' })).toBeInTheDocument();
 });
 
@@ -552,8 +568,7 @@ describe('reading-first workbench redesign', () => {
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole('button', { name: '添加项目' }));
-    await user.type(screen.getByLabelText('Owner'), 'acme');
-    await user.type(screen.getByLabelText('Repo'), 'new-repo');
+    await user.type(screen.getByLabelText('仓库地址'), 'acme/new-repo');
     await user.click(screen.getByRole('button', { name: '添加并同步' }));
 
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '添加项目' })).not.toBeInTheDocument());
@@ -580,9 +595,9 @@ describe('reading-first workbench redesign', () => {
     await user.click(await screen.findByRole('button', { name: '添加项目' }));
     await user.click(screen.getByLabelText('分组'));
     await user.click(await screen.findByRole('option', { name: 'AI Labs' }));
-    await user.type(screen.getByLabelText('Owner'), 'cli');
-    await user.type(screen.getByLabelText('Repo'), 'cli');
+    await user.type(screen.getByLabelText('仓库地址'), 'cli/cli');
     await user.click(screen.getByRole('button', { name: '添加并同步' }));
+    await user.click(await screen.findByRole('button', { name: '确认移动' }));
 
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '添加项目' })).not.toBeInTheDocument());
     expect(screen.getAllByRole('button', { name: /cli\/cli/ })).toHaveLength(1);

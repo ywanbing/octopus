@@ -1,0 +1,51 @@
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --rail: #0e131c;
+  --rail-hover: #1e2939;
+  --rail-active: #243449;
+  --surface: #171d27;
+  --surface-subtle: #141a23;
+  --surface-raised: #1b222e;
+  --reader: #1b222e;
+  --surface-hover: #242f40;
+  --surface-active: #2b394e;
+  --surface-selected: #203759;
+  --line: #303b4b;
+  --line-strong: #414f63;
+  --accent: var(--blue-400);
+  --accent-hover: #aecbff;
+  --accent-active: #c5dbff;
+  --accent-soft: #253c5d;
+  --text: #edf1f8;
+  --text-soft: #ced7e5;
+  --muted: #a9b7cb;
+  --disabled: #8190a3;
+  --success: #78d4aa;
+  --success-soft: #183c34;
+  --warning: #f0c375;
+  --warning-soft: #443620;
+  --danger: #ff9b9b;
+  --danger-soft: #492932;
+  --purple: #d1b4ff;
+  --purple-soft: #3c2c53;
+  --focus: #e2efff;
+}
+body { font-family: var(--font-ui); }
+.rail-brand { width: 36px; height: 36px; margin: 17px auto 21px; }
+.app-navigation button { min-height: 62px; gap: 6px; color: #c4cdda; }
+.app-navigation button:last-child { margin-top: auto; margin-bottom: 12px; }
+.app-navigation button[aria-current="page"] { border-left-color: var(--blue-400); }
+.rail-updates { position: relative; }
+.rail-updates .app-navigation__badge { background: var(--blue-600); }
+.projects-view:has(.release-reader-focus) { grid-template-columns: minmax(0, 1fr); }
+.projects-view:has(.release-reader-focus) > .project-navigation { display: none; }
+.project-navigation__action--primary, .settings-save { color: var(--surface-raised); }
+.preference-panel { padding-bottom: 28px; }
+.preference-panel .ant-radio-group { justify-self: start; }
+.preference-panel .settings-section { display: grid; grid-template-columns: 1fr; gap: 14px; }
+.preference-panel .settings-section p { color: var(--muted); }
+.preference-controls, .preference-row, .library-actions { display: flex; gap: 12px; align-items: center; }
+.preference-controls .ant-input-affix-wrapper { flex: 1; min-width: 0; }
+.preference-row { min-height: 44px; justify-content: space-between; border-top: 1px solid var(--line); padding-top: 10px; }
+.preference-panel select, .feed-toolbar select { min-height: 34px; padding: 0 10px; border-radius: var(--radius-sm); border: 1px solid var(--line-strong); background: var(--surface-raised); color: var(--text); }
+.library-actions { margin-top: 20px; }

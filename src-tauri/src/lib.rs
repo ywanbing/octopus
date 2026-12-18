@@ -7,6 +7,9 @@ pub mod sync;
 pub mod runtime;
 pub mod settings;
 pub mod translation;
+mod desktop;
+mod tracking;
+mod tools;
 
 use db::models::{DownloadStatus, DownloadTaskView, GroupView, ProjectView, ReleaseView};
 use db::repository::{Repository, RepositoryError};
@@ -67,6 +70,7 @@ pub struct AppState {
     settings_command_lock: Arc<Mutex<()>>,
     clock: Arc<dyn sync::Clock>,
     sync_manager: SyncManager,
+    pending_cleanup: bool,
 }
 
 #[tauri::command]
@@ -76,14 +80,16 @@ async fn create_group(name: String, state: tauri::State<'_, AppState>) -> Result
 #[tauri::command]
 async fn add_project(group_id: String, source: String, owner: String, repo: String, state: tauri::State<'_, AppState>) -> Result<ProjectView, CommandError> {
     let source = SourceKind::try_from(source.as_str()).map_err(|_| CommandError::new("invalid_source", "来源只能是 github 或 gitee"))?;
-    if owner.trim().is_empty() || repo.trim().is_empty() { return Err(CommandError::new("invalid_repository", "owner 和 repo 不能为空")); }
+    if !tracking::valid_slug(owner.trim()) || !tracking::valid_slug(repo.trim()) {
+        return Err(CommandError::new("invalid_repository", "Owner / Repo 格式无效"));
+    }
     state.repo.add_or_move_project(&group_id, source, owner.trim(), repo.trim()).await.map_err(Into::into)
 }
 #[tauri::command]
 async fn sync_project(project_id: String, state: tauri::State<'_, AppState>) -> Result<ProjectView, CommandError> {
     let uuid = project_id.parse().map_err(|_| CommandError::new("invalid_project_id", "项目 ID 无效"))?;
     let providers = { state.runtime.read().await.providers() };
-    let _ = sync::sync_project(
+    let result = sync::sync_project(
         uuid,
         &state.repo,
         &providers,
@@ -91,6 +97,13 @@ async fn sync_project(project_id: String, state: tauri::State<'_, AppState>) -> 
         &state.sync_manager,
     )
     .await;
+    // Provider failures have user-facing status and retry metadata in SQLite.
+    // Other errors cannot be represented by returning a stale project view.
+    if let Err(error) = result {
+        if !matches!(error, sync::SyncError::Provider(_)) {
+            return Err(CommandError::new("sync_failed", error.to_string()));
+        }
+    }
     state.repo.project_view(&project_id).await.map_err(Into::into)
 }
 #[tauri::command]
@@ -108,8 +121,6 @@ async fn cancel_sync_project(
         .map_err(|error| CommandError::new("cancel_sync_failed", error.to_string()))?;
     state.repo.project_view(&project_id).await.map_err(Into::into)
 }
-#[tauri::command]
-async fn list_releases(project_id: String, state: tauri::State<'_, AppState>) -> Result<Vec<ReleaseView>, CommandError> { state.repo.list_releases(&project_id).await.map_err(Into::into) }
 #[tauri::command]
 async fn get_release(release_id: String, state: tauri::State<'_, AppState>) -> Result<ReleaseView, CommandError> { state.repo.get_release(&release_id).await.map_err(Into::into) }
 #[tauri::command]
@@ -205,6 +216,10 @@ async fn open_download_folder(task_id: Option<String>, app: tauri::AppHandle, st
 }
 
 fn resolved_settings(state: &AppState, view: settings::SettingsView) -> Result<settings::SettingsView, CommandError> {
+    // The user must be able to select a folder even if the OS has no Downloads location.
+    if view.download_directory.is_none() && state.system_download_directory.is_none() {
+        return Ok(view);
+    }
     settings::resolve_settings_download_directory(view, state.system_download_directory.as_deref()).map_err(Into::into)
 }
 
@@ -213,14 +228,6 @@ async fn refresh_download_network(state: &AppState) {
     *state.download_network.write().await = clients;
 }
 
-async fn require_effective_download_directory(state: &AppState) -> Result<(), CommandError> {
-    let configured = state.repo.get_settings().await?.download_directory;
-    settings::resolve_download_directory(
-        configured.as_deref(),
-        state.system_download_directory.as_deref(),
-    )?;
-    Ok(())
-}
 
 #[tauri::command]
 async fn retranslate_release(release_id: String, state: tauri::State<'_, AppState>) -> Result<ReleaseView, CommandError> {
@@ -237,7 +244,6 @@ async fn get_settings(state: tauri::State<'_, AppState>) -> Result<settings::Set
 #[tauri::command]
 async fn save_network_settings(request: settings::SaveNetworkSettingsRequest, state: tauri::State<'_, AppState>) -> Result<settings::SettingsView, CommandError> {
     let _command_guard = state.settings_command_lock.lock().await;
-    require_effective_download_directory(&state).await?;
     let view = settings::save_network_settings(&state.repo, &state.runtime, &state.credential_store, &state.settings_save_lock, request).await?;
     refresh_download_network(&state).await;
     resolved_settings(&state, view)
@@ -246,7 +252,6 @@ async fn save_network_settings(request: settings::SaveNetworkSettingsRequest, st
 #[tauri::command]
 async fn save_mirror_settings(request: settings::SaveMirrorSettingsRequest, state: tauri::State<'_, AppState>) -> Result<settings::SettingsView, CommandError> {
     let _command_guard = state.settings_command_lock.lock().await;
-    require_effective_download_directory(&state).await?;
     let view = settings::save_mirror_settings(&state.repo, &state.runtime, &state.credential_store, &state.settings_save_lock, request).await?;
     refresh_download_network(&state).await;
     resolved_settings(&state, view)
@@ -255,7 +260,6 @@ async fn save_mirror_settings(request: settings::SaveMirrorSettingsRequest, stat
 #[tauri::command]
 async fn save_translation_settings(request: settings::SaveTranslationSettingsRequest, state: tauri::State<'_, AppState>) -> Result<settings::SettingsView, CommandError> {
     let _command_guard = state.settings_command_lock.lock().await;
-    require_effective_download_directory(&state).await?;
     let view = settings::save_translation_settings(&state.repo, &state.runtime, &state.credential_store, &state.settings_save_lock, request).await?;
     refresh_download_network(&state).await;
     resolved_settings(&state, view)
@@ -275,16 +279,24 @@ async fn test_ai_translation(request: settings::TestAiTranslationRequest, state:
     settings::test_ai_translation(&state.repo, &state.runtime, &state.credential_store, &state.settings_save_lock, request).await.map_err(Into::into)
 }
 
+#[tauri::command]
+fn pending_cleanup(state: tauri::State<'_, AppState>) -> bool {
+    state.pending_cleanup
+}
+
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| desktop::show(app)))
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let handle = app.handle().clone();
             tauri::async_runtime::block_on(async move {
-                let repo = db::init(&handle).await.expect("failed to initialize database");
+                let repo = db::init(&handle).await?;
+                tracking::recover_running_jobs(&repo).await?;
                 let credential_store: Arc<dyn CredentialStore> = Arc::new(KeyringCredentialStore::new());
-                let settings = repo.get_settings().await.expect("failed to load settings");
+                let settings = repo.get_settings().await?;
                 let system_directory = handle.path().download_dir().ok();
                 let credentials = RuntimeCredentials::load(&settings, credential_store.as_ref()).await;
                 let runtime = Arc::new(RwLock::new(
@@ -304,11 +316,14 @@ pub fn run() {
                     Arc::new(download_manager::SystemClock::default()),
                     system_directory.clone(),
                 );
-                download_manager
-                    .recover_interrupted().await
-                    .expect("failed to recover interrupted downloads");
+                let pending_cleanup = match download_manager.recover_interrupted().await {
+                    Ok(_) => false,
+                    Err(DownloadManagerError::RecoveryCleanup(_)) => true,
+                    Err(error) => return Err(error),
+                };
 
                 app.manage(AppState {
+                    pending_cleanup,
                     repo,
                     runtime,
                     download_network,
@@ -320,16 +335,30 @@ pub fn run() {
                     clock: Arc::new(SystemClock),
                     sync_manager: SyncManager::new(),
                 });
-            });
+                Ok::<_, DownloadManagerError>(())
+            })?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            pending_cleanup,
+            desktop::set_tray,
+            tools::owner_avatar,
+            tools::probe_connection,
+            tools::list_ai_models,
+            tools::summarize_release,
+            tools::github_token,
+            tracking::release_feed,
+            tracking::mark_read,
+            tracking::manage_library,
+            tracking::download_sources,
+            tracking::import_projects,
+            tracking::export_projects,
             list_groups,
             create_group,
             add_project,
             sync_project,
             cancel_sync_project,
-            list_releases,
+            tracking::list_release_summaries,
             get_release,
             move_project,
             translate_release,

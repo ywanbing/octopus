@@ -20,6 +20,9 @@ function retainRangeRestartNotice(existing: DownloadTask, changed: DownloadTask)
 
 export const downloadsQueryOptions = queryOptions({
   queryKey: downloadsQueryKey,
+  // Both the reconciliation and event paths preserve unchanged task references.
+  // Avoid deep comparisons against unrelated history rows after an insertion.
+  structuralSharing: false,
   queryFn: async ({ client }) => {
     const listed = await commands.listDownloads();
     const cached = client.getQueryData<DownloadTask[]>(downloadsQueryKey);
@@ -40,23 +43,29 @@ export const downloadsQueryOptions = queryOptions({
 export type DownloadMergeSource = 'event' | 'snapshot';
 
 export function mergeDownloadTask(
-  current: readonly DownloadTask[] | undefined,
+  current: DownloadTask[] | undefined,
   changed: DownloadTask,
   source: DownloadMergeSource = 'event',
 ): DownloadTask[] {
   const tasks = current ?? [];
   const existingIndex = tasks.findIndex(({ id }) => id === changed.id);
   if (existingIndex >= 0) {
-    const timestampComparison = changed.updatedAt.localeCompare(tasks[existingIndex].updatedAt);
-    if (timestampComparison < 0 || (source === 'snapshot' && timestampComparison === 0)) {
-      return tasks.slice();
+    const existing = tasks[existingIndex];
+    if (changed.updatedAt < existing.updatedAt || (source === 'snapshot' && changed.updatedAt === existing.updatedAt)) {
+      return tasks;
     }
+    const replacement = retainRangeRestartNotice(existing, changed);
+    if (existing === replacement || (existing.updatedAt === replacement.updatedAt &&
+      (Object.keys(replacement) as Array<keyof DownloadTask>).every(key => existing[key] === replacement[key]))) return tasks;
     const next = tasks.slice();
-    next[existingIndex] = retainRangeRestartNotice(tasks[existingIndex], changed);
+    next[existingIndex] = replacement;
     return next;
   }
 
-  return [...tasks, changed].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+  const next = tasks.slice();
+  const index = tasks.findIndex(task => task.createdAt < changed.createdAt);
+  next.splice(index < 0 ? tasks.length : index, 0, changed);
+  return next;
 }
 
 export function activeDownloadCount(tasks: readonly DownloadTask[] | undefined): number {
@@ -78,8 +87,15 @@ export async function cacheDownloadCommandResult(
   commandResult: Promise<DownloadTask>,
 ): Promise<DownloadTask> {
   const task = await commandResult;
-  queryClient.setQueryData<DownloadTask[]>(downloadsQueryKey, (current) => mergeDownloadTask(current, task, 'snapshot'));
+  updateCachedDownload(queryClient, task, 'snapshot');
   return task;
+}
+
+function updateCachedDownload(client: QueryClient, task: DownloadTask, source: DownloadMergeSource) {
+  client.setQueryData<DownloadTask[]>(downloadsQueryKey, current => {
+    const updated = mergeDownloadTask(current, task, source);
+    return updated === current ? undefined : updated;
+  });
 }
 
 const subscribers = new Map<QueryClient, number>();
@@ -99,7 +115,7 @@ function ensureDownloadListener(): Promise<UnlistenFn> {
   if (!listenerPromise) {
     listenerPromise = listen<DownloadTask>('download://changed', ({ payload }) => {
       for (const queryClient of subscribers.keys()) {
-        queryClient.setQueryData<DownloadTask[]>(downloadsQueryKey, (current) => mergeDownloadTask(current, payload));
+        updateCachedDownload(queryClient, payload, 'event');
       }
     }).catch((error) => {
       listenerPromise = null;
